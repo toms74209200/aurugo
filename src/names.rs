@@ -343,6 +343,8 @@ names_of_go!(
         JoinSlices "joinSlices",
         ValueAt "valueAt",
         GetValue "getValue",
+        OrInsert "orInsert",
+        OrInsertWith "orInsertWith",
         HasKey "hasKey",
         PopLast "popLast",
         WithCapacity "withCapacity",
@@ -622,6 +624,8 @@ impl HelperName {
             | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
+            | HelperName::OrInsert
+            | HelperName::OrInsertWith
             | HelperName::HasKey
             | HelperName::PopLast
             | HelperName::WithCapacity
@@ -933,6 +937,8 @@ impl HelperName {
             | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
+            | HelperName::OrInsert
+            | HelperName::OrInsertWith
             | HelperName::HasKey
             | HelperName::PopLast
             | HelperName::WithCapacity

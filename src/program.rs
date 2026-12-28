@@ -773,6 +773,45 @@ pub(crate) enum Step<T, I = Integer> {
     Element(Expr<T, I>),
     Part(Cut<Box<Expr<T, I>>>),
     Unboxed(T),
+    Value {
+        key: Box<Expr<T, I>>,
+        access: Access<Box<Expr<T, I>>>,
+        ty: T,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Access<A> {
+    OrInserted(A),
+    OrInsertedBy(A),
+    Unwrapped(Option<A>),
+}
+
+impl<A> Access<A> {
+    pub(crate) fn argument(&self) -> Option<&A> {
+        match self {
+            Access::OrInserted(argument)
+            | Access::OrInsertedBy(argument)
+            | Access::Unwrapped(Some(argument)) => Some(argument),
+            Access::Unwrapped(None) => None,
+        }
+    }
+
+    pub(crate) fn borrowed(&self) -> Access<&A> {
+        match self {
+            Access::OrInserted(value) => Access::OrInserted(value),
+            Access::OrInsertedBy(function) => Access::OrInsertedBy(function),
+            Access::Unwrapped(message) => Access::Unwrapped(message.as_ref()),
+        }
+    }
+
+    pub(crate) fn map<B>(self, change: impl FnOnce(A) -> B) -> Access<B> {
+        match self {
+            Access::OrInserted(value) => Access::OrInserted(change(value)),
+            Access::OrInsertedBy(function) => Access::OrInsertedBy(change(function)),
+            Access::Unwrapped(message) => Access::Unwrapped(message.map(change)),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1803,6 +1842,11 @@ impl<T, I> Place<T, I> {
         steps.any(|step| matches!(step, Step::Unboxed(_)))
     }
 
+    pub(crate) fn is_in_map(&self) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| matches!(step, Step::Value { .. }))
+    }
+
     fn fold<A>(&self, start: A, add: &impl Fn(A, &T) -> A) -> A {
         let steps = self.steps.iter();
         steps.fold(start, |found, step| match step {
@@ -1811,6 +1855,12 @@ impl<T, I> Place<T, I> {
             Step::Part(cut) => {
                 let ends = cut.ends().iter();
                 ends.fold(found, |found, end| end.fold(found, add))
+            }
+            Step::Value { key, access, .. } => {
+                let argument = access.argument().into_iter();
+                argument.fold(key.fold(found, add), |found, argument| {
+                    argument.fold(found, add)
+                })
             }
         })
     }
@@ -1826,6 +1876,15 @@ impl<T, I> Place<T, I> {
             Step::Unboxed(inside) => Step::Unboxed(ty(inside)),
             Step::Element(index) => Step::Element(index.map(ty, integer, read)),
             Step::Part(cut) => Step::Part(cut.map(|end| Box::new(end.map(ty, integer, read)))),
+            Step::Value {
+                key,
+                access,
+                ty: value,
+            } => Step::Value {
+                key: Box::new(key.map(ty, integer, read)),
+                access: access.map(|argument| Box::new(argument.map(ty, integer, read))),
+                ty: ty(value),
+            },
         });
         Place {
             root: self.root,
@@ -2169,6 +2228,13 @@ impl<T, I> Expr<T, I> {
             | Kind::Within { .. }
             | Kind::Adapted { .. }
             | Kind::Consumed { .. } => Reached::Value,
+        }
+    }
+
+    pub(crate) fn lent_by_map(&self) -> Option<&Place<T, I>> {
+        match &self.kind {
+            Kind::MutableBorrow(Lent::Place(place)) if place.is_in_map() => Some(place),
+            _ => None,
         }
     }
 

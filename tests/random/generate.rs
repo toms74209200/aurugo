@@ -130,6 +130,7 @@ const TUPLES: [&[Type]; 9] = [
 ];
 const BYTES: usize = 0;
 const OF_BYTES: usize = 1;
+const OF_COUNTS: usize = 3;
 const OF_STRINGS: usize = 4;
 const COLLECTIONS: [Collection; 14] = [
     Collection::Vec(Type::U8),
@@ -1218,10 +1219,11 @@ enum Feature {
     CollectedTexts,
     Ranges,
     OrdersOfMaps,
+    Entries,
 }
 
 impl Feature {
-    const ALL: [Feature; 31] = [
+    const ALL: [Feature; 32] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1253,6 +1255,7 @@ impl Feature {
         Feature::CollectedTexts,
         Feature::Ranges,
         Feature::OrdersOfMaps,
+        Feature::Entries,
     ];
 }
 
@@ -3559,7 +3562,9 @@ impl Generator {
                 Collection::Vec(_) => {
                     format!("{place}[{}]", self.index(&without(scope, root), depth))
                 }
-                Collection::Map(..) => return self.change_of_map(id, place, &borrowed, depth),
+                Collection::Map(..) => {
+                    return self.change_of_map_or_entry(id, root, place, &borrowed, depth);
+                }
             };
             let without = without(&borrowed, root);
             return self.change_of(BYTES, root, &place, &without, depth);
@@ -3580,7 +3585,86 @@ impl Generator {
                 let value = self.expr(element, typed, &borrowed, depth);
                 format!("{place}.push({value})")
             }
-            (Collection::Map(..), _) => self.change_of_map(id, place, &borrowed, depth),
+            (Collection::Map(..), _) => {
+                self.change_of_map_or_entry(id, root, place, &borrowed, depth)
+            }
+        }
+    }
+
+    fn change_of_map_or_entry(
+        &mut self,
+        id: usize,
+        root: &str,
+        place: &str,
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        match (COLLECTIONS[id], self.below(2)) {
+            (Collection::Map(key, value), 0) => {
+                self.change_of_entry((key, value), place, &without(scope, root), depth)
+            }
+            _ => self.change_of_map(id, place, scope, depth),
+        }
+    }
+
+    fn change_of_entry(
+        &mut self,
+        (key, value): (Type, Type),
+        place: &str,
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let typed = Literals::TypedByContext;
+        let of = key.in_rust();
+        let key = self.key(key, scope, depth);
+        let entry = match self.below(4) {
+            0 | 1 => format!("{place}.entry({key}).or_default()"),
+            2 => {
+                let made = self.leaf(value, typed, scope);
+                format!("{place}.entry({key}).or_insert_with(|| {made})")
+            }
+            _ => {
+                let made = self.expr(value, typed, scope, depth);
+                format!("{place}.entry({key}).or_insert({made})")
+            }
+        };
+        match self.below(5) {
+            0 => entry,
+            1 => {
+                self.calls += 1;
+                let (name, call) = (value.in_names(), self.calls);
+                format!("trace_{name}({call}, {entry}.clone())")
+            }
+            2 => {
+                let made = self.leaf(value, typed, scope);
+                let taken = self.one_of(&["unwrap()", "expect(\"no value\")"]);
+                let lent = format!("{place}.get_mut(&key).{taken}");
+                let change = self.change_of_value(value, &lent, scope, depth);
+                format!(
+                    "{{ let key: {of} = {key}; {place}.entry(key.clone()).or_insert({made}); {change}; }}"
+                )
+            }
+            _ => self.change_of_value(value, &entry, scope, depth),
+        }
+    }
+
+    fn change_of_value(&mut self, ty: Type, lent: &str, scope: &Scope, depth: u32) -> String {
+        let typed = Literals::TypedByContext;
+        match ty {
+            Type::Collection(id) if self.below(4) > 0 => self.change_of(id, "", lent, scope, depth),
+            Type::Tuple(PAIR) if self.below(4) > 0 => {
+                let field = self.one_of(&["0", "1"]);
+                let value = self.expr(Type::U8, typed, scope, depth);
+                format!("{lent}.{field} = {value}")
+            }
+            _ => {
+                let operator = match ty {
+                    Type::U8 => self.one_of(&["=", "+=", "-=", "&=", "^=", "|="]),
+                    _ => "=",
+                };
+                let value = self.expr(ty, typed, scope, depth);
+                format!("*{lent} {operator} {value}")
+            }
         }
     }
 
@@ -4331,6 +4415,7 @@ impl Generator {
                 format!("{{ {} {} }}", loops.join(" "), sought.join(" "))
             }
             Feature::OrdersOfMaps => self.orders_of_maps(),
+            Feature::Entries => self.changed_entries(scope),
         }
     }
 
@@ -4483,6 +4568,59 @@ impl Generator {
             _ => "",
         };
         format!("\"{sign}{digits}{behind}\"")
+    }
+
+    fn changed_entries(&mut self, scope: &Scope) -> String {
+        let maps = COLLECTIONS.iter().enumerate();
+        let maps = maps.filter_map(|(id, collection)| match collection {
+            Collection::Map(key, value) => Some((id, *key, *value)),
+            Collection::Vec(_) => None,
+        });
+        let maps: Vec<(usize, Type, Type)> = maps.collect();
+        let (id, key, value) = self.one_of(&maps);
+        let (ty, inside) = (Type::Collection(id), Type::Collection(OF_COUNTS));
+        let steps = (0..3 + self.below(6)).map(|_| {
+            let change = match self.below(5) {
+                0 => self.entry_beside_a_break(scope),
+                1 => {
+                    let outer = self.key(Type::U8, scope, 1);
+                    let place = format!("nested.entry({outer}).or_default()");
+                    self.change_of_entry((Type::String, Type::U8), &place, scope, 1)
+                }
+                _ => self.change_of_entry((key, value), "whole", scope, 1),
+            };
+            self.calls += 2;
+            let (last, name) = (self.calls, ty.in_names());
+            format!(
+                "{change}; trace_{name}({}, whole.clone()); trace_usize({last}, counts.len());",
+                last - 1
+            )
+        });
+        let steps: Vec<String> = steps.collect();
+        self.calls += 2;
+        let (last, name) = (self.calls, inside.in_names());
+        format!(
+            "{{ let mut whole: {} = HashMap::new(); let mut counts: {} = HashMap::new(); \
+             let mut nested: HashMap<u8, {}> = HashMap::new(); {} \
+             trace_{name}({}, counts); trace_{name}({last}, nested.entry(0).or_default().clone()); }}",
+            ty.in_rust(),
+            inside.in_rust(),
+            inside.in_rust(),
+            steps.join(" "),
+            last - 1
+        )
+    }
+
+    fn entry_beside_a_break(&mut self, scope: &Scope) -> String {
+        let typed = Literals::TypedByContext;
+        let key = self.leaf(Type::String, typed, scope);
+        let [made, value] = [(); 2].map(|()| self.leaf(Type::U8, typed, scope));
+        let condition = self.leaf(Type::Bool, typed, scope);
+        let entry = format!("counts.entry({key}).or_insert({made})");
+        let operator = self.one_of(&["=", "|=", "|= &"]);
+        format!(
+            "loop {{ *{entry} {operator} (if {condition} {{ break }} else {{ {value} }}); break; }}"
+        )
     }
 
     fn changed_vectors(&mut self, scope: &Scope) -> String {

@@ -42,7 +42,7 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
+    Access, Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
     Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
     Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId, Passing, Place,
     Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
@@ -202,7 +202,10 @@ pub(crate) fn lower(package: &PackageName, program: &Program) -> go::Output {
     let has_integers = abilities.contains(&Ability::Calculated)
         || helpers.iter().any(|helper| helper.needs_integers());
     let integer = has_integers.then_some(Shared::Integer);
-    let library = program.library().into_iter().map(Shared::Library);
+    let looked_up = helpers.contains(&HelperName::GetValue);
+    let looked_up = looked_up.then_some(LibraryType::Option);
+    let library = program.library().into_iter().chain(looked_up);
+    let library = library.map(Shared::Library);
     let lengths = Length::ALL.into_iter().filter(|length| {
         helpers.contains(&HelperName::LenOf)
             && length.needed_by() <= last_by
@@ -700,6 +703,16 @@ fn is_changing(source: &Expr<Type>) -> bool {
     }
 }
 
+fn makes_entry(place: &Place<Type>) -> bool {
+    match place.steps.last() {
+        Some(Step::Value { access, .. }) => match access {
+            Access::OrInserted(_) | Access::OrInsertedBy(_) => true,
+            Access::Unwrapped(_) => false,
+        },
+        _ => false,
+    }
+}
+
 fn form_of_place(place: &Place<Type>) -> Form {
     let forms = place.steps.iter().map(|step| match step {
         Step::Field(..) | Step::Unboxed(_) => Form::Expression,
@@ -708,8 +721,19 @@ fn form_of_place(place: &Place<Type>) -> Form {
             let forms = cut.ends().iter().map(|end| form(end));
             forms.fold(Form::Expression, Form::max)
         }
+        Step::Value { key, access, .. } => {
+            let argument = access.argument().into_iter();
+            let forms = argument.map(|argument| form(argument));
+            forms.fold(form(key), Form::max)
+        }
     });
-    forms.max().unwrap_or(Form::Expression)
+    let mut inside = place.steps.iter().rev().skip(1);
+    let is_opened = inside.any(|step| matches!(step, Step::Value { .. }));
+    let opened = match is_opened || makes_entry(place) {
+        true => Form::ExpressionAfterStatements,
+        false => Form::Expression,
+    };
+    forms.fold(opened, Form::max)
 }
 
 fn form(source: &Expr<Type>) -> Form {
@@ -1429,6 +1453,12 @@ impl Lowering<'_, '_> {
                 None => go::Expr::Item(name.clone()),
             }),
             Kind::Borrow(operand) | Kind::ExitCode(operand) => self.value(operand),
+            Kind::Dereference(operand) if let Some(place) = operand.lent_by_map() => {
+                match makes_entry(place) {
+                    true => self.held(source),
+                    false => self.value_of_map(place),
+                }
+            }
             Kind::Dereference(operand) => {
                 let (value, _) = self.with_after(|lowering| lowering.pointee(operand));
                 value
@@ -1945,6 +1975,10 @@ impl Lowering<'_, '_> {
             Kind::Consumed { iterator, consumer } => {
                 let (lifted, after) =
                     self.with_after(|lowering| lowering.consumed(&source.ty, iterator, consumer));
+                Taken { lifted, after }
+            }
+            Kind::Dereference(operand) if let Some(place) = operand.lent_by_map() => {
+                let (lifted, after) = (self.value_of_map(place), Vec::new());
                 Taken { lifted, after }
             }
             _ => {
@@ -2570,6 +2604,22 @@ mod tests {
                 vec![option, Shared::Helper(HelperName::GetElement)]
             }),
             ("fn f(a: (u8, u8)) { a.clone(); }", vec![pair]),
+            (
+                "fn f(mut a: std::collections::HashMap<u8, u8>) { *a.get_mut(&1).unwrap() = 2; }",
+                vec![
+                    option,
+                    Shared::Helper(HelperName::GetValue),
+                    Shared::Helper(HelperName::UnwrapOption),
+                ],
+            ),
+            (
+                "fn f(mut a: std::collections::HashMap<u8, u8>) { a.entry((1, 2).0).or_insert(3); }",
+                vec![pair, Shared::Helper(HelperName::OrInsert)],
+            ),
+            (
+                "fn f(mut a: std::collections::HashMap<u8, u8>) { a.entry(1).or_insert((2, 3).0); }",
+                vec![pair, Shared::Helper(HelperName::OrInsert)],
+            ),
             (
                 "fn f(a: Vec<u8>) { a.iter().sum::<u8>(); }",
                 vec![Shared::Integer, option, iterator, iter_slice, sum_iter],

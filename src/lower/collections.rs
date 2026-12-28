@@ -1,6 +1,7 @@
 use crate::collections::{Changing, Reading, Taking, changing, reading, taking};
 use crate::go;
 use crate::lower::chars::to_ascii;
+use crate::lower::places::Used;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::method::Method;
 use crate::names::{HelperName, Package};
@@ -15,36 +16,35 @@ pub(super) fn values<'a, Alone, With, WithTwo>(
     method.arguments().iter().map(|(_, value)| value)
 }
 
-pub(super) fn names_place_twice<A>(method: &Changing<A>) -> bool {
+pub(super) fn used_by<A>(method: &Changing<A>) -> Used {
     match method {
         Changing::Alone(changing::Alone::ToAscii(_) | changing::Alone::TextToAscii(_))
         | Changing::With(
             changing::With::Push | changing::With::Extend | changing::With::ExtendCloned,
             _,
-        ) => true,
+        ) => Used::Calculated,
         Changing::Alone(changing::Alone::Reverse)
-        | Changing::With(
-            changing::With::DeleteKey
-            | changing::With::Truncate
+        | Changing::With(changing::With::DeleteKey, _)
+        | Changing::WithTwo(changing::WithTwo::SetValue | changing::WithTwo::Swap, _) => {
+            Used::InPlace
+        }
+        Changing::With(
+            changing::With::Truncate
             | changing::With::TruncateText
             | changing::With::Append
             | changing::With::Retain,
             _,
         )
-        | Changing::WithTwo(
-            changing::WithTwo::SetValue
-            | changing::WithTwo::Insert
-            | changing::WithTwo::InsertText
-            | changing::WithTwo::Swap,
-            _,
-        ) => false,
+        | Changing::WithTwo(changing::WithTwo::Insert | changing::WithTwo::InsertText, _) => {
+            Used::Opened
+        }
     }
 }
 
-fn extended(place: go::Target, values: go::Expr) -> go::Statement {
+fn extended(place: go::Target, read: go::Expr, values: go::Expr) -> go::Statement {
     let value = go::Expr::Call {
         callee: go::Callee::AppendAll,
-        arguments: vec![go::Expr::from(&place), values],
+        arguments: vec![read, values],
     };
     go::Statement::Assign { place, value }
 }
@@ -213,8 +213,8 @@ impl Lowering<'_, '_> {
         &mut self,
         method: Changing<Argument<'_>>,
         place: go::Target,
+        read: go::Expr,
     ) -> go::Statement {
-        let read = go::Expr::from(&place);
         match method {
             Changing::Alone(changing::Alone::ToAscii(case)) => go::Statement::Assign {
                 place,
@@ -256,9 +256,9 @@ impl Lowering<'_, '_> {
                     arguments: vec![read, value],
                 },
             },
-            Changing::With(changing::With::Extend, (_, values)) => extended(place, values),
+            Changing::With(changing::With::Extend, (_, values)) => extended(place, read, values),
             Changing::With(changing::With::ExtendCloned, (ty, values)) => {
-                extended(place, self.support.cloned_elements(ty, values))
+                extended(place, read, self.support.cloned_elements(ty, values))
             }
             Changing::With(changing::With::Append, (_, from)) => {
                 self.called(HelperName::MoveElements, vec![read.address(), from])

@@ -3271,6 +3271,27 @@ func (it *splitIter) Next() Option[string] {
 	return None[V]()
 }"#,
             ),
+            HelperName::OrInsert => (
+                "returns the value of a key, after setting it to value if it has none.",
+                r#"[K comparable, V any](values map[K]V, key K, value V) V {
+	if old, found := values[key]; found {
+		return old
+	}
+	values[key] = value
+	return value
+}"#,
+            ),
+            HelperName::OrInsertWith => (
+                "returns the value of a key, after setting it to what value returns if it has none.",
+                r#"[K comparable, V any](values map[K]V, key K, value func() V) V {
+	if old, found := values[key]; found {
+		return old
+	}
+	made := value()
+	values[key] = made
+	return made
+}"#,
+            ),
             HelperName::HasKey => (
                 "returns whether there is a value for the key.",
                 r#"[K comparable, V any](values map[K]V, key K) bool {
@@ -6133,6 +6154,48 @@ impl Expr {
         }
     }
 
+    pub(crate) fn is_silent(&self) -> bool {
+        let is_made = |part: &Expr| match part {
+            Expr::Call { callee, .. } => matches!(callee, Callee::Make(_)),
+            _ => false,
+        };
+        !self.has_effect() && !self.any(&is_made)
+    }
+
+    pub(crate) fn is_zero(&self) -> bool {
+        match self {
+            Expr::Bool(value) => !value,
+            Expr::Integer { magnitude, .. } => *magnitude == 0,
+            Expr::Float(value) => *value == Decimal::zero(),
+            Expr::Text(text) => text.is_empty(),
+            Expr::Literal {
+                ty: Type::Slice(_),
+                values,
+            } => values.is_empty(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn only_returned(&self) -> Option<&Expr> {
+        match self {
+            Expr::Closure(Closure { body, .. }) => match body.as_slice() {
+                [Statement::Return(returned)] => returned.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn called_alone(&self) -> Option<&ExportedName> {
+        match self {
+            Expr::Call {
+                callee: Callee::Item(Instance { name, arguments }),
+                arguments: values,
+            } if arguments.is_empty() && values.is_empty() => Some(name),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_path(&self) -> bool {
         !self.any(&|part| {
             !matches!(
@@ -8284,6 +8347,8 @@ func F() {
             (HelperName::JoinSlices, "joinSlices"),
             (HelperName::ValueAt, "valueAt"),
             (HelperName::GetValue, "getValue"),
+            (HelperName::OrInsert, "orInsert"),
+            (HelperName::OrInsertWith, "orInsertWith"),
             (HelperName::HasKey, "hasKey"),
             (HelperName::PopLast, "popLast"),
             (HelperName::WithCapacity, "withCapacity"),

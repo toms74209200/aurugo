@@ -1,0 +1,327 @@
+use crate::error::{Error, Reason};
+use crate::program::{Access, Block, Closure, Effect, Expr, Kind, Lent, Place, Root, Step};
+use crate::resolve::inference::references::{OpenPlace, last_values};
+use crate::resolve::inference::unsettled::Unsettled;
+use crate::resolve::inference::{Inference, OpenExpr};
+use crate::resolve::unknowns::{Inferred, Slot, Value};
+use crate::syntax;
+
+#[derive(Clone, Copy)]
+enum Lending {
+    Entry,
+    GetMut,
+}
+
+pub(super) struct Entry<'s> {
+    lending: Lending,
+    pub(super) of: &'s syntax::Expr,
+    pub(super) method: &'s syntax::Segment,
+    pub(super) arguments: &'s [syntax::Expr],
+    key: &'s syntax::Expr,
+}
+
+impl<'s> Entry<'s> {
+    pub(super) fn new(receiver: &'s syntax::Expr, outer: &syntax::Segment) -> Option<Self> {
+        let syntax::Kind::Method {
+            receiver: of,
+            method,
+            arguments,
+        } = &receiver.kind
+        else {
+            return None;
+        };
+        let lending = match (method.name.text.as_str(), outer.name.text.as_str()) {
+            ("entry", _) => Lending::Entry,
+            ("get_mut", "unwrap" | "expect") => Lending::GetMut,
+            _ => return None,
+        };
+        let ([], [key]) = (method.arguments.as_slice(), arguments.as_slice()) else {
+            return None;
+        };
+        Some(Entry {
+            lending,
+            of,
+            method,
+            arguments,
+            key,
+        })
+    }
+}
+
+fn kept_in_map(line: usize) -> Error {
+    let construct =
+        "reference to a value of a HashMap that is kept, passed on or the value of a branch";
+    let name = "&mut".to_string();
+    let reason = Reason::Meaning { construct, name };
+    Error { line, reason }
+}
+
+impl Inference<'_> {
+    pub(super) fn in_map(&self, map: &Unsettled) -> Option<[Slot; 2]> {
+        match self.unknowns.steps(map.expr().ty).value {
+            Value::HashMap(key, value) => Some([key, value]),
+            _ => None,
+        }
+    }
+
+    pub(super) fn value_lent(
+        &mut self,
+        (map, [key, value]): (Unsettled, [Slot; 2]),
+        entry: &Entry<'_>,
+        method: &syntax::Segment,
+        arguments: &[syntax::Expr],
+    ) -> Result<OpenExpr, Error> {
+        let line = method.name.line;
+        let unsupported = |construct, name: &syntax::Name| {
+            let line = name.line;
+            let name = name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        };
+        let map = self.innermost(map.itself());
+        let place = self.changed_inside(map);
+        let Place { root, mut steps } =
+            place.ok_or_else(|| unsupported("target of the method", &entry.method.name))?;
+        let changes_before = self.changes.len();
+        let ty = Inferred::Value(Value::Open(value));
+        let key = match entry.lending {
+            Lending::Entry => self.typed(entry.key, Inferred::Value(Value::Open(key)))?,
+            Lending::GetMut => self.key(entry.key, key)?,
+        };
+        let name = method.name.text.as_str();
+        let access = match (entry.lending, method.arguments.as_slice(), name, arguments) {
+            (Lending::Entry, [], "or_insert", [value]) => {
+                Access::OrInserted(self.typed(value, ty)?)
+            }
+            (Lending::Entry, [], "or_insert_with", [function]) => {
+                let slots = self.unknowns.function(function.line, Vec::new(), Some(ty));
+                let expected = Inferred::Value(Value::Function(slots, Effect::Nothing));
+                Access::OrInsertedBy(self.typed(function, expected)?)
+            }
+            (Lending::Entry, [], "or_default", []) => {
+                let slots = self.unknowns.function(line, Vec::new(), Some(ty));
+                let default = self.default(line, ty);
+                Access::OrInsertedBy(Expr {
+                    ty: Inferred::Value(Value::Function(slots, Effect::Nothing)),
+                    kind: Kind::Closure(Closure {
+                        copies: Vec::new(),
+                        parameters: Vec::new(),
+                        result: Some(ty),
+                        body: Block {
+                            statements: Vec::new(),
+                            value: Some(Box::new(default)),
+                        },
+                    }),
+                })
+            }
+            (Lending::GetMut, [], "unwrap", []) => Access::Unwrapped(None),
+            (Lending::GetMut, [], "expect", [message]) => {
+                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
+                Access::Unwrapped(Some(self.typed(message, text)?))
+            }
+            (Lending::Entry, ..) => {
+                return Err(unsupported("method of an entry of a HashMap", &method.name));
+            }
+            (Lending::GetMut, ..) => {
+                return Err(unsupported("method of a HashMap", &entry.method.name));
+            }
+        };
+        if let Root::Behind(local) = root {
+            let construct = "argument that replaces the reference";
+            self.still_behind((line, construct), local, changes_before)?;
+        }
+        steps.push(Step::Value {
+            key: Box::new(key),
+            access: access.map(Box::new),
+            ty,
+        });
+        let place = Place { root, steps };
+        Ok(Expr {
+            ty: Inferred::MutableReference(self.unknowns.mutable_reference(line, ty)),
+            kind: Kind::MutableBorrow(Lent::Place(place)),
+        })
+    }
+
+    pub(super) fn not_lent_by_map(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
+        let mut values = last_values(value).into_iter();
+        match values.any(|value| value.lent_by_map().is_some()) {
+            true => Err(kept_in_map(line)),
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn not_lent_inside(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
+        match value.kind {
+            Kind::Control(_) => self.not_lent_by_map(line, value),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn not_in_map(&self, line: usize, place: &OpenPlace) -> Result<(), Error> {
+        match place.is_in_map() {
+            true => Err(kept_in_map(line)),
+            false => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::{Error, Reason};
+    use crate::parse::parse;
+    use crate::resolve::resolve;
+
+    #[test]
+    fn when_value_lent_with_use_at_once_then_returns_a_program() {
+        let cases = [
+            "*m.entry(1).or_insert(2) += 1;",
+            "*m.entry(1).or_insert(2) = 1;",
+            "*m.entry(1).or_default() -= 1;",
+            "*m.entry(1).or_insert_with(|| 2) += 1;",
+            "*m.get_mut(&1).unwrap() += 1;",
+            "*m.get_mut(&1).expect(\"a\") += 1;",
+            "*(*b).entry(1).or_insert(2) += 1;",
+            "*b.entry(1).or_insert(2) += 1;",
+            "*w[0].entry(1).or_insert(2) += 1;",
+            "m.entry(1).or_insert(2);",
+            "{ m.entry(1).or_insert(2) };",
+            "let _ = m.entry(1).or_insert(2);",
+            "let c = *m.entry(1).or_insert(2);",
+            "let c: &u8 = m.entry(1).or_insert(2);",
+            "let c: &u8 = if a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) };",
+            "let c = &*m.entry(1).or_insert(2);",
+            "let c = m.entry(1).or_insert(2).clone();",
+            "let c = m.entry(1).or_insert(2) == &mut 3;",
+            "println!(\"{}\", m.entry(1).or_insert(2));",
+            "r(m.entry(1).or_insert(2));",
+            "match m.entry(1).or_insert(2) { 1 => {} _ => {} }",
+            "match e.get_mut(&1).unwrap() { E::A(_) => {} E::B => {} }",
+            "match *e.get_mut(&1).unwrap() { E::A(n) => r(&n), E::B => {} }",
+            "(*m.entry(1).or_insert(2), a) = (1, true);",
+            "s.entry(1).or_insert(S { n: 1 }).n = 1;",
+            "s.entry(1).or_insert(S { n: 1 }).q();",
+            "let mut c = HashMap::new(); *c.entry(1).or_insert(2u8) += 1;",
+            "let mut c = HashMap::new(); c.entry(\"a\").or_insert_with(Vec::new).push(1);",
+            "o = h; *o.entry(1).or_insert(2) += 1;",
+            "*o.entry(1).or_insert(2) += { o = h; 1 };",
+            "t.entry(1).or_insert(2);",
+            "t.get_mut(1).unwrap();",
+        ];
+        for body in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
+                #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_value_lent_with_reference_that_stays_then_returns_its_line() {
+        let cases = [
+            "let\nc = m.entry(1).or_insert(2); *c += 1;",
+            "let\nc = m.get_mut(&1).unwrap(); *c += 1;",
+            "let c =\n&mut *m.entry(1).or_insert(2);",
+            "let c =\n&mut s.get_mut(&1).unwrap().n;",
+            "let c =\nif a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) };",
+            "let c = (\nm.entry(1).or_insert(2), 1);",
+            "let c =\nif a { m.entry(1).or_insert(2) } else { return; };",
+            "\nif a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) };",
+            "*\n(if a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) }) += 1;",
+            "u(\nm.entry(1).or_insert(2));",
+            "y.append(\nv.entry(1).or_default());",
+            "let c = |k: &'a mut HashMap<u8, u8>|\nk.entry(1).or_insert(2);",
+            "let c = loop { break\nm.entry(1).or_insert(2); };",
+            "s.get_mut(&1).unwrap()\n.p();",
+            "match\ne.get_mut(&1).unwrap() { E::A(n) => *n = 1, E::B => {} }",
+            "match\n*e.get_mut(&1).unwrap() { E::A(ref mut n) => *n = 1, E::B => {} }",
+            "let\nS { n } = s.get_mut(&1).unwrap();",
+        ];
+        for body in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
+                #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
+            );
+            let construct = "reference to a value of a HashMap that is kept, passed on or the value of a branch";
+            let name = "&mut".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 5, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_value_lent_with_unsupported_method_then_returns_its_name_with_its_line() {
+        let of_map = "method of a HashMap";
+        let of_entry = "method of an entry of a HashMap";
+        let target = "target of the method";
+        let replaced = "argument that replaces the reference";
+        let cases = [
+            (of_map, "entry", "m\n.entry(1);"),
+            (of_map, "get_mut", "m\n.get_mut(&1);"),
+            (of_map, "entry", "m\n.entry(1, 2).or_insert(2);"),
+            (of_map, "get_mut", "m\n.get_mut(&1).unwrap_or(&mut 1);"),
+            (of_map, "get_mut", "m\n.get_mut(&1).unwrap(1);"),
+            (
+                "type arguments of the method",
+                "entry",
+                "m\n.entry::<u8>(1).or_insert(2);",
+            ),
+            (
+                of_entry,
+                "and_modify",
+                "m.entry(1)\n.and_modify(|a| *a += 1).or_insert(2);",
+            ),
+            (of_entry, "key", "m.entry(1)\n.key();"),
+            (of_entry, "or_insert", "m.entry(1)\n.or_insert::<u8>(2);"),
+            (target, "entry", "mm(&mut m)\n.entry(1).or_insert(2);"),
+            (replaced, "o", "o.entry(1)\n.or_insert({ o = h; 1 });"),
+            (replaced, "o", "o.entry({ o = h; 1 })\n.or_insert(1);"),
+            (replaced, "o", "*o.entry({ o = h; 1 })\n.or_insert(1) += 1;"),
+        ];
+        for (construct, name, body) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
+                #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 5, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_value_lent_with_value_of_another_type_then_returns_its_line() {
+        let cases = [
+            "m.entry(\n\"a\").or_insert(1);",
+            "m.entry(1).or_insert(\n\"a\");",
+            "m.entry(1).or_insert_with(\n|| \"a\");",
+            "m.entry(1).or_insert_with(\n1);",
+            "m.get_mut(\n&\"a\").unwrap();",
+            "m.get_mut(&1).expect(\n1);",
+            "*m.entry(1).or_insert(1) =\ntrue;",
+        ];
+        for body in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
+                #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 5, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
+        }
+    }
+}

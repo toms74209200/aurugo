@@ -82,7 +82,7 @@ fn last_value(block: &Block<Inferred, Unknown>) -> Vec<&OpenExpr> {
     value.flat_map(last_values).collect()
 }
 
-fn last_values(expr: &OpenExpr) -> Vec<&OpenExpr> {
+pub(super) fn last_values(expr: &OpenExpr) -> Vec<&OpenExpr> {
     match &expr.kind {
         Kind::Control(Control::Block(block)) => last_value(block),
         Kind::Control(Control::If {
@@ -140,6 +140,7 @@ impl Inference<'_> {
     }
 
     pub(super) fn leaving(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
+        self.not_lent_by_map(line, value)?;
         let mut values = last_values(value).into_iter();
         match self.is_mutable(value.ty) && values.any(|value| self.is_copied(value)) {
             true => Err(kept(line)),
@@ -210,6 +211,7 @@ impl Inference<'_> {
         }
         let place = self.changed(operand);
         let place = place.ok_or_else(|| unsupported("target of the operator"))?;
+        self.not_in_map(line, &place)?;
         let is_unboxed = |step: &_| matches!(step, Step::Unboxed(_));
         let mut steps = place.steps.rsplit(is_unboxed).take(1).flatten();
         let is_boxed =
@@ -446,18 +448,17 @@ impl Inference<'_> {
         value: OpenExpr,
         bound: &[LocalId],
     ) -> Result<OpenExpr, Error> {
-        let is_behind = match &value.kind {
-            Kind::Dereference(operand) => {
-                let behind = self.behind_mutable(operand.ty);
-                behind == Some(self.unknowns.found(value.ty))
-            }
-            _ => false,
-        };
         let mut changeable = self.bound.iter();
-        if is_behind || !changeable.any(|binding| bound.contains(&binding.local)) {
+        if !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
         }
         let ty = value.ty;
+        if let Kind::Dereference(operand) = &value.kind
+            && self.behind_mutable(operand.ty) == Some(self.unknowns.found(ty))
+        {
+            self.not_lent_by_map(line, operand)?;
+            return Ok(value);
+        }
         let borrowed = self.borrow((line, "ref mut"), value)?;
         let kind = Kind::Dereference(Box::new(borrowed));
         Ok(Expr { ty, kind })

@@ -15,6 +15,7 @@ use crate::program::{
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
+use crate::resolve::inference::maps::Entry;
 use crate::resolve::inference::parts::Searched;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::ranges::MethodOfRange;
@@ -157,7 +158,6 @@ impl<'a> Inference<'a> {
         arguments: &[syntax::Expr],
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
-        let line = method.name.line;
         let name = method.name.text.as_str();
         if let Some(found) = self.contained_before_an_end(receiver, method, arguments)? {
             return Ok(found.into());
@@ -165,8 +165,30 @@ impl<'a> Inference<'a> {
         let read_before = self.reads.len();
         let receiver = match (&receiver.kind, MethodOfRange::named(name)) {
             (syntax::Kind::Range(_), None) => self.source(receiver)?.into(),
+            _ if let Some(entry) = Entry::new(receiver, method) => {
+                let of = self.receiver(entry.of)?;
+                if let Some(slots) = self.in_map(&of) {
+                    let lent = self.value_lent((of, slots), &entry, method, arguments)?;
+                    return Ok(lent.into());
+                }
+                let of = (of, read_before);
+                let called = self.method_on(of, entry.method, entry.arguments, None)?;
+                self.value_of(receiver.line, called)?.into()
+            }
             _ => self.receiver(receiver)?,
         };
+        self.method_on((receiver, read_before), method, arguments, expected)
+    }
+
+    fn method_on(
+        &mut self,
+        (receiver, read_before): (Unsettled, usize),
+        method: &syntax::Segment,
+        arguments: &[syntax::Expr],
+        expected: Option<Inferred>,
+    ) -> Result<Evaluated, Error> {
+        let line = method.name.line;
+        let name = method.name.text.as_str();
         let steps = self.unknowns.steps(receiver.expr().ty);
         let written_types = method.arguments.as_slice();
         if let ("as_ref" | "as_mut", [], [], boxes @ 1..) =
@@ -722,10 +744,11 @@ impl<'a> Inference<'a> {
                 Error { line, reason }
             })?;
             let arguments = self.arguments(line, rust_name, called, arguments, expected)?;
-            if let Some(Type::MutableReference(_)) = signature.result
-                && self.provenance_of_place(&place).holding > Holding::InPlace
-            {
-                return Err(kept(line));
+            if let Some(Type::MutableReference(_)) = signature.result {
+                self.not_in_map(line, &place)?;
+                if self.provenance_of_place(&place).holding > Holding::InPlace {
+                    return Err(kept(line));
+                }
             }
             self.replaced(&place);
             self.uses
