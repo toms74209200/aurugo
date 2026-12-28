@@ -1,6 +1,8 @@
 use crate::error::{Error, Reason};
+use crate::primitive::Limit;
+use crate::program::{Counted, Expr, Kind};
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::Value;
+use crate::resolve::unknowns::{Unknown, Value, Way};
 use crate::syntax;
 
 impl Inference<'_> {
@@ -8,13 +10,16 @@ impl Inference<'_> {
         &mut self,
         start: &syntax::Expr,
         end: &syntax::Expr,
-    ) -> Result<[OpenExpr; 2], Error> {
+    ) -> Result<(Counted<Unknown>, [OpenExpr; 2]), Error> {
         let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
         self.coerce(end.line, last.ty, first.ty)?;
         let construct = match self.unknowns.behind(first.ty) {
-            (0, Value::Integer(_) | Value::OpenInteger(_) | Value::Char) => {
-                return Ok([first, last]);
+            (0, Value::Integer(integer)) => {
+                let of = self.unknowns.integer(Some(integer));
+                return Ok((Counted::Integers(of), [first, last]));
             }
+            (0, Value::OpenInteger(of)) => return Ok((Counted::Integers(of), [first, last])),
+            (0, Value::Char) => return Ok((Counted::Chars, [first, last])),
             (_, Value::Open(_)) => "range without a known type",
             _ => "range without integers or chars",
         };
@@ -23,13 +28,33 @@ impl Inference<'_> {
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
     }
+
+    pub(super) fn source(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
+        let syntax::Kind::Range { start, limit, end } = &source.kind else {
+            return self.expr(source, None);
+        };
+        let (of, [start, end]) = self.counted(start, end)?;
+        let way = match (of, limit) {
+            (Counted::Integers(_), Limit::Excluded) => Way::ByIndex,
+            (Counted::Integers(_), Limit::Included) | (Counted::Chars, _) => Way::Ranged,
+        };
+        let ty = (self.unknowns).iterator(source.line, start.ty, &[], way.into());
+        let kind = Kind::Counted {
+            of,
+            start: Box::new(start),
+            limit: *limit,
+            end: Box::new(end),
+        };
+        Ok(Expr { ty, kind })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::error::{Error, Reason};
     use crate::parse::parse;
-    use crate::resolve::resolve;
+    use crate::program::Type;
+    use crate::resolve::{Integer, resolve};
 
     #[test]
     fn when_counted_with_other_types_then_returns_error_with_the_line_of_the_start() {
@@ -49,6 +74,114 @@ mod tests {
             let expected = Err(Error { line: 2, reason });
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_source_with_ends_then_returns_items_of_their_type() {
+        let (byte, int, long) = (Integer::U8, Integer::I32, Integer::U64);
+        let cases = [
+            ("let b = (0..a).next().unwrap();", byte),
+            ("let b = (a..9).next().unwrap();", byte),
+            ("let b = (0..=9).next().unwrap();", int),
+            ("let b = (0..9).rev().next().unwrap(); g(b);", long),
+            ("let c = 1; let b = (0..c).max().unwrap(); g(b);", long),
+            ("let b: u64 = (0..=9).sum();", long),
+            ("let b = (0..9).map(|x| x).last().unwrap(); g(b);", long),
+            ("let b = (0..9).into_iter().last().unwrap(); g(b);", long),
+            (
+                "let c = if d { (0..3).rev() } else { (0..n).rev() }; let b = c.last().unwrap();",
+                long,
+            ),
+            (
+                "let c = if d { (0..3).rev() } else { (0..4).rev() }; let b = c.last().unwrap(); g(b);",
+                long,
+            ),
+            (
+                "let c = if d { (0..=n).rev() } else { (0..=4).rev() }; let b = c.last().unwrap();",
+                long,
+            ),
+            (
+                "let mut c = vec![]; c.extend(0..3); c.extend(0..=n); let b = c[0];",
+                long,
+            ),
+            (
+                "let c = 0; for (_, x) in v.iter().zip(c..9) { g(x); } let b = c;",
+                long,
+            ),
+            (
+                "let c = 0; for x in v.iter().copied().chain(c..9) {} let b = c;",
+                byte,
+            ),
+        ];
+        for (body, expected) in cases {
+            let source =
+                format!("fn g(a: u64) {{}} fn f(a: u8, n: u64, d: bool, v: &[u8]) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[1].locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            assert_eq!(found.ty, Type::Integer(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_source_with_integers_before_their_end_then_returns_what_a_zip_asks_by_index() {
+        for ty in [
+            "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+        ] {
+            for range in ["(a..b)", "(a..b).skip(1)", "(0..b).map(|x| x)"] {
+                let source = format!(
+                    "fn f(v: &[u8], a: {ty}, b: {ty}) {{ v.iter().map(|x| x).zip({range}); }}"
+                );
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), None, "{range} of {ty}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_source_with_other_ranges_then_returns_error_where_a_zip_asks_in_steps() {
+        let on_the_left = "closure on the left side of a zip over";
+        let cases = [
+            ("u8", "a..=b", "range"),
+            ("i8", "0..=b", "range"),
+            ("u16", "(a..=b).map(|x| x)", "range"),
+            ("i32", "a..=b", "range"),
+            ("u64", "a..=b", "range"),
+            ("usize", "a..=9", "range"),
+            ("char", "a..=b", "range"),
+            ("char", "a..b", "range"),
+            ("char", "'a'..'c'", "range"),
+            ("u8", "(a..b).rev()", "rev"),
+            ("u8", "(a..b).chain(a..b)", "chain"),
+            ("u8", "(a..b).take(2)", "take"),
+        ];
+        for (ty, range, name) in cases {
+            let source = format!(
+                "fn f(v: &[u8], a: {ty}, b: {ty}) {{ v.iter().map(|x| x)\n.zip({range}); }}"
+            );
+            let (construct, name) = (on_the_left, name.to_string());
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{range}");
+        }
+    }
+
+    #[test]
+    fn when_source_with_what_chains_do_not_do_then_returns_its_name_with_its_line() {
+        for (range, method) in [
+            ("(0..a)", "contains(&a)"),
+            ("(0..=a)", "is_empty()"),
+            ("(0..a)", "len()"),
+            ("(0..a)", "clone()"),
+            ("(0..a)", "step_by(2)"),
+        ] {
+            let source = format!("fn f(a: u8) {{ {range}\n.{method}; }}");
+            let construct = "method of a range";
+            let name = method.split('(').next().unwrap().to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{method}");
         }
     }
 }

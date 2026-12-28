@@ -59,6 +59,8 @@ pub(crate) enum LastBy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Length {
     Slice,
+    Range,
+    Inclusive,
     Mapped,
     Enumerated,
     Skipped,
@@ -69,8 +71,10 @@ pub(crate) enum Length {
 }
 
 impl Length {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 10] = [
         Length::Slice,
+        Length::Range,
+        Length::Inclusive,
         Length::Mapped,
         Length::Enumerated,
         Length::Skipped,
@@ -82,16 +86,24 @@ impl Length {
 
     pub(crate) fn needed_by(self) -> LastBy {
         match self {
-            Length::Slice | Length::Mapped | Length::Enumerated | Length::Skipped => LastBy::Asking,
-            Length::Zipped | Length::Taken | Length::Inspected | Length::Reversed => {
-                LastBy::Counting
-            }
+            Length::Slice
+            | Length::Range
+            | Length::Mapped
+            | Length::Enumerated
+            | Length::Skipped => LastBy::Asking,
+            Length::Inclusive
+            | Length::Zipped
+            | Length::Taken
+            | Length::Inspected
+            | Length::Reversed => LastBy::Counting,
         }
     }
 
     pub(crate) fn iterator(self) -> HelperName {
         match self {
             Length::Slice => HelperName::IterSlice,
+            Length::Range => HelperName::IterRange,
+            Length::Inclusive => HelperName::IterInclusive,
             Length::Mapped => HelperName::MapIter,
             Length::Enumerated => HelperName::EnumerateIter,
             Length::Skipped => HelperName::SkipIter,
@@ -107,6 +119,8 @@ impl std::fmt::Display for Length {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Length::Slice => "lenOfSliceIter",
+            Length::Range => "lenOfRangeIter",
+            Length::Inclusive => "lenOfInclusiveIter",
             Length::Mapped => "lenOfMappedIter",
             Length::Enumerated => "lenOfEnumeratedIter",
             Length::Skipped => "lenOfSkippedIter",
@@ -121,6 +135,8 @@ impl std::fmt::Display for Length {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Back {
     Slice,
+    Range,
+    Inclusive,
     Chars,
     CharIndices,
     Split,
@@ -140,8 +156,10 @@ pub(crate) enum Back {
 }
 
 impl Back {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 19] = [
         Back::Slice,
+        Back::Range,
+        Back::Inclusive,
         Back::Chars,
         Back::CharIndices,
         Back::Split,
@@ -163,6 +181,8 @@ impl Back {
     pub(crate) fn needed_by(self) -> LastBy {
         match self {
             Back::Slice
+            | Back::Range
+            | Back::Inclusive
             | Back::Chars
             | Back::CharIndices
             | Back::Split
@@ -185,6 +205,8 @@ impl Back {
     pub(crate) fn iterator(self) -> HelperName {
         match self {
             Back::Slice => HelperName::IterSlice,
+            Back::Range => HelperName::IterRange,
+            Back::Inclusive => HelperName::IterInclusive,
             Back::Chars => HelperName::IterChars,
             Back::CharIndices => HelperName::IterCharIndices,
             Back::Split => HelperName::SplitFunc,
@@ -209,6 +231,8 @@ impl std::fmt::Display for Back {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Back::Slice => "nextBackOfSliceIter",
+            Back::Range => "nextBackOfRangeIter",
+            Back::Inclusive => "nextBackOfInclusiveIter",
             Back::Chars => "nextBackOfCharsIter",
             Back::CharIndices => "nextBackOfCharIndicesIter",
             Back::Split => "nextBackOfSplitIter",

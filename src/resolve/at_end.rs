@@ -169,6 +169,7 @@ impl AtEnd {
             | Way::Reversed
             | Way::Taken
             | Way::Chained
+            | Way::Ranged
             | Way::Owned => Heard::before_end(self.after.max(right.after)),
         }
     }

@@ -201,7 +201,7 @@ impl Inference<'_> {
     fn extension(&mut self, element: Slot, source: &syntax::Expr) -> Result<OpenExpr, Error> {
         let line = source.line;
         let open = |slot| Inferred::Value(Value::Open(slot));
-        let argument = self.expr(source, None)?;
+        let argument = self.source(source)?;
         let (item, values) = match self.unknowns.found(argument.ty) {
             Inferred::Value(Value::Vec(item)) => (open(item), argument),
             Inferred::Reference(to)

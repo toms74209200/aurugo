@@ -5,7 +5,7 @@ use crate::names::{HelperName, Package};
 use crate::primitive::{Arithmetic, Division, Integer, Operator, Ordering, Sign};
 use crate::program::{Expr, Type};
 
-fn typed(of: Integer, operands: [go::Expr; 2]) -> [go::Expr; 2] {
+pub(super) fn typed(of: Integer, operands: [go::Expr; 2]) -> [go::Expr; 2] {
     let ty = type_argument(&go::Type::Integer(of), &operands);
     let [first, second] = operands;
     match ty {

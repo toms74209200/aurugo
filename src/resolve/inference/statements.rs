@@ -557,7 +557,7 @@ impl<'a> Inference<'a> {
                     limit,
                     end,
                 } = counted;
-                let [first, last] = self.counted(start, end)?;
+                let (_, [first, last]) = self.counted(start, end)?;
                 self.loops.push(enclosing(End::Unit));
                 let pattern = self.pattern(pattern, Matched::new(first.ty), outside)?;
                 let (variable, taken_apart) = self.introduced(pattern, first.ty);
@@ -1904,12 +1904,9 @@ mod tests {
             ("let b =\n0..3;", ".."),
             ("let b =\n0..=a;", "..="),
             ("g(\n0..a);", ".."),
-            ("(\n0..a).map(|b| b);", ".."),
+            ("{\n0..a}.map(|b| b);", ".."),
+            ("Some(\n0..a);", ".."),
             ("for b in &(\n0..a) {}", ".."),
-            ("for b in (\n0..a).step_by(2) {}", ".."),
-            ("for b in (\n0..a).rev().map(|b| b) {}", ".."),
-            ("for b in (\n0..a).rev().rev() {}", ".."),
-            ("for b in (\n0..a).rev().step_by(2) {}", ".."),
         ];
         for (body, name) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {{ {body} }}");

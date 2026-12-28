@@ -267,6 +267,9 @@ impl Inference<'_> {
                 .into());
             }
             ("rev", [], []) => return Ok((*iterator).into()),
+            ("into_iter", [], []) if let Kind::Counted { .. } = iterator.kind => {
+                return Ok((*iterator).into());
+            }
             ("enumerate", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
                 let pair = self.pair(line, [Inferred::Value(Value::USIZE), open(item)]);
@@ -299,7 +302,8 @@ impl Inference<'_> {
                             | Way::Borrowed
                             | Way::Reversed
                             | Way::Taken
-                            | Way::Chained => Way::Stepped,
+                            | Way::Chained
+                            | Way::Ranged => Way::Stepped,
                             way @ (Way::Owned | Way::ByIndex) => way,
                         };
                         let for_skipped = asking.for_each;
@@ -351,6 +355,7 @@ impl Inference<'_> {
                             | Way::Reversed
                             | Way::Taken
                             | Way::Chained
+                            | Way::Ranged
                             | Way::Owned => AdapterWith::Zip,
                         };
                         let at_end = (asking.at_end).with(&other.asking.at_end, |left, right| {
@@ -516,7 +521,10 @@ impl Inference<'_> {
                 )
             }
             _ => {
-                let construct = "method of an iterator";
+                let construct = match iterator.kind {
+                    Kind::Counted { .. } => "method of a range",
+                    _ => "method of an iterator",
+                };
                 let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
                 return Err(Error { line, reason });
@@ -866,6 +874,7 @@ impl Inference<'_> {
             | Way::Reversed
             | Way::Taken
             | Way::Chained
+            | Way::Ranged
             | Way::Owned => vec![],
         };
         let in_pairs = self.both(line, [left.in_pairs, right.in_pairs]);
@@ -942,6 +951,7 @@ impl Inference<'_> {
             (_, Way::Reversed) => "rev",
             (_, Way::Taken) => "take",
             (_, Way::Chained) => "chain",
+            (_, Way::Ranged) => "range",
             (_, Way::Owned) => "into_iter",
         };
         let on_the_left = Unequal {
@@ -970,7 +980,7 @@ impl Inference<'_> {
 
     fn iterated(&mut self, by: &syntax::Name, source: &syntax::Expr) -> Result<Asked, Error> {
         let line = source.line;
-        let items = self.expr(source, None)?;
+        let items = self.source(source)?;
         if let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) {
             let layers = self.unknowns.steps(items.ty).layers;
             let unasked = self.unasked(&layers, running);

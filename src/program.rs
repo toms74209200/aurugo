@@ -963,6 +963,12 @@ pub(crate) enum Kind<T, I = Integer> {
     Closure(Closure<T, I>),
     Arguments,
     Iterated(Walk, Box<Expr<T, I>>),
+    Counted {
+        of: Counted<I>,
+        start: Box<Expr<T, I>>,
+        limit: Limit,
+        end: Box<Expr<T, I>>,
+    },
     Adapted {
         iterator: Box<Expr<T, I>>,
         adapter: Adapter<Box<Expr<T, I>>>,
@@ -979,6 +985,12 @@ pub(crate) enum Walk {
     Enumerated,
     Chars,
     CharIndices,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Counted<I> {
+    Integers(I),
+    Chars,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2187,6 +2199,11 @@ impl<T, I> Expr<T, I> {
             | Kind::Repeated {
                 value: left,
                 count: right,
+            }
+            | Kind::Counted {
+                start: left,
+                end: right,
+                ..
             } => right.fold(left.fold(found, add), add),
             Kind::Unwrapped {
                 receiver, message, ..
@@ -2458,6 +2475,20 @@ impl<T, I> Expr<T, I> {
             Kind::Iterated(walk, source) => {
                 Kind::Iterated(walk, Box::new(source.map(ty, integer, read)))
             }
+            Kind::Counted {
+                of,
+                start,
+                limit,
+                end,
+            } => Kind::Counted {
+                of: match of {
+                    Counted::Integers(of) => Counted::Integers(integer(of)),
+                    Counted::Chars => Counted::Chars,
+                },
+                start: Box::new(start.map(ty, integer, read)),
+                limit,
+                end: Box::new(end.map(ty, integer, read)),
+            },
             Kind::Adapted { iterator, adapter } => Kind::Adapted {
                 iterator: Box::new(iterator.map(ty, integer, read)),
                 adapter: adapter.map(|argument| Box::new(argument.map(ty, integer, read))),

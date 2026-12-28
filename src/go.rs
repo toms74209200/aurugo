@@ -632,6 +632,7 @@ pub(crate) enum UnicodeFunction {
     IsControl,
     IsSpace,
     IsSurrogate,
+    IsValid,
     LengthInUtf8,
     LengthInUtf16,
 }
@@ -640,7 +641,7 @@ impl UnicodeFunction {
     pub(crate) fn package(self) -> Package {
         match self {
             UnicodeFunction::IsControl | UnicodeFunction::IsSpace => Package::Unicode,
-            UnicodeFunction::LengthInUtf8 => Package::Utf8,
+            UnicodeFunction::IsValid | UnicodeFunction::LengthInUtf8 => Package::Utf8,
             UnicodeFunction::IsSurrogate | UnicodeFunction::LengthInUtf16 => Package::Utf16,
         }
     }
@@ -1090,6 +1091,8 @@ impl Display for SharedFile<'_> {
             }
             Shared::Length(length) => f.write_str(match length {
                 Length::Slice => LENGTH_OF_SLICE,
+                Length::Range => LENGTH_OF_RANGE,
+                Length::Inclusive => LENGTH_OF_INCLUSIVE,
                 Length::Mapped => LENGTH_OF_MAPPED,
                 Length::Enumerated => LENGTH_OF_ENUMERATED,
                 Length::Skipped => LENGTH_OF_SKIPPED,
@@ -1100,6 +1103,8 @@ impl Display for SharedFile<'_> {
             }),
             Shared::Back(back) => f.write_str(match back {
                 Back::Slice => BACK_OF_SLICE,
+                Back::Range => BACK_OF_RANGE,
+                Back::Inclusive => BACK_OF_INCLUSIVE,
                 Back::Chars => BACK_OF_CHARS,
                 Back::CharIndices => BACK_OF_CHAR_INDICES,
                 Back::Split => BACK_OF_SPLIT,
@@ -1149,6 +1154,26 @@ const LENGTH_OF_SLICE: &str = "
 // Len returns how many values are left.
 func (it *sliceIter[T]) Len() uint {
 	return uint(len(it.rest))
+}
+";
+
+const LENGTH_OF_RANGE: &str = "
+// Len returns how many numbers are left.
+func (it *rangeIter[T]) Len() uint {
+	if it.start >= it.end {
+		return 0
+	}
+	return uint(it.end) - uint(it.start)
+}
+";
+
+const LENGTH_OF_INCLUSIVE: &str = "
+// Len returns how many numbers are left.
+func (it *inclusiveIter[T]) Len() uint {
+	if it.isDone {
+		return 0
+	}
+	return uint(it.end) - uint(it.start) + 1
 }
 ";
 
@@ -1211,6 +1236,30 @@ func (it *sliceIter[T]) NextBack() Option[T] {
 	end := len(it.rest) - 1
 	last := it.rest[end]
 	it.rest = it.rest[:end]
+	return Some(last)
+}
+"#;
+
+const BACK_OF_RANGE: &str = r#"
+// NextBack returns the last of the numbers that are left.
+func (it *rangeIter[T]) NextBack() Option[T] {
+	if it.start >= it.end {
+		return None[T]()
+	}
+	it.end--
+	return Some(it.end)
+}
+"#;
+
+const BACK_OF_INCLUSIVE: &str = r#"
+// NextBack returns the last of the numbers that are left. After the only one it is done, as there may be none before it.
+func (it *inclusiveIter[T]) NextBack() Option[T] {
+	if it.isDone {
+		return None[T]()
+	}
+	last := it.end
+	it.isDone = it.start == it.end
+	it.end--
 	return Some(last)
 }
 "#;
@@ -1616,6 +1665,7 @@ impl Display for UnicodeFunction {
             UnicodeFunction::IsControl => "IsControl",
             UnicodeFunction::IsSpace => "IsSpace",
             UnicodeFunction::IsSurrogate => "IsSurrogate",
+            UnicodeFunction::IsValid => "ValidRune",
             UnicodeFunction::LengthInUtf8 | UnicodeFunction::LengthInUtf16 => "RuneLen",
         };
         write!(f, "{}.{name}", self.package())
@@ -3537,6 +3587,46 @@ func (it *sliceIter[T]) Next() Option[T] {
 	}
 	next := it.rest[0]
 	it.rest = it.rest[1:]
+	return Some(next)
+}"#,
+            ),
+            HelperName::IterRange => (
+                "returns an iterator over the numbers from start to the one before end.",
+                r#"[T integer](start, end T) Iterator[T] {
+	return &rangeIter[T]{start: start, end: end}
+}
+
+type rangeIter[T integer] struct {
+	start, end T
+}
+
+func (it *rangeIter[T]) Next() Option[T] {
+	if it.start >= it.end {
+		return None[T]()
+	}
+	next := it.start
+	it.start++
+	return Some(next)
+}"#,
+            ),
+            HelperName::IterInclusive => (
+                "returns an iterator over the numbers from start to end. After end it is done, as end may be the largest number of its type.",
+                r#"[T integer](start, end T) Iterator[T] {
+	return &inclusiveIter[T]{start: start, end: end, isDone: start > end}
+}
+
+type inclusiveIter[T integer] struct {
+	start, end T
+	isDone     bool
+}
+
+func (it *inclusiveIter[T]) Next() Option[T] {
+	if it.isDone {
+		return None[T]()
+	}
+	next := it.start
+	it.isDone = it.start == it.end
+	it.start++
 	return Some(next)
 }"#,
             ),
@@ -7498,6 +7588,8 @@ func F() {
             (HelperName::ValuesOf, "valuesOf"),
             (HelperName::ProgramArgs, "programArgs"),
             (HelperName::IterSlice, "iterSlice"),
+            (HelperName::IterRange, "iterRange"),
+            (HelperName::IterInclusive, "iterInclusive"),
             (HelperName::MapIter, "mapIter"),
             (HelperName::FilterIter, "filterIter"),
             (HelperName::FilterMapIter, "filterMapIter"),
@@ -7777,6 +7869,18 @@ func F() {
                 "*sliceIter[T]",
             ),
             (
+                Length::Range,
+                "lenOfRangeIter",
+                HelperName::IterRange,
+                "*rangeIter[T]",
+            ),
+            (
+                Length::Inclusive,
+                "lenOfInclusiveIter",
+                HelperName::IterInclusive,
+                "*inclusiveIter[T]",
+            ),
+            (
                 Length::Mapped,
                 "lenOfMappedIter",
                 HelperName::MapIter,
@@ -7840,6 +7944,18 @@ func F() {
                 "nextBackOfSliceIter",
                 HelperName::IterSlice,
                 "*sliceIter[T]",
+            ),
+            (
+                Back::Range,
+                "nextBackOfRangeIter",
+                HelperName::IterRange,
+                "*rangeIter[T]",
+            ),
+            (
+                Back::Inclusive,
+                "nextBackOfInclusiveIter",
+                HelperName::IterInclusive,
+                "*inclusiveIter[T]",
             ),
             (
                 Back::Chars,

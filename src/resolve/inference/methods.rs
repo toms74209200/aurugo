@@ -715,8 +715,10 @@ impl<'a> Inference<'a> {
     }
 
     pub(super) fn receiver(&mut self, source: &syntax::Expr) -> Result<Unsettled, Error> {
-        let syntax::Kind::Dereference(operand) = &source.kind else {
-            return self.unsettled(source, None);
+        let operand = match &source.kind {
+            syntax::Kind::Dereference(operand) => operand,
+            syntax::Kind::Range { .. } => return self.source(source).map(Unsettled::from),
+            _ => return self.unsettled(source, None),
         };
         let operand = self.unsettled(operand, None)?;
         match self.unknowns.found(operand.expr().ty) {
