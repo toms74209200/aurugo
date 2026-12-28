@@ -2126,6 +2126,14 @@ mod tests {
                 &[parse_error(ParseError::Integer), LibraryType::IntErrorKind],
             ),
             (
+                "fn f() -> bool { Some(\"1\").unwrap().parse::<f32>().is_ok() }",
+                &[
+                    LibraryType::Option,
+                    LibraryType::Result,
+                    parse_error(ParseError::Float),
+                ],
+            ),
+            (
                 "fn f(a: &std::num::ParseFloatError) {}",
                 &[parse_error(ParseError::Float)],
             ),

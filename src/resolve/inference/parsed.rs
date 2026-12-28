@@ -81,6 +81,8 @@ mod tests {
             "let c = |t: &str| -> Result<i16, E> { Ok(t.parse@()?) }; 0",
             "let c = |t: &str| -> Result<i16, E> { let n: i16 = t.parse@()?; Ok(n) }; 0",
             "let c = |t: &str| -> Result<i16, E> { Ok(same(t.parse@()?)) }; 0",
+            "let c = |t: &str| -> Result<i16, E> { let q: Result<_, _>; let r = t.parse@(); q = r; let n: i16 = q?; Ok(n) }; 0",
+            "let c = |t: &str| -> Result<i16, E> { let r = t.parse@(); let q: Result<_, _> = r; let n: i16 = q?; Ok(n) }; 0",
             "let c = |t: &str| -> Result<i16, ParseIntError> { let n = t.parse@()?; Ok(n) }; 0",
             "let c = |t: &str| -> Result<i16, O> { let n = t.parse@()?; Ok(same(n)) }; 0",
         ];
@@ -98,6 +100,39 @@ mod tests {
                 resolve(&parse(0, &source).unwrap().items.into()).unwrap()
             };
             assert_eq!(with(""), with("::<i16>"), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_parse_of_a_number_of_any_type_then_returns_the_same_as_with_the_fallback()
+    {
+        let cases = [("3", "i32"), ("2.5", "f64")];
+        for (number, fallback) in cases {
+            let with = |written: &str| {
+                let source =
+                    format!("fn f(s: &str) {{ let n = s.parse{written}().unwrap_or({number}); }}");
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            };
+            assert_eq!(with(""), with(&format!("::<{fallback}>")), "{number}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_question_mark_on_no_open_parse_then_returns_what_later_code_says() {
+        let cases = [
+            "let t: &str = lent(s)?;",
+            "let mut v = Vec::new(); let n: i16 = v.pop().unwrap_or(Ok(1))?; v.push(Err(E::B(String::new())));",
+        ];
+        for body in cases {
+            let source = format!(
+                "enum E {{ A(std::num::ParseIntError), B(String) }}
+                impl From<std::num::ParseIntError> for E {{ fn from(e: std::num::ParseIntError) -> E {{ E::A(e) }} }}
+                impl From<String> for E {{ fn from(e: String) -> E {{ E::B(e) }} }}
+                fn lent(a: &String) -> Result<&String, E> {{ Ok(a) }}
+                fn f(s: &String) -> Result<(), E> {{ {body} Ok(()) }}"
+            );
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(resolved.is_ok(), "{body}: {resolved:?}");
         }
     }
 

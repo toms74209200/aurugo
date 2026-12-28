@@ -328,11 +328,13 @@ impl Lowering<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::library::Shared;
     use crate::lower::lower;
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
+    use std::collections::BTreeSet;
     use std::hash::{BuildHasher, RandomState};
 
     #[test]
@@ -601,6 +603,60 @@ func F(a Option[uint8]) Option[bool] {
             let expected = format!("\treturn {expected}\n}}\n");
             assert!(file.ends_with(&expected), "{body}: {file}");
         }
+    }
+
+    #[test]
+    fn when_body_with_parse_then_returns_the_helpers_it_calls() {
+        let cases = [
+            ("bool", vec![Shared::Helper(HelperName::ParseBool)]),
+            (
+                "u8",
+                vec![Shared::Integer, Shared::Helper(HelperName::ParseInt)],
+            ),
+            (
+                "f32",
+                vec![
+                    Shared::Helper(HelperName::ParseFloat),
+                    Shared::Helper(HelperName::PointFirst),
+                    Shared::Helper(HelperName::QuietNan),
+                ],
+            ),
+        ];
+        for (ty, expected) in cases {
+            let source = format!("fn f(s: &str) -> bool {{ s.parse::<{ty}>().is_ok() }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let shared = lower(&PackageName::Library(package.parse().unwrap()), &program).shared;
+            let shared = shared.into_iter();
+            let shared = shared.filter(|shared| !matches!(shared, Shared::Library(_)));
+            let found: BTreeSet<Shared> = shared.collect();
+            assert_eq!(found, expected.into_iter().collect(), "{ty}");
+        }
+    }
+
+    #[test]
+    fn when_body_with_parse_of_a_text_after_statements_then_returns_them_only_where_it_runs() {
+        let source = "fn f(a: bool, s: &str) -> bool {
+            a && (if s.is_empty() { \"1\" } else { s }).parse::<u8>().is_ok()
+        }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let expected = "\tif a {
+		var value string
+		if s == \"\" {
+			value = \"1\"
+		} else {
+			value = s
+		}
+		return parseInt[uint8](value).ok
+	} else {
+		return false
+	}
+}
+";
+        assert!(file.ends_with(expected), "{file}");
     }
 
     #[test]
