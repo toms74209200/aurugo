@@ -26,11 +26,12 @@ fn main() {
     }
     for zeros in [0, 1, 30, 400, 8_990, 9_010, 20_000, 100_001] {
         for exponent in [
-            "", "e5", "e-30", "e-400", "e-8990", "e+9010", "e-20000", "e100001", "e-100000",
+            "", "e5", "e-30", "e-400", "e-8990", "e+9010", "E-20000", "e100001", "e-100000",
         ] {
             sample::long_floats(zeros, exponent);
         }
     }
+    sample::long_floats(700_000, "e-700000");
     for text in ["true", "false", "", "True", "TRUE", "true ", "1", "yes"] {
         sample::bools(text);
         attempt(|| sample::bool_expected(text));
