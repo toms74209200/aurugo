@@ -6,8 +6,8 @@ use std::rc::Rc;
 use crate::helpers::{
     Iterate, Next, chain_iter, enumerate_iter, filter_iter, filter_map_iter, flatten_iter,
     fuse_iter, inspect_iter, iter_from, iter_inclusive, iter_option, iter_range, iter_slice,
-    map_iter, map_while_iter, rev_iter, skip_iter, skip_while_iter, take_iter, take_while_iter,
-    zip_indexed, zip_iter,
+    map_iter, map_while_iter, rev_iter, skip_iter, skip_while_iter, step_by_iter, take_iter,
+    take_while_iter, zip_indexed, zip_iter,
 };
 use crate::library::{Element, Std, Variable};
 use crate::world::{COUNTS, Count, Place, Value, World, list_in, option_in, paired};
@@ -519,6 +519,17 @@ fn taken(place: Place, count: Count) -> Step {
     .asked(Ends::if_counted)
 }
 
+fn spaced(place: Place, step: Count) -> Step {
+    Step::new(
+        called(format!("step_by({})", step.rust(place))),
+        move |it, world| it.adapted(|it| it.step_by(world.step(step, place))),
+        GoStep::alone("stepByIter", move |source, world| {
+            step_by_iter(source, world.step(step, place))
+        }),
+    )
+    .asked(Ends::if_counted)
+}
+
 fn mapped(place: Place) -> Step {
     Step::new(
         called("map(|x| x)"),
@@ -897,6 +908,7 @@ pub fn frequent() -> Vec<Adapter> {
         of_any(|place| chained_before(nothing(place + 1))),
         of_any(|place| chained_after(nothing(place + 1))),
         of_any(|place| chained_after(dropped(place + 1))),
+        of_any(|place| spaced(place, Count::Two)),
     ];
     let skips = COUNTS.map(|count| of_any(move |place| skipped(place, count)));
     let takes = COUNTS.map(|count| of_any(move |place| taken(place, count)));
@@ -920,6 +932,8 @@ pub fn rare() -> Vec<Adapter> {
         of_values(|place| zipped_before(others_shown(place + 1))),
         of_values(|place| zipped_after(others_shown(place + 1))),
         of_any(|place| chained_before(dropped(place + 1))),
+        of_any(|place| spaced(place, Count::One)),
+        of_any(|place| spaced(place, Count::Any)),
     ];
     let parts: [fn(Place) -> OverSource; 5] = [
         |place| dropped(place).with(skipped(place + 2, Count::Two)),
