@@ -1576,29 +1576,26 @@ mod tests {
     #[test]
     fn when_evaluated_with_a_value_that_replaces_a_reference_then_returns_its_line_if_it_is_later()
     {
-        let replaced = Some("value that replaces the reference");
         let cases = [
-            ("*s +=\n{ s = t; \"a\" };", replaced),
-            ("*s +=\n&{ s = t; String::new() };", replaced),
-            ("*n +=\n&{ n = o; 1 };", replaced),
-            ("*n <<=\n&{ n = o; 1 };", replaced),
-            ("v[0] -=\n&{ v = w; 1 };", replaced),
-            ("let g = |x| *n +=\n{ n = o; x };", replaced),
-            ("*x +=\n{ x = y; z };", replaced),
+            ("*s +=\n{ s = t; \"a\" };", Some("s")),
+            ("*s +=\n&{ s = t; String::new() };", Some("s")),
+            ("*n +=\n&{ n = o; 1 };", Some("n")),
+            ("*n <<=\n&{ n = o; 1 };", Some("n")),
+            ("v[0] -=\n&{ v = w; 1 };", Some("v")),
+            ("let g = |x| *n +=\n{ n = o; x };", Some("n")),
+            ("*x +=\n{ x = y; z };", Some("x")),
             ("*n +=\n{ n = o; 1 };", None),
             ("v[0] -=\n{ v = w; 1 };", None),
             ("*n +=\n&{ s = t; 1 };", None),
             ("let mut a = 1; a +=\n&{ n = o; 1 };", None),
         ];
-        for (body, construct) in cases {
+        for (body, name) in cases {
             let source = format!(
                 "fn f<'a, T: std::ops::AddAssign>(mut x: &'a mut T, y: &'a mut T, z: T, mut s: &'a mut String, t: &'a mut String, mut n: &'a mut u8, o: &'a mut u8, mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) {{ {body} }}"
             );
-            let expected = construct.map(|construct| {
-                let name = body
-                    .trim_start_matches("let g = |x| ")
-                    .trim_start_matches('*');
-                let name = name[..1].to_string();
+            let expected = name.map(|name| {
+                let construct = "value that replaces the reference";
+                let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 2, reason }
             });

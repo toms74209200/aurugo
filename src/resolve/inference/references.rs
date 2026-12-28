@@ -532,28 +532,27 @@ mod tests {
 
     #[test]
     fn when_on_with_an_argument_that_replaces_a_reference_then_returns_its_line_if_it_is_changed() {
-        let replaced = Some("argument that replaces the reference");
         let cases = [
-            ("m\n.push({ m = o; 1 });", replaced),
-            ("m\n.swap({ m = o; 0 }, 1);", replaced),
-            ("m\n.remove({ m = o; 0 });", replaced),
-            ("(*m)\n.extend({ m = o; vec![1] });", replaced),
-            ("m[1..]\n.swap({ m = o; 0 }, 1);", replaced),
+            ("m\n.push({ m = o; 1 });", Some("m")),
+            ("m\n.swap({ m = o; 0 }, 1);", Some("m")),
+            ("m\n.remove({ m = o; 0 });", Some("m")),
+            ("(*m)\n.extend({ m = o; vec![1] });", Some("m")),
+            ("m[1..]\n.swap({ m = o; 0 }, 1);", Some("m")),
             (
                 "m[0..]\n.swap(0, if m[0] == 1 { m = o; 1 } else { 0 });",
-                replaced,
+                Some("m"),
             ),
-            ("t.v\n.push({ t = p; 1 });", replaced),
-            ("t.b[0]\n.push({ t = p; 1 });", replaced),
-            ("t.s\n.push({ t = p; 'a' });", replaced),
-            ("t.s\n.push_str({ t = p; \"a\" });", replaced),
-            ("t.s\n.insert({ t = p; 0 }, 'a');", replaced),
-            ("t.s\n.remove({ t = p; 0 });", replaced),
-            ("t.m\n.insert({ t = p; 0 }, 1);", replaced),
-            ("t.m\n.remove(&{ t = p; 0 });", replaced),
-            ("t\n.grow({ t = p; 1 });", replaced),
-            ("t\n.shrink({ t = p; 1 });", replaced),
-            ("\nT::grow(t, { t = p; 1 });", replaced),
+            ("t.v\n.push({ t = p; 1 });", Some("t")),
+            ("t.b[0]\n.push({ t = p; 1 });", Some("t")),
+            ("t.s\n.push({ t = p; 'a' });", Some("t")),
+            ("t.s\n.push_str({ t = p; \"a\" });", Some("t")),
+            ("t.s\n.insert({ t = p; 0 }, 'a');", Some("t")),
+            ("t.s\n.remove({ t = p; 0 });", Some("t")),
+            ("t.m\n.insert({ t = p; 0 }, 1);", Some("t")),
+            ("t.m\n.remove(&{ t = p; 0 });", Some("t")),
+            ("t\n.grow({ t = p; 1 });", Some("t")),
+            ("t\n.shrink({ t = p; 1 });", Some("t")),
+            ("\nT::grow(t, { t = p; 1 });", Some("t")),
             ("t\n.len({ t = p; 1 });", None),
             ("m\n.contains(&{ m = o; 1 });", None),
             ("t.n\n.pow({ t.n = 2; t = p; 1 });", None),
@@ -563,14 +562,14 @@ mod tests {
             ("m\n.push(1); m = o;", None),
             ("let mut q = vec![0]; q\n.push({ m = o; 1 });", None),
         ];
-        for (body, construct) in cases {
+        for (body, name) in cases {
             let source = format!(
                 "use std::collections::HashMap; struct T {{ v: Vec<u8>, b: Vec<Vec<u8>>, s: String, m: HashMap<u8, u8>, n: u8 }}
                 impl T {{ fn grow(&mut self, a: u8) {{}} fn shrink(&mut self, a: u8) -> u8 {{ a }} fn len(&self, a: u8) -> u8 {{ a }} }}
                 fn f<'a>(mut m: &'a mut Vec<u8>, o: &'a mut Vec<u8>, mut t: &'a mut T, p: &'a mut T) {{ {body} }}"
             );
-            let expected = construct.map(|construct| {
-                let name = if body.contains("m = o") { "m" } else { "t" };
+            let expected = name.map(|name| {
+                let construct = "argument that replaces the reference";
                 let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 4, reason }
