@@ -948,9 +948,7 @@ pub(crate) enum Kind<T, I = Integer> {
         end: Box<Expr<T, I>>,
     },
     Within {
-        start: Box<Expr<T, I>>,
-        limit: Limit,
-        end: Box<Expr<T, I>>,
+        cut: Cut<Box<Expr<T, I>>>,
         value: Box<Expr<T, I>>,
     },
     Adapted {
@@ -2189,10 +2187,8 @@ impl<T, I> Expr<T, I> {
                 end: right,
                 ..
             } => right.fold(left.fold(found, add), add),
-            Kind::Within {
-                start, end, value, ..
-            } => {
-                let operands = [start, end, value].into_iter();
+            Kind::Within { cut, value } => {
+                let operands = cut.ends().iter().chain([value]);
                 operands.fold(found, |found, operand| operand.fold(found, add))
             }
             Kind::Unwrapped {
@@ -2479,15 +2475,8 @@ impl<T, I> Expr<T, I> {
                 limit,
                 end: Box::new(end.map(ty, integer, read)),
             },
-            Kind::Within {
-                start,
-                limit,
-                end,
-                value,
-            } => Kind::Within {
-                start: Box::new(start.map(ty, integer, read)),
-                limit,
-                end: Box::new(end.map(ty, integer, read)),
+            Kind::Within { cut, value } => Kind::Within {
+                cut: cut.map(|end| Box::new(end.map(ty, integer, read))),
                 value: Box::new(value.map(ty, integer, read)),
             },
             Kind::Adapted { iterator, adapter } => Kind::Adapted {

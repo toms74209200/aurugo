@@ -1,5 +1,5 @@
 use crate::error::{Error, Reason};
-use crate::primitive::Limit;
+use crate::primitive::{Cut, Limit};
 use crate::program::{Counted, Expr, Kind};
 use crate::resolve::inference::postponed::{Postponed, WithinEnds};
 use crate::resolve::inference::{Inference, OpenExpr};
@@ -31,20 +31,23 @@ impl Inference<'_> {
 
     pub(super) fn within(
         &mut self,
-        (start, limit, end): (&syntax::Expr, Limit, &syntax::Expr),
+        cut: &Cut<Box<syntax::Expr>>,
         value: &syntax::Expr,
     ) -> Result<OpenExpr, Error> {
+        let operator = cut.operator();
+        let (Cut::From(start) | Cut::Between([start, _], _)) = cut;
         let first = self.expr(start, None)?;
         let ty = first.ty;
-        let last = self.typed(end, ty)?;
+        let cut = match cut {
+            Cut::From(_) => Cut::From(first),
+            Cut::Between([_, end], limit) => Cut::Between([first, self.typed(end, ty)?], *limit),
+        };
         let line = start.line;
-        self.asked(Postponed::Within(WithinEnds { line, limit, ty }))?;
+        self.asked(Postponed::Within(WithinEnds { line, operator, ty }))?;
         let sought = self.unknowns.reference(value.line, ty);
         let value = self.typed(value, sought)?;
         let kind = Kind::Within {
-            start: Box::new(first),
-            limit,
-            end: Box::new(last),
+            cut: cut.map(Box::new),
             value: Box::new(value),
         };
         let ty = Inferred::Value(Value::Bool);
@@ -52,7 +55,7 @@ impl Inference<'_> {
     }
 
     pub(super) fn source(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
-        let syntax::Kind::Range { start, limit, end } = &source.kind else {
+        let syntax::Kind::Range(Cut::Between([start, end], limit)) = &source.kind else {
             return self.expr(source, None);
         };
         let (of, [start, end]) = self.counted((start, *limit, end))?;
@@ -111,6 +114,8 @@ mod tests {
             ("({ let b = 3; b }..5).contains(v)", Integer::I16),
             ("(1..{ let b = 3; b }).contains(&w[0])", Integer::I8),
             ("(1..5).contains(&{ let b = 3; b })", Integer::I32),
+            ("(n..).contains(&{ let b = 3; b })", Integer::U64),
+            ("({ let b = 3; b }..).contains(&a)", Integer::U8),
             (
                 "{ let h = |b, x| (b..5).contains(x); h(1, &n) }",
                 Integer::U64,
@@ -138,6 +143,7 @@ mod tests {
             ("(\nfalse..=c).contains(&c)", "..="),
             ("(\n\"a\"..s).contains(&s)", ".."),
             ("(\n&1..&5).contains(&b)", ".."),
+            ("(\nfalse..).contains(&c)", ".."),
             ("(\n(1, 2)..(3, 4)).contains(&(2, 2))", ".."),
             ("(\nt..=t).contains(&t)", "..="),
             ("{ let g = |x| (\nx..x).contains(&x); g(c) }", ".."),

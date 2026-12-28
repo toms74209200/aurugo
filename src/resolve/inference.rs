@@ -2268,9 +2268,7 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty: bool, kind })
             }
-            syntax::Kind::Range { limit, .. } => {
-                unsupported("range as a value", &limit.to_string())
-            }
+            syntax::Kind::Range(cut) => unsupported("range as a value", &cut.operator()),
             syntax::Kind::Path { path, fields }
                 if self.called_local(path, fields).is_none()
                     && self.called_function(path, fields).is_none() =>

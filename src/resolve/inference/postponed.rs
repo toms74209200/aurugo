@@ -1,5 +1,5 @@
 use crate::error::{Error, Reason};
-use crate::primitive::{Ability, Arithmetic, Derived, Limit};
+use crate::primitive::{Ability, Arithmetic, Derived};
 use crate::program::{Total, Type};
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::methods::Sought;
@@ -22,7 +22,7 @@ pub(super) enum Postponed {
 
 pub(super) struct WithinEnds {
     pub(super) line: usize,
-    pub(super) limit: Limit,
+    pub(super) operator: String,
     pub(super) ty: Inferred,
 }
 
@@ -80,22 +80,24 @@ impl Inference<'_> {
             Postponed::Key(sought) => self.found_by(&sought),
             Postponed::Comparison(comparison) => self.comparison(comparison),
             Postponed::Ordering { line, ty } => self.ordering(line, ty),
-            Postponed::Within(WithinEnds { line, limit, ty }) => match self.unknowns.behind(ty) {
-                (
-                    0,
-                    Value::Integer(_)
-                    | Value::OpenInteger(_)
-                    | Value::Float(_)
-                    | Value::OpenFloat(_)
-                    | Value::Char,
-                ) => Ok(()),
-                _ => {
-                    let construct = "range without numbers or chars";
-                    let name = limit.to_string();
-                    let reason = Reason::Meaning { construct, name };
-                    Err(Error { line, reason })
+            Postponed::Within(WithinEnds { line, operator, ty }) => {
+                match self.unknowns.behind(ty) {
+                    (
+                        0,
+                        Value::Integer(_)
+                        | Value::OpenInteger(_)
+                        | Value::Float(_)
+                        | Value::OpenFloat(_)
+                        | Value::Char,
+                    ) => Ok(()),
+                    _ => {
+                        let construct = "range without numbers or chars";
+                        let name = operator;
+                        let reason = Reason::Meaning { construct, name };
+                        Err(Error { line, reason })
+                    }
                 }
-            },
+            }
             Postponed::Calculation(calculation) => self.calculation(calculation),
             Postponed::Borrow { line, operand } => match self.unknowns.behind(operand) {
                 (0, _) => Ok(()),

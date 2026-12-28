@@ -50,6 +50,10 @@ func main() {
 	} {
 		sample.Singles(value)
 	}
+	for value := range 9 {
+		b := []uint8{0, 96, 97, 255}[value%4]
+		sample.WithoutAnEnd(int32(value), b, characters[value], floats[value])
+	}
 	for at := range uint(5) {
 		span := sample.Span{Start: at, End: at + 1, Bytes: make([]uint8, at)}
 		fmt.Println(span.Holds(at), span.Holds(at+1))

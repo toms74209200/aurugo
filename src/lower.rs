@@ -847,9 +847,7 @@ fn form(source: &Expr<Type>) -> Form {
         }
         Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
         Kind::Matches { matched, guard } => return form_of_matches(matched, guard.as_deref()),
-        Kind::Within {
-            start, end, value, ..
-        } => return form_of_within([start, end], value),
+        Kind::Within { cut, value } => return form_of_within(cut, value),
         Kind::Control(_) => return Form::Statements,
         Kind::Closure(Closure { copies, .. }) if !copies.is_empty() => {
             return Form::ExpressionAfterStatements;
@@ -1563,12 +1561,7 @@ impl Lowering<'_, '_> {
                 limit,
                 end,
             } => self.numbers(*of, *limit, [start, end]),
-            Kind::Within {
-                start,
-                limit,
-                end,
-                value,
-            } => self.within([start, end], *limit, value),
+            Kind::Within { cut, value } => self.within(cut, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
             Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, consumer),
             Kind::Call(call) => {

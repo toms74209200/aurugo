@@ -206,6 +206,13 @@ impl<A> Cut<A> {
             Cut::Between(ends, limit) => Cut::Between(ends.map(change), limit),
         }
     }
+
+    pub(crate) fn operator(&self) -> String {
+        match self {
+            Cut::From(_) => Limit::Excluded.to_string(),
+            Cut::Between(_, limit) => limit.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
