@@ -143,17 +143,24 @@ pub(crate) enum Range<End> {
 }
 
 impl<A> Range<A> {
-    pub(crate) fn map<'a, B>(&'a self, mut end: impl FnMut(&'a A) -> B) -> Range<B> {
+    pub(crate) fn borrowed(&self) -> Range<&A> {
         match self {
-            Range::From(start) => Range::From(end(start)),
-            Range::To {
-                start,
-                limit,
-                end: last,
-            } => Range::To {
-                start: start.as_ref().map(&mut end),
+            Range::From(start) => Range::From(start),
+            Range::To { start, limit, end } => Range::To {
+                start: start.as_ref(),
                 limit: *limit,
-                end: end(last),
+                end,
+            },
+        }
+    }
+
+    pub(crate) fn map<B>(self, mut change: impl FnMut(A) -> B) -> Range<B> {
+        match self {
+            Range::From(start) => Range::From(change(start)),
+            Range::To { start, limit, end } => Range::To {
+                start: start.map(&mut change),
+                limit,
+                end: change(end),
             },
         }
     }
