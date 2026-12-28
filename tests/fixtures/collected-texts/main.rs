@@ -1,6 +1,6 @@
 mod sample;
 
-use sample::{asked, decoded, edges, line_of, of_chars, of_parts, repeated};
+use sample::{asked, decoded, edges, extended, line_of, of_chars, of_parts, repeated};
 
 fn owned(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| text.to_string()).collect()
@@ -30,4 +30,9 @@ fn main() {
             Err(error) => println!("error: {error}"),
         }
     }
+    println!(
+        "{}",
+        extended("s".to_string(), vec!['a', 'é'], owned(&["1b", "", "c2d"]))
+    );
+    println!("{}", extended(String::new(), vec![], vec![]));
 }
