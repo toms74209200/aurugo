@@ -91,11 +91,11 @@ impl Length {
         match self {
             Length::Slice
             | Length::Range
-            | Length::LentRange
             | Length::Mapped
             | Length::Enumerated
             | Length::Skipped => LastBy::Asking,
             Length::Inclusive
+            | Length::LentRange
             | Length::Zipped
             | Length::Taken
             | Length::Inspected

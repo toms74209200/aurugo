@@ -2719,6 +2719,21 @@ mod tests {
                     shared.chain(types).collect()
                 },
             ),
+            (
+                "fn f(a: Vec<u8>, b: &mut std::ops::Range<u8>) { a.iter().zip(&a).next(); b.next(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::ZipIndexed,
+                        HelperName::LenOf,
+                        HelperName::LendRange,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let types = [option, iterator, pair, range, Shared::Integer];
+                    let shared = shared.chain(types);
+                    shared.chain([Shared::Length(Length::Slice)]).collect()
+                },
+            ),
             ("fn f(a: &mut std::ops::RangeFrom<u8>) { a.next(); }", {
                 let lend_from = Shared::Helper(HelperName::LendFrom);
                 vec![option, iterator, from, Shared::Integer, lend_from, add]
