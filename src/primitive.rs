@@ -184,6 +184,15 @@ pub(crate) enum RangeKind {
     From,
 }
 
+impl From<Limit> for RangeKind {
+    fn from(limit: Limit) -> Self {
+        match limit {
+            Limit::Excluded => RangeKind::Excluded,
+            Limit::Included => RangeKind::Included,
+        }
+    }
+}
+
 impl RangeKind {
     pub(crate) const ALL: [Self; 3] = [RangeKind::Excluded, RangeKind::Included, RangeKind::From];
 
@@ -205,6 +214,12 @@ impl RangeKind {
     pub(crate) fn named(name: &str) -> Option<Self> {
         RangeKind::ALL.into_iter().find(|kind| kind.name() == name)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PartOf {
+    Elements,
+    Text,
 }
 
 #[derive(Debug, PartialEq)]
@@ -231,8 +246,7 @@ impl<A> Cut<A> {
     pub(crate) fn kind(&self) -> RangeKind {
         match self {
             Cut::From(_) => RangeKind::From,
-            Cut::Between(_, Limit::Excluded) => RangeKind::Excluded,
-            Cut::Between(_, Limit::Included) => RangeKind::Included,
+            Cut::Between(_, limit) => RangeKind::from(*limit),
         }
     }
 }

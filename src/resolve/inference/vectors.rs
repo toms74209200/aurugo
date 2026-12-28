@@ -165,18 +165,7 @@ impl Inference<'_> {
             ty: open,
         };
         let (argument, expected) = match (parameter, &argument.kind) {
-            (Parameter::Index, _) => {
-                let usize = Inferred::Value(Value::USIZE);
-                let index = self.expr(argument, Some(usize))?;
-                if let (0, Value::Range(kind, _)) = self.unknowns.behind(index.ty) {
-                    let construct = "range as the argument of a method";
-                    let name = kind.operator().to_string();
-                    let reason = Reason::Meaning { construct, name };
-                    return Err(Error { line, reason });
-                }
-                self.coerce(line, index.ty, usize)?;
-                return Ok(Box::new(index));
-            }
+            (Parameter::Index, _) => (argument, Inferred::Value(Value::USIZE)),
             (Parameter::Element, _) => (argument, open),
             (Parameter::Sought, kind) => {
                 self.obligations.push(required(Derived::Equality));
@@ -381,6 +370,14 @@ mod tests {
             ("v.clone()\n.remove(0);", target, "remove"),
             ("v.clone()\n.swap_remove(0);", target, "swap_remove"),
             ("v\n.drain(0);", of_vec, "drain"),
+            ("v\n.drain(0..1);", of_vec, "drain"),
+            ("v\n.drain(..);", of_vec, "drain"),
+            ("v\n.splice(..=1, s);", of_vec, "splice"),
+            ("v\n.extend_from_within(..1);", of_vec, "extend_from_within"),
+            ("v\n.get_mut(1..);", of_vec, "get_mut"),
+            ("v\n.copy_within(1.., 0);", of_vec, "copy_within"),
+            ("s\n.get_mut(..1);", of_slice, "get_mut"),
+            ("s\n.copy_within(..1, 0);", of_slice, "copy_within"),
             ("v\n.insert(0);", of_vec, "insert"),
             ("v\n.reverse(0);", of_vec, "reverse"),
             ("s\n.insert(0, 1);", of_slice, "insert"),
@@ -393,12 +390,6 @@ mod tests {
             ("s\n.append(&mut v);", of_slice, "append"),
             ("s\n.retain(|x| true);", of_slice, "retain"),
             ("v.clone()\n.extend(&v);", target, "extend"),
-            ("v.get(\n0..1);", "range as the argument of a method", ".."),
-            (
-                "v.get(\n0..=1);",
-                "range as the argument of a method",
-                "..=",
-            ),
             ("v.clone()\n.retain(|x| true);", target, "retain"),
             ("v.extend(\nSome(1));", argument, "extend"),
             ("v.extend(\n&mut s.iter());", argument, "extend"),

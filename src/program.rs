@@ -15,7 +15,7 @@ use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
     Ability, Arithmetic, Counting, Cut, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
-    Padding, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
+    Padding, PartOf, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -517,12 +517,6 @@ pub(crate) struct ParameterId(pub(crate) usize);
 pub(crate) enum Lookup {
     Element,
     Entry,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum PartOf {
-    Elements,
-    Text,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2067,7 +2061,101 @@ impl<T, I> LoopForm<T, I> {
     }
 }
 
+pub(crate) enum Reached<'a, T, I> {
+    Local(LocalId),
+    Within(&'a Expr<T, I>),
+    InElement(&'a Expr<T, I>),
+    InPart(&'a Expr<T, I>),
+    Value,
+}
+
+impl<'a, T, I> Reached<'a, T, I> {
+    pub(crate) fn through(self) -> Option<&'a Expr<T, I>> {
+        match self {
+            Reached::Within(place) | Reached::InElement(place) | Reached::InPart(place) => {
+                Some(place)
+            }
+            Reached::Local(_) | Reached::Value => None,
+        }
+    }
+}
+
 impl<T, I> Expr<T, I> {
+    pub(crate) fn reached(&self) -> Reached<'_, T, I> {
+        match &self.kind {
+            Kind::Local(local) => Reached::Local(*local),
+            Kind::Field { receiver, .. }
+            | Kind::Dereference(receiver)
+            | Kind::Unboxed(receiver) => Reached::Within(receiver),
+            Kind::Lookup { receiver, .. } => Reached::InElement(receiver),
+            Kind::Part { receiver, .. } => Reached::InPart(receiver),
+            Kind::Bool(..)
+            | Kind::Integer { .. }
+            | Kind::IntegerConstant { .. }
+            | Kind::FloatConstant { .. }
+            | Kind::CharFunction { .. }
+            | Kind::IntegerMethod { .. }
+            | Kind::FloatMethod { .. }
+            | Kind::FromBits { .. }
+            | Kind::Float(..)
+            | Kind::Character(..)
+            | Kind::Byte(..)
+            | Kind::Text(..)
+            | Kind::Borrow(..)
+            | Kind::MutableBorrow(..)
+            | Kind::Boxed(..)
+            | Kind::Not(..)
+            | Kind::Negative(..)
+            | Kind::Cast(..)
+            | Kind::ExitCode(..)
+            | Kind::Arithmetic { .. }
+            | Kind::Binary { .. }
+            | Kind::Call(..)
+            | Kind::Unit(..)
+            | Kind::Constant(..)
+            | Kind::Struct { .. }
+            | Kind::Update { .. }
+            | Kind::Constructed(..)
+            | Kind::Formatted(..)
+            | Kind::Clone(..)
+            | Kind::Object { .. }
+            | Kind::List(..)
+            | Kind::Tuple(..)
+            | Kind::Done(..)
+            | Kind::Reserved(..)
+            | Kind::Repeated { .. }
+            | Kind::EmptyMap
+            | Kind::Default(..)
+            | Kind::Taking { .. }
+            | Kind::Read { .. }
+            | Kind::Is { .. }
+            | Kind::Extracted { .. }
+            | Kind::ExtractedWith { .. }
+            | Kind::Unwrapped { .. }
+            | Kind::Try { .. }
+            | Kind::Matches { .. }
+            | Kind::Control(..)
+            | Kind::Closure(..)
+            | Kind::Arguments
+            | Kind::Iterated(..)
+            | Kind::Range(..)
+            | Kind::Ranged(..)
+            | Kind::LentRange(..)
+            | Kind::Counted { .. }
+            | Kind::Within { .. }
+            | Kind::Adapted { .. }
+            | Kind::Consumed { .. } => Reached::Value,
+        }
+    }
+
+    pub(crate) fn is_inside_a_local(&self) -> bool {
+        match self.reached() {
+            Reached::Local(_) => true,
+            Reached::Within(place) => place.is_inside_a_local(),
+            Reached::InElement(_) | Reached::InPart(_) | Reached::Value => false,
+        }
+    }
+
     fn field_path(&self) -> Option<FieldPath> {
         match &self.kind {
             Kind::Local(local) => Some(FieldPath {

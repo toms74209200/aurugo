@@ -2,7 +2,7 @@ use crate::error::{Error, Reason};
 use crate::library::{END, START};
 use crate::method::Method;
 use crate::names::ExportedName;
-use crate::primitive::{Cut, Limit, Operator, Ordering, RangeKind};
+use crate::primitive::{Cut, Extent, Limit, Operator, Ordering, Range, RangeKind};
 use crate::program::{
     ConsumerAlone, Counted, Expr, Kind, LentRange, Let, Statement, Storage, StoredField,
 };
@@ -75,7 +75,7 @@ impl MethodOfRange {
     }
 }
 
-pub(super) fn again(place: &OpenExpr) -> Option<OpenExpr> {
+fn again(place: &OpenExpr) -> Option<OpenExpr> {
     let kind = match &place.kind {
         Kind::Local(local) => Kind::Local(*local),
         Kind::Field { receiver, field } => Kind::Field {
@@ -145,6 +145,25 @@ pub(super) fn without_numbers(line: usize, kind: RangeKind) -> Error {
     Error { line, reason }
 }
 
+fn with_start<End>(line: usize, extent: &Extent<End>) -> Result<Cut<&End>, Error> {
+    let kind = match extent {
+        Extent::Within(Range::From(start)) => return Ok(Cut::From(start)),
+        Extent::Within(Range::To {
+            start: Some(start),
+            limit,
+            end,
+        }) => return Ok(Cut::Between([start, end], *limit)),
+        Extent::Within(Range::To {
+            start: None, limit, ..
+        }) => RangeKind::from(*limit),
+        Extent::Whole => RangeKind::Excluded,
+    };
+    let construct = "range without a start";
+    let name = kind.operator().to_string();
+    let reason = Reason::Meaning { construct, name };
+    Err(Error { line, reason })
+}
+
 impl Inference<'_> {
     pub(super) fn counted_by(
         &mut self,
@@ -166,10 +185,14 @@ impl Inference<'_> {
         Err(Error { line, reason })
     }
 
-    pub(super) fn range_value(&mut self, cut: &Cut<Box<syntax::Expr>>) -> Result<OpenExpr, Error> {
+    pub(super) fn range_value(
+        &mut self,
+        line: usize,
+        extent: &Extent<Box<syntax::Expr>>,
+    ) -> Result<OpenExpr, Error> {
+        let cut = with_start(line, extent)?;
         let kind = cut.kind();
         let (Cut::From(start) | Cut::Between([start, _], _)) = cut;
-        let line = start.line;
         let start = self.expr(start, None)?;
         let (
             0,
@@ -188,7 +211,7 @@ impl Inference<'_> {
             Cut::From(_) => Cut::From(start),
             Cut::Between([_, end], limit) => {
                 let end = self.typed(end, start.ty)?;
-                Cut::Between([start, end], *limit)
+                Cut::Between([start, end], limit)
             }
         };
         let kind = Kind::Range(cut.map(Box::new));
@@ -201,11 +224,8 @@ impl Inference<'_> {
     ) -> Result<(Counted<Unknown>, [OpenExpr; 2]), Error> {
         let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
         self.coerce(end.line, last.ty, first.ty)?;
-        let kind = match limit {
-            Limit::Excluded => RangeKind::Excluded,
-            Limit::Included => RangeKind::Included,
-        };
-        let of = self.counted_by(start.line, first.ty, kind.operator())?;
+        let operator = RangeKind::from(limit).operator();
+        let of = self.counted_by(start.line, first.ty, operator)?;
         Ok((of, [first, last]))
     }
 
@@ -321,10 +341,7 @@ impl Inference<'_> {
     }
 
     pub(super) fn source(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
-        let line = match &source.kind {
-            syntax::Kind::Range(Cut::From(start) | Cut::Between([start, _], _)) => start.line,
-            _ => source.line,
-        };
+        let line = source.line;
         let value = self.expr(source, None)?;
         match self.unknowns.behind(value.ty) {
             (0, Value::Range(kind, end)) => self.numbers_of(line, value, (kind, end)),
@@ -574,6 +591,34 @@ mod tests {
             };
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_with_start_with_a_range_without_one_then_returns_its_line() {
+        for (range, name) in [("..", ".."), ("..a", ".."), ("..=a", "..=")] {
+            for body in [
+                "let b =\n@;",
+                "g(\n@);",
+                "(\n@).contains(&a);",
+                "(\n@).clone();",
+                "(\n@).next();",
+                "for b in (\n@) {}",
+                "&v[(\n@)];",
+                "m.get(\n@);",
+                "c.get(\n@);",
+            ] {
+                let body = body.replace('@', range);
+                let source = format!(
+                    "use std::collections::HashMap; use std::ops::Range;
+                    struct C; impl C {{ fn get(&self, a: Range<usize>) {{}} }} fn g(a: Range<usize>) {{}} fn f(a: usize, v: &[u8], m: HashMap<u8, u8>, c: C) {{ {body} }}"
+                );
+                let construct = "range without a start";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), Some(Error { line: 3, reason }), "{body}");
+            }
         }
     }
 

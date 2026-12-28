@@ -2927,6 +2927,54 @@ func (it *splitIter) Next() Option[string] {
 	return None[T]()
 }"#,
             ),
+            HelperName::GetSliceFrom => (
+                "returns the elements from start, or None if there are fewer.",
+                r#"[T any](values []T, start uint) Option[[]T] {
+	return getSliceOf(values, start, uint(len(values)))
+}"#,
+            ),
+            HelperName::GetSliceOf => (
+                "returns the elements from start to before end, or None if one is missing.",
+                r#"[T any](values []T, start, end uint) Option[[]T] {
+	if start > end || end > uint(len(values)) {
+		return None[[]T]()
+	}
+	return Some(values[start:end:end])
+}"#,
+            ),
+            HelperName::GetSliceThrough => (
+                "returns the elements from start to last, or None if one is missing.",
+                r#"[T any](values []T, start, last uint) Option[[]T] {
+	if last >= uint(len(values)) {
+		return None[[]T]()
+	}
+	return getSliceOf(values, start, last+1)
+}"#,
+            ),
+            HelperName::GetTextFrom => (
+                "returns the text from the byte at start, or None if that is past the end or inside a char.",
+                r#"(text string, start uint) Option[string] {
+	return getTextOf(text, start, uint(len(text)))
+}"#,
+            ),
+            HelperName::GetTextOf => (
+                "returns the text of the bytes from start to before end, or None if one is missing or a char is cut.",
+                r#"(text string, start, end uint) Option[string] {
+	if start > end || !isCharBoundary(text, start) || !isCharBoundary(text, end) {
+		return None[string]()
+	}
+	return Some(text[start:end])
+}"#,
+            ),
+            HelperName::GetTextThrough => (
+                "returns the text of the bytes from start to last, or None if one is missing or a char is cut.",
+                r#"(text string, start, last uint) Option[string] {
+	if last >= uint(len(text)) {
+		return None[string]()
+	}
+	return getTextOf(text, start, last+1)
+}"#,
+            ),
             HelperName::LastElement => (
                 "returns the last element, or None if there is none.",
                 r#"[T any](values []T) Option[T] {
@@ -7669,6 +7717,12 @@ func F() {
             (HelperName::SplitText, "splitText"),
             (HelperName::SplitFunc, "splitFunc"),
             (HelperName::GetElement, "getElement"),
+            (HelperName::GetSliceFrom, "getSliceFrom"),
+            (HelperName::GetSliceOf, "getSliceOf"),
+            (HelperName::GetSliceThrough, "getSliceThrough"),
+            (HelperName::GetTextFrom, "getTextFrom"),
+            (HelperName::GetTextOf, "getTextOf"),
+            (HelperName::GetTextThrough, "getTextThrough"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
             (HelperName::JoinSlices, "joinSlices"),

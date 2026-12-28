@@ -3,8 +3,8 @@ use std::iter::once;
 use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::names::HelperName;
-use crate::primitive::{Cut, Limit};
-use crate::program::{Expr, PartOf, Type};
+use crate::primitive::{Cut, Limit, PartOf};
+use crate::program::{Expr, Type};
 
 pub(super) fn elements_between(limit: Limit) -> HelperName {
     match limit {
@@ -409,6 +409,97 @@ mod tests {
     }
 
     #[test]
+    fn when_part_with_get_then_returns_the_helper_that_looks_for_it() {
+        let cases = [
+            ("v.get(..)", "Some(v)"),
+            ("v.get(a..)", "getSliceFrom(v, a)"),
+            ("v.get(..b)", "getSliceOf(v, 0, b)"),
+            ("v.get(a..b)", "getSliceOf(v, a, b)"),
+            ("v.get(..=b)", "getSliceThrough(v, 0, b)"),
+            ("v.get(a..=b)", "getSliceThrough(v, a, b)"),
+            (
+                "v.get(a..=usize::MAX)",
+                "getSliceThrough(v, a, math.MaxUint)",
+            ),
+            ("m.get(..)", "Some(*m)"),
+            ("m.get(1..)", "getSliceFrom(*m, 1)"),
+            ("w[a].get(g(b)..)", "getSliceFrom(elementAt(w, a), G(b))"),
+            ("v.get(r)", "getSliceOf(v, r.Start, r.End)"),
+            ("v.get(r.clone())", "getSliceOf(v, r.Start, r.End)"),
+            ("v.get(i)", "getSliceThrough(v, i.Start, i.End)"),
+            ("v.get(s)", "getSliceFrom(v, s.Start)"),
+            ("t.as_bytes().get(..b)", "getSliceOf([]uint8(t), 0, b)"),
+        ];
+        let of_text = [
+            ("t.get(..)", "Some(t)"),
+            ("t.get(a..)", "getTextFrom(t, a)"),
+            ("t.get(..b)", "getTextOf(t, 0, b)"),
+            ("t.get(a..b)", "getTextOf(t, a, b)"),
+            ("t.get(..=b)", "getTextThrough(t, 0, b)"),
+            ("t.get(a..=b)", "getTextThrough(t, a, b)"),
+            ("t.get(r)", "getTextOf(t, r.Start, r.End)"),
+            ("t.get(i)", "getTextThrough(t, i.Start, i.End)"),
+            ("t.get(s)", "getTextFrom(t, s.Start)"),
+        ];
+        let cases = cases.map(|case| ("[u8]", case));
+        let of_text = of_text.map(|case| ("str", case));
+        for (ty, (value, expected)) in cases.into_iter().chain(of_text) {
+            let source = format!(
+                "fn g(a: usize) -> usize {{ a }}
+                fn f<'a>(v: &'a [u8], m: &'a mut Vec<u8>, w: &'a [Vec<u8>], t: &'a str, a: usize, b: usize,
+                    r: std::ops::Range<usize>, i: std::ops::RangeInclusive<usize>, s: std::ops::RangeFrom<usize>) -> Option<&'a {ty}> {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}");
+            assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_part_with_get_of_each_range_then_returns_every_helper_it_calls() {
+        let cases = [
+            (
+                "v.get(1..);",
+                HelperName::GetSliceFrom,
+                HelperName::GetSliceOf,
+            ),
+            (
+                "v.get(..=1);",
+                HelperName::GetSliceThrough,
+                HelperName::GetSliceOf,
+            ),
+            (
+                "t.get(1..);",
+                HelperName::GetTextFrom,
+                HelperName::GetTextOf,
+            ),
+            (
+                "t.get(..=1);",
+                HelperName::GetTextThrough,
+                HelperName::GetTextOf,
+            ),
+            (
+                "t.get(..1);",
+                HelperName::GetTextOf,
+                HelperName::IsCharBoundary,
+            ),
+        ];
+        for (body, helper, inside) in cases {
+            let source = format!("fn f(v: &[u8], t: &str) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let shared = lower(&package, &program).shared;
+            for name in [helper, inside] {
+                assert!(shared.contains(&Shared::Helper(name)), "{body} {name:?}");
+            }
+        }
+    }
+
+    #[test]
     fn when_part_with_a_range_that_is_no_path_then_returns_it_stored_after_the_receiver() {
         let cases = [
             (
@@ -433,11 +524,43 @@ mod tests {
                 b = textOf(t, value.Start, value.End)
                 }",
             ),
+            (
+                "&v[1..][g()]",
+                "{
+                var value []uint8 = v[1:]
+                var value2 Range[uint] = G()
+                b = sliceOf(value, value2.Start, value2.End)
+                }",
+            ),
+            (
+                "&p.t[p.next()]",
+                "{
+                var value string = p.T
+                var value2 Range[uint] = p.Next()
+                b = textOf(value, value2.Start, value2.End)
+                }",
+            ),
+            (
+                "v.get(g())",
+                "{
+                var value Range[uint] = G()
+                b = getSliceOf(v, value.Start, value.End)
+                }",
+            ),
+            (
+                "p.t.get(p.next())",
+                "{
+                var value string = p.T
+                var value2 Range[uint] = p.Next()
+                b = getTextOf(value, value2.Start, value2.End)
+                }",
+            ),
         ];
         for (value, expected) in cases {
             let source = format!(
-                "fn g() -> std::ops::Range<usize> {{ 0..1 }}
-                fn f(v: &[u8], w: &[Vec<u8>], t: &str) {{ let b = {value}; b; }}"
+                "struct P<'a> {{ t: &'a str }} impl P<'_> {{ fn next(&mut self) -> std::ops::Range<usize> {{ 0..1 }} }}
+                fn g() -> std::ops::Range<usize> {{ 0..1 }}
+                fn f(v: &[u8], w: &[Vec<u8>], t: &str, p: &mut P) {{ let b = {value}; b; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

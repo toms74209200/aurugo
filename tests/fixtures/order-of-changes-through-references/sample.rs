@@ -137,3 +137,120 @@ pub fn conditions() {
     };
     println!("{chosen} {a} {b}");
 }
+
+struct Cursor<'a> {
+    text: &'a str,
+    bytes: &'a [u8],
+    values: &'a Vec<i32>,
+}
+
+impl Cursor<'_> {
+    fn advance(&mut self) -> usize {
+        self.text = &self.text[1..];
+        self.bytes = &self.bytes[1..];
+        0
+    }
+
+    fn part(&mut self) -> std::ops::Range<usize> {
+        let start = self.advance();
+        start..start + 2
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Window<'a> {
+    seen: &'a [i32],
+}
+
+struct Frame<'a> {
+    window: Box<Window<'a>>,
+    rest: Box<&'a [i32]>,
+    pair: (Box<Window<'a>>, i32),
+}
+
+impl Frame<'_> {
+    fn advance(&mut self) -> usize {
+        self.window.seen = &self.window.seen[1..];
+        *self.rest = &self.rest[1..];
+        self.pair.0.seen = &self.pair.0.seen[1..];
+        0
+    }
+
+    fn sum(&mut self) -> i32 {
+        self.window.seen[self.advance()] * 100 + self.rest[self.advance()]
+    }
+}
+
+pub fn boxed_receivers(values: &[i32], others: &[i32]) {
+    let window = Window { seen: values };
+    let mut frame = Frame {
+        window: Box::new(window),
+        rest: Box::new(values),
+        pair: (Box::new(window), 1),
+    };
+    println!("{}", frame.window.seen[frame.advance()]);
+    println!("{}", frame.rest[frame.advance()]);
+    println!("{}", frame.pair.0.seen[frame.advance()]);
+    println!("{}", frame.sum());
+    println!("{}", { *frame.window }.seen[frame.advance()]);
+    println!("{:?}", &frame.window.seen[frame.advance()..]);
+    println!("{:?}", frame.rest.get(frame.advance()..));
+    println!("{:?}", frame.rest.get(frame.advance()));
+    let read = frame.window.seen[{
+        frame.window = Box::new(Window { seen: others });
+        0
+    }];
+    println!("{read}");
+    let mut boxed = Box::new(values);
+    let read = boxed[{
+        *boxed = others;
+        1
+    }];
+    println!("{read}");
+    let mut kept = Some(frame);
+    if let Some(inside) = &mut kept {
+        let read = inside.window.seen[{
+            inside.window.seen = values;
+            2
+        }];
+        println!("{read}");
+    }
+}
+
+pub fn receivers(text: &str, values: &Vec<i32>, others: &Vec<i32>) {
+    let mut cursor = Cursor {
+        text,
+        bytes: text.as_bytes(),
+        values,
+    };
+    println!("{}", cursor.bytes[cursor.advance()]);
+    println!("{:?}", cursor.bytes.get(cursor.advance()));
+    println!("{}", (&*cursor.bytes)[cursor.advance()]);
+    println!("{}", (&cursor.bytes[..])[cursor.advance()]);
+    println!("{}", &cursor.text[cursor.part()]);
+    println!("{:?}", &cursor.bytes[cursor.part()]);
+    println!("{:?}", &cursor.bytes[cursor.advance()..]);
+    let read = cursor.values[{
+        cursor.values = others;
+        1
+    }];
+    println!("{read} {}", cursor.values[1]);
+    let mut slice = &values[..];
+    let read = slice[{
+        slice = others;
+        1
+    }];
+    println!("{read}");
+    let mut slice = &values[..];
+    let read = &slice[{
+        slice = others;
+        0..2
+    }];
+    println!("{read:?} {}", slice[0]);
+    let mut slice = &values[..];
+    let mut replace = || {
+        slice = others;
+        1
+    };
+    println!("{}", slice[replace()]);
+}

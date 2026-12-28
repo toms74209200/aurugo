@@ -872,6 +872,13 @@ fn form(source: &Expr<Type>) -> Form {
     operands.min(Form::ExpressionAfterStatements)
 }
 
+fn is_read_after_index(receiver: &Expr<Type>, index: &Expr<Type>) -> bool {
+    let Type::Reference(to) = &receiver.ty else {
+        return false;
+    };
+    matches!(**to, Type::Slice(_)) && form(index) > Form::Expression && receiver.is_inside_a_local()
+}
+
 fn set(field: &StoredField, value: go::Expr) -> (ExportedName, go::Expr) {
     let value = match field.storage {
         Storage::Direct => value,
@@ -1740,7 +1747,15 @@ impl Lowering<'_, '_> {
                 sought,
             } => {
                 let ty = &sought.ty;
-                let (before, [receiver, sought]) = self.pair(receiver, sought);
+                let (before, [receiver, sought]) = match lookup {
+                    Lookup::Element if is_read_after_index(receiver, sought) => {
+                        let index = self.fixed(sought);
+                        let receiver = self.value(receiver);
+                        let before = index.before.into_iter().chain(receiver.before);
+                        (before.collect(), [receiver.value, index.value])
+                    }
+                    Lookup::Element | Lookup::Entry => self.pair(receiver, sought),
+                };
                 let value = match lookup {
                     Lookup::Element => go::Expr::Index {
                         receiver: Box::new(receiver),
@@ -5155,6 +5170,129 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_index_that_changes_something_then_returns_a_slice_read_after_it() {
+        let cases = [
+            (
+                "p.s[p.next()]",
+                "var value uint = p.Next()
+                return p.S[value]",
+            ),
+            ("p.s[n + 1]", "return p.S[add(n, 1)]"),
+            ("(&*p.s)[n + 1]", "return p.S[add(n, 1)]"),
+            (
+                "(*p.v)[p.next()]",
+                "var value2 []uint8 = p.V
+                var value uint = p.Next()
+                return value2[value]",
+            ),
+            (
+                "{ let mut s = p.s; let mut g = || { s = &s[1..]; n }; s[g()] }",
+                "var s []uint8 = p.S
+                var g func() uint = func() uint {
+                s = s[1:]
+                return n
+                }
+                var value uint = g()
+                return s[value]",
+            ),
+            (
+                "(*p).s[p.next()]",
+                "var value uint = p.Next()
+                return p.S[value]",
+            ),
+            (
+                "(&*p.s)[p.next()]",
+                "{
+                var value []uint8 = p.S
+                var value2 uint = p.Next()
+                return value[value2]
+                }",
+            ),
+            (
+                "(&p.v[..])[p.next()]",
+                "{
+                var value []uint8 = p.V
+                var value2 uint = p.Next()
+                return value[value2]
+                }",
+            ),
+            (
+                "q().s[p.next()]",
+                "var value []uint8 = Q().S
+                var value2 uint = p.Next()
+                return value[value2]",
+            ),
+            (
+                "p.v[p.next()]",
+                "var value2 []uint8 = p.V
+                var value uint = p.Next()
+                return value2[value]",
+            ),
+            (
+                "p.w[0][p.next()]",
+                "var value []uint8 = p.W[0]
+                var value2 uint = p.Next()
+                return value[value2]",
+            ),
+            (
+                "match p.o { Some(s) => s[p.next()], None => 0 }",
+                "var option Option[[]uint8] = p.O
+                if option.some {
+                var s []uint8 = option.value
+                var value uint = p.Next()
+                return s[value]
+                } else {
+                return 0
+                }",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "struct P<'a> {{ s: &'a [u8], v: &'a Vec<u8>, w: &'a [Vec<u8>], o: Option<&'a [u8]> }} impl P<'_> {{ fn next(&mut self) -> usize {{ 0 }} }} fn q<'a>() -> P<'a> {{ q() }}
+                fn f(p: &mut P, n: usize) -> u8 {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_index_that_replaces_a_slice_inside_a_value_then_returns_when_it_is_read() {
+        let cases = [
+            ("o.i.s[o.next()]", "o.I.S[value]"),
+            ("o.i.s[{ o.i.s = q; 0 }]", "o.I.S[value]"),
+            ("o.b[{ *o.b = q; 0 }]", "(*o.B)[value]"),
+            ("b[{ *b = q; 0 }]", "(*b)[value]"),
+            ("{ *o.i }.s[o.next()]", "value[value2]"),
+            ("{ j }.s[{ j.s = q; 0 }]", "value[value2]"),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "#[derive(Clone, Copy)] struct I<'a> {{ s: &'a [u8] }} struct O<'a> {{ i: Box<I<'a>>, b: Box<&'a [u8]> }}
+                impl O<'_> {{ fn next(&mut self) -> usize {{ 0 }} }}
+                fn f<'a>(o: &mut O<'a>, mut b: Box<&'a [u8]>, mut j: I<'a>, q: &'a [u8]) -> u8 {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let found = file
+                .lines()
+                .map(str::trim)
+                .rfind(|line| line.starts_with("return "));
+            let expected = format!("return {expected}");
+            assert_eq!(found, Some(expected.as_str()), "{value}: {file}");
         }
     }
 

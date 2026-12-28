@@ -5,10 +5,12 @@ use crate::collections::{changing, taking};
 use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::names::ExportedName;
-use crate::primitive::{Arithmetic, Bitwise, Counting, Cut, Direction, Division, Integer, Limit};
+use crate::primitive::{
+    Arithmetic, Bitwise, Counting, Direction, Division, Extent, Integer, Limit, PartOf, Range,
+};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, Listed, LocalId, Lookup, LoopForm,
-    LoopId, PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
+    LoopId, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
 };
 use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;
@@ -247,7 +249,12 @@ fn counted_range(over: &syntax::Expr) -> Option<CountedRange<'_>> {
     } else {
         (Counting::Up, over)
     };
-    let syntax::Kind::Range(Cut::Between([start, end], limit)) = &over.kind else {
+    let syntax::Kind::Range(Extent::Within(Range::To {
+        start: Some(start),
+        limit,
+        end,
+    })) = &over.kind
+    else {
         return None;
     };
     Some(CountedRange {
@@ -863,18 +870,10 @@ impl<'a> Inference<'a> {
             construct: "target of the operator",
             name: operator.to_string(),
         };
-        let receivers = std::iter::successors(Some(source), |part| match &part.kind {
-            syntax::Kind::Field { receiver, .. }
-            | syntax::Kind::Index { receiver, .. }
-            | syntax::Kind::Part { receiver, .. }
-            | syntax::Kind::Dereference(receiver) => Some(receiver),
-            _ => None,
-        });
-        let root = receivers.last().map(|root| &root.kind);
         let read_before = self.reads.len();
         let place = self.unsettled(source, None)?.itself();
         let (before, place) = self.rooted(line, place)?;
-        if before.is_empty() && !matches!(root, Some(syntax::Kind::Local(_))) {
+        if before.is_empty() && !source.is_inside_a_local() {
             let reason = reason();
             return Err(Error { line, reason });
         }
@@ -902,6 +901,13 @@ impl<'a> Inference<'a> {
     }
 
     fn target_of(&mut self, source: &syntax::Expr) -> Result<(Target, Inferred), Error> {
+        if let syntax::Kind::Range(Extent::Whole) = source.kind {
+            let line = source.line;
+            let construct = "rest in the target of an assignment";
+            let name = "..".to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
         let syntax::Kind::Tuple(parts) = &source.kind else {
             let (before, place, ty) = self.place(source, "=")?;
             if !before.is_empty() {
@@ -1512,6 +1518,19 @@ mod tests {
                 Err(expected),
                 "{place}"
             );
+        }
+    }
+
+    #[test]
+    fn when_target_of_with_a_rest_then_returns_its_line() {
+        for place in ["(a,\n..)", "(\n.., a)", "(a, (\n..))"] {
+            let source = format!("fn f(mut a: u8) {{ {place} = (1, (2, 3)); }}");
+            let construct = "rest in the target of an assignment";
+            let name = "..".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{place}");
         }
     }
 

@@ -15,8 +15,8 @@ use crate::parse::token::{
     word,
 };
 use crate::primitive::{
-    Arithmetic, Bitwise, Cut, Direction, Division, Ending, Equality, Extent, Limit, Logical,
-    Operator, Ordering, Range, Sign, Stream,
+    Arithmetic, Bitwise, Direction, Division, Ending, Equality, Extent, Limit, Logical, Operator,
+    Ordering, Range, Sign, Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, BoundArguments, Bounded,
@@ -1359,6 +1359,16 @@ fn range_from<End>(start: End, end: Option<(Limit, End)>) -> Range<End> {
     }
 }
 
+fn range_without_start<End>(end: Option<(Limit, End)>) -> Extent<End> {
+    match end {
+        None => Extent::Whole,
+        Some((limit, end)) => {
+            let start = None;
+            Extent::Within(Range::To { start, limit, end })
+        }
+    }
+}
+
 fn listed(input: Input<'_>) -> Parsed<'_, Listed<AtLeastOne<Pattern>>> {
     let below_or_rest = sequence(
         (
@@ -1585,7 +1595,14 @@ fn conditions_before_block(input: Input<'_>) -> Parsed<'_, Conditions> {
 }
 
 fn expr(input: Input<'_>) -> Parsed<'_, Expr> {
-    continued(operand, |first| assignment(first, operand, end_of_range))(input)
+    let end = map(end_of_range, Box::new);
+    let without_start = (line, after_start_of_range(end));
+    let without_start = sequence(without_start, |(line, end)| {
+        let kind = Kind::Range(range_without_start(end));
+        Expr { line, kind }
+    });
+    let value = continued(operand, |first| assignment(first, operand, end_of_range));
+    either((without_start, value))(input)
 }
 
 fn expr_after(first: Parsed<'_, Expr>) -> Parsed<'_, Expr> {
@@ -1916,11 +1933,9 @@ fn range<'a>(first: Parsed<'a, Expr>, next: Rule<Expr>, end: Rule<Expr>) -> Pars
     let rest = optional(after_start_of_range(end));
     extended(operators(first, next), rest, |start, end| {
         let line = start.line;
-        let cut = match end {
-            None => Cut::From(start),
-            Some((limit, end)) => Cut::Between([start, end], limit),
-        };
-        let kind = Kind::Range(cut.map(Box::new));
+        let end = end.map(|(limit, end)| (limit, Box::new(end)));
+        let range = range_from(Box::new(start), end);
+        let kind = Kind::Range(Extent::Within(range));
         Expr { line, kind }
     })
 }
@@ -2235,10 +2250,7 @@ fn step_after_value(input: Input<'_>) -> Parsed<'_, Step> {
         Some(end) => Step::Part(Extent::Within(range_from(start, end))),
     });
     let without_start = map(after_start_of_range(&end), |end| {
-        Step::Part(end.map_or(Extent::Whole, |(limit, end)| {
-            let start = None;
-            Extent::Within(Range::To { start, limit, end })
-        }))
+        Step::Part(range_without_start(end))
     });
     let index = enclosed("[", either((without_start, from_start)), "]");
     either((step, index, map(arguments, Step::Call)))(input)
