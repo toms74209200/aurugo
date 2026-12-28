@@ -286,6 +286,48 @@ const REPRESENTATIONS: [(&str, i128, i128); 7] = [
     ("#[repr(u64)]\n", 0, u64::MAX as i128),
 ];
 
+const KEYS_OF_NUMBERS: [(&str, &str); 10] = [
+    ("u8", "n"),
+    ("i64", "(40 - n as i64)"),
+    ("char", "(n as char)"),
+    ("String", "n.to_string()"),
+    ("(bool, u8)", "(n % 3 == 0, n)"),
+    ("Option<u8>", "(if n < 5 { None } else { Some(n) })"),
+    (
+        "Result<u8, String>",
+        "(if n % 3 == 0 { Ok(n) } else { Err(n.to_string()) })",
+    ),
+    ("Key", "key_of(n)"),
+    (
+        "Option<Key>",
+        "(if n == 7 { None } else { Some(key_of(n)) })",
+    ),
+    ("(Key, Key)", "(key_of(n / 9), key_of(n))"),
+];
+
+const KEYS: &str = "\
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+    Zero,
+    Even(u8),
+    Odd { at: i8, name: String },
+}
+fn key_of(n: u8) -> Key {
+    match n % 2 {
+        _ if n == 0 => Key::Zero,
+        0 => Key::Even(n / 2),
+        _ => Key::Odd { at: 30 - n as i8 / 4, name: n.to_string() },
+    }
+}
+fn values_in<K, V: Clone>(held: &HashMap<K, V>) -> Vec<V> {
+    let mut values = Vec::new();
+    for (_, value) in held {
+        values.push(value.clone());
+    }
+    values
+}
+";
+
 const SCOPES: &str = "\
 pub mod near {
     pub use self::{bend_near as bend, fold_near as fold};
@@ -1175,10 +1217,11 @@ enum Feature {
     StoppedIterators,
     CollectedTexts,
     Ranges,
+    OrdersOfMaps,
 }
 
 impl Feature {
-    const ALL: [Feature; 30] = [
+    const ALL: [Feature; 31] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1209,6 +1252,7 @@ impl Feature {
         Feature::StoppedIterators,
         Feature::CollectedTexts,
         Feature::Ranges,
+        Feature::OrdersOfMaps,
     ];
 }
 
@@ -4286,7 +4330,62 @@ impl Generator {
                 let sought = [(); 8].map(|()| self.sought_in_a_range());
                 format!("{{ {} {} }}", loops.join(" "), sought.join(" "))
             }
+            Feature::OrdersOfMaps => self.orders_of_maps(),
         }
+    }
+
+    fn orders_of_maps(&mut self) -> String {
+        let (of_key, key) = self.one_of(&KEYS_OF_NUMBERS);
+        let (of_value, value) = self.one_of(&[
+            ("u8", "n"),
+            ("Vec<u8>", "vec![n, 1]"),
+            ("Option<String>", "Some(n.to_string())"),
+        ]);
+        let size = 20 + self.below(60);
+        let changes = (0..self.below(4)).map(|_| {
+            let n = self.below(100);
+            match self.below(2) {
+                0 => format!("{{ let n = {n}u8; held.remove(&{key}); }}"),
+                _ => format!("{{ let n = {n}u8; held.insert({key}, {value}); }}"),
+            }
+        });
+        let changes: String = changes.collect();
+        let removals = (0..self.below(3)).map(|_| {
+            let n = self.below(size);
+            format!(
+                "{{ let n = {n}u8; let removed = {key}; held.remove(&removed); \
+                 keys.retain(|key| *key != removed); }}"
+            )
+        });
+        let removals: String = removals.collect();
+        let last = 10 + self.below(5);
+        let values = match self.below(4) {
+            0 => "values_in(&held)".to_string(),
+            1 => "{ let mut values = Vec::new(); \
+                 for (_, value) in held.clone() { values.push(value); } values }"
+                .to_string(),
+            2 => "{ let other = held.clone(); let mut values = Vec::new(); \
+                 for entry in &other { values.push(entry.1.clone()); } values }"
+                .to_string(),
+            _ => format!(
+                "{{ let mut values = Vec::new(); for (_, value) in &held {{ \
+                 if values.len() == {last} {{ break; }} values.push(value.clone()); }} values }}"
+            ),
+        };
+        let form = self.one_of(&["?", "#?"]);
+        let [length, wrong, shown] = [(); 3].map(|()| {
+            self.calls += 1;
+            self.calls
+        });
+        format!(
+            "{{ let mut held: HashMap<{of_key}, {of_value}> = HashMap::new(); \
+             for n in 0..{size}u8 {{ held.insert({key}, {value}); }} {changes} \
+             let mut keys = Vec::new(); for (key, _) in &held {{ keys.push(key.clone()); }} \
+             {removals} let values = {values}; trace_usize({length}, values.len()); \
+             let mut wrong = 0usize; for at in 0..values.len() {{ \
+             if held[&keys[at]] != values[at] {{ wrong += 1; }} }} trace_usize({wrong}, wrong); \
+             trace_bool({shown}, format!(\"{{held:{form}}}\") == format!(\"{{:{form}}}\", held.clone())); }}"
+        )
     }
 
     fn parsed_text(&mut self) -> String {
@@ -9430,6 +9529,7 @@ fn main() -> Result<(), Error> {
         + &boxes.collect::<String>()
         + GENERIC
         + WATCHED
+        + KEYS
         + SCOPES
         + &structs
         + &enums

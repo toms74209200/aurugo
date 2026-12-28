@@ -425,6 +425,9 @@ names_of_go!(
         FormatDecimals "formatDecimals",
         CheckedWidth "checkedWidth",
         ValuesOf "valuesOf",
+        InOrder "inOrder",
+        KeysOf "keysOf",
+        CompareKeys "compareKeys",
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
         IterRange "iterRange",
@@ -703,6 +706,9 @@ impl HelperName {
             | HelperName::ParseBool
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
+            | HelperName::InOrder
+            | HelperName::KeysOf
+            | HelperName::CompareKeys
             | HelperName::ProgramArgs
             | HelperName::IterSlice
             | HelperName::IterChars
@@ -769,7 +775,6 @@ impl HelperName {
             | HelperName::DebugParseBoolError
             | HelperName::DebugIntErrorKind
             | HelperName::DebugSlices
-            | HelperName::DebugMaps
             | HelperName::DebugBoxes
             | HelperName::DebugRanges
             | HelperName::DebugInclusiveRanges
@@ -778,6 +783,11 @@ impl HelperName {
             | HelperName::ExpectResult
             | HelperName::UnwrapErr
             | HelperName::ExpectErr => &[HelperName::DebugFormat],
+            HelperName::DebugMaps => &[HelperName::DebugFormat, HelperName::InOrder],
+            HelperName::EqualMaps | HelperName::CloneMaps => &[HelperName::InOrder],
+            HelperName::InOrder => &[HelperName::KeysOf],
+            HelperName::KeysOf => &[HelperName::CompareKeys],
+            HelperName::CompareKeys => &[HelperName::FromBool],
             HelperName::DebugFloat => &[
                 HelperName::DebugFormat,
                 HelperName::FormatFloat,
@@ -958,14 +968,12 @@ impl HelperName {
             | HelperName::IsOkAnd
             | HelperName::Same
             | HelperName::EqualSlices
-            | HelperName::EqualMaps
             | HelperName::EqualOptions
             | HelperName::EqualResults
             | HelperName::EqualBoxes
             | HelperName::Itself
             | HelperName::CloneRepeated
             | HelperName::CloneSlices
-            | HelperName::CloneMaps
             | HelperName::CloneOptions
             | HelperName::CloneResults
             | HelperName::CloneBoxes
