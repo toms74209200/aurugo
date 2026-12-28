@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use crate::collections::{Reading, reading};
 use crate::go;
 use crate::library::LastBy;
 use crate::lower::integers::typed;
@@ -10,8 +11,9 @@ use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Effect, Expr, InTurn, Kind, LentRange, Seeking, Total, Type,
+    Counted, Effect, Expr, InTurn, Kind, LentRange, Seeking, Total, Type, Walk,
 };
+use crate::texts;
 
 fn numbers_between(limit: Limit) -> HelperName {
     match limit {
@@ -236,6 +238,37 @@ impl Lowering<'_, '_> {
         self.helped(until, None, arguments.collect())
     }
 
+    fn whole(&mut self, into: &Type, iterator: &Expr<Type>) -> Option<Lifted> {
+        match (&iterator.kind, &iterator.ty, into) {
+            (Kind::Iterated(Walk::Chars, text), _, Type::Vec(_)) => {
+                let Lifted { before, value } = self.value(text);
+                let value = self.read_text_alone(texts::Alone::Chars, value);
+                Some(Lifted { before, value })
+            }
+            (Kind::Iterated(Walk::Elements, parts), _, Type::Vec(_))
+                if let Kind::Read {
+                    method:
+                        Reading::Alone(reading::Alone::OfText(_))
+                        | Reading::With(reading::With::OfText(_), _),
+                    ..
+                } = parts.kind =>
+            {
+                Some(self.value(parts))
+            }
+            (Kind::Iterated(Walk::Chars, text), _, Type::String) => Some(self.value(text)),
+            (Kind::Iterated(Walk::Elements, parts), Type::Iterator(item, _), Type::String) => {
+                let Lifted { before, value } = self.value(parts);
+                let concat = match ty(self.support.named, item) {
+                    go::Type::Rune => reading::Alone::ConcatChars,
+                    _ => reading::Alone::ConcatTexts,
+                };
+                let value = self.read_alone(concat, (&parts.ty, value), into);
+                Some(Lifted { before, value })
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn consumed(
         &mut self,
         into: &Type,
@@ -271,8 +304,14 @@ impl Lowering<'_, '_> {
                 (Total::Product, Type::Float(_)) => HelperName::ProductFloats,
                 (Total::Product, _) => HelperName::ProductIter,
             },
+            Method::Alone(ConsumerAlone::Collect)
+                if let Some(whole) = self.whole(into, iterator) =>
+            {
+                return whole;
+            }
             Method::Alone(ConsumerAlone::Collect) => match without_stops(into) {
                 Type::Unit => HelperName::ExhaustIter,
+                Type::String => HelperName::CollectText,
                 _ => HelperName::CollectIter,
             },
             Method::With(ConsumerWith::Nth, _) => HelperName::NthIter,
@@ -527,6 +566,42 @@ mod tests {
                 "v = append(v, []uint8(s)...)",
             ),
             (
+                "let b: String = s.chars().rev().collect();",
+                "var b string = collectText(revIter(iterChars(s)))
+                _ = b",
+            ),
+            (
+                "let b: Vec<char> = s.chars().collect(); let c: String = s.chars().collect();",
+                "var b []rune = []rune(s)
+                _ = b
+                var c string = s
+                _ = c",
+            ),
+            (
+                "let c = vec!['a']; let b: String = c.iter().collect(); let d: String = c.into_iter().collect();",
+                "var c []rune = []rune{'a'}
+                var b string = string(c)
+                _ = b
+                var d string = string(c)
+                _ = d",
+            ),
+            (
+                "let b: String = s.split_whitespace().collect();",
+                "var b string = strings.Join(strings.Fields(s), \"\")
+                _ = b",
+            ),
+            (
+                "let c = vec![s]; let b: String = c.into_iter().collect();",
+                "var c []string = []string{s}
+                var b string = strings.Join(c, \"\")
+                _ = b",
+            ),
+            (
+                "let b: String = v.iter().map(|a| a.to_string()).collect();",
+                "var b string = collectText(mapIter(iterSlice(v), func(a uint8) string { return fmt.Sprint(a) }))
+                _ = b",
+            ),
+            (
                 "let b = &mut v.into_iter().collect::<Vec<u8>>(); b.push(1);",
                 "var b *[]uint8 = new(collectIter(iterSlice(v)))
                 *b = append(*b, 1)",
@@ -594,6 +669,18 @@ mod tests {
                 "Result<Vec<u8>, bool>",
                 "collect",
                 "untilErr(iterSlice(v), collectIter)",
+            ),
+            (
+                "Vec<Option<char>>",
+                "Option<String>",
+                "collect",
+                "untilNone(iterSlice(v), collectText)",
+            ),
+            (
+                "Vec<Result<String, u8>>",
+                "Result<String, u8>",
+                "collect",
+                "untilErr(iterSlice(v), collectText)",
             ),
             (
                 "Vec<Option<()>>",

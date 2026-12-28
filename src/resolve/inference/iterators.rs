@@ -6,13 +6,13 @@ use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::primitive::{Derived, Extreme, Limit, RangeKind};
 use crate::program::{
-    Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
+    Adapter, AdapterAlone, AdapterWith, ConsumerAlone, ConsumerWith, ConsumerWithTwo, Counted,
+    Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
 use crate::resolve::at_end::{Asks, AtEnd, Passed};
 use crate::resolve::from_end::{Follows, FromEnd, Order};
 use crate::resolve::inference::postponed::{Gathered, Gathering, Postponed};
-use crate::resolve::inference::references::{OpenKind, is_temporary};
+use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unending::{Ends, Start, Unending};
@@ -21,31 +21,6 @@ use crate::resolve::unknowns::{
 };
 use crate::syntax;
 use crate::texts;
-
-type OpenConsumer = Consumer<Box<OpenExpr>>;
-
-pub(super) fn consumed(iterator: OpenExpr, consumer: OpenConsumer) -> OpenKind {
-    match (consumer, iterator.kind) {
-        (Method::Alone(ConsumerAlone::Collect), Kind::Iterated(Walk::Elements, items))
-            if let Kind::Read {
-                method:
-                    Reading::Alone(reading::Alone::OfText(_))
-                    | Reading::With(reading::With::OfText(_), _),
-                ..
-            } = items.kind =>
-        {
-            items.kind
-        }
-        (Method::Alone(ConsumerAlone::Collect), Kind::Iterated(Walk::Chars, receiver)) => {
-            let method = Reading::Alone(reading::Alone::OfText(texts::Alone::Chars));
-            Kind::Read { receiver, method }
-        }
-        (consumer, kind) => Kind::Consumed {
-            iterator: Box::new(Expr { kind, ..iterator }),
-            consumer,
-        },
-    }
-}
 
 pub(super) enum Walked {
     Listed(Order, Walk, Box<OpenExpr>),
@@ -198,6 +173,18 @@ fn asked_by(asking: Asking, (line, name): (usize, &str), asks: Asks) -> Result<A
     match asking.at_end.refused(asks) {
         None => Ok(asking),
         Some(construct) => {
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+    }
+}
+
+fn ending((line, name): (usize, &str), asking: &Asking) -> Result<(), Error> {
+    match asking.unending.ends() {
+        Ends::AtSomePoint => Ok(()),
+        Ends::Never => {
+            let construct = "range without an end before";
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             Err(Error { line, reason })
@@ -549,7 +536,8 @@ impl Inference<'_> {
                 let function = self.function(line, function, (vec![open(item)], None))?;
                 self.uses.push(itself);
                 let consumer = Method::With(ConsumerWith::ForEach, Box::new(function));
-                let (ty, kind) = (Inferred::UNIT, consumed(*iterator, consumer));
+                let kind = Kind::Consumed { iterator, consumer };
+                let ty = Inferred::UNIT;
                 return Ok(Statement::Evaluate(Expr { ty, kind }).into());
             }
             (_, [], [function]) if let Some(seeking) = Seeking::named(name) => {
@@ -591,7 +579,7 @@ impl Inference<'_> {
             }
         };
         self.uses.push(itself);
-        let kind = consumed(*iterator, consumer);
+        let kind = Kind::Consumed { iterator, consumer };
         Ok(Expr { ty, kind }.into())
     }
 
@@ -633,27 +621,30 @@ impl Inference<'_> {
         (line, name): (usize, &str),
         asking: &Asking,
     ) -> Result<(), Error> {
-        match (asking.unending.ends(), asking.way) {
-            (Ends::Never, _) => {
-                let construct = "range without an end before";
-                let name = name.to_string();
-                let reason = Reason::Meaning { construct, name };
-                return Err(Error { line, reason });
-            }
-            (Ends::AtSomePoint, Way::Stepped) => {}
-            (
-                Ends::AtSomePoint,
-                Way::Borrowed
-                | Way::Reversed
-                | Way::Taken
-                | Way::Chained
-                | Way::Spaced
-                | Way::Ranged
-                | Way::Owned
-                | Way::ByIndex,
-            ) => self.asked_less((line, name), &asking.unending),
+        ending((line, name), asking)?;
+        match asking.way {
+            Way::Stepped => {}
+            Way::Borrowed
+            | Way::Reversed
+            | Way::Taken
+            | Way::Chained
+            | Way::Spaced
+            | Way::Ranged
+            | Way::Owned
+            | Way::ByIndex => self.asked_less((line, name), &asking.unending),
         }
         Ok(())
+    }
+
+    fn asks_for_text(&self, line: usize, item: Inferred) -> Result<Asks, Error> {
+        match self.unknowns.behind(item) {
+            (0, Value::String) => Ok(Asks::NextThenAtOnce),
+            (0 | 1, Value::Char) | (1, Value::Str) => Ok(Asks::AtOnce),
+            _ => {
+                let reason = Reason::Types;
+                Err(Error { line, reason })
+            }
+        }
     }
 
     fn left_by(&mut self, unasked: Unasked, iterator: &OpenExpr, order: Order) -> Unasked {
@@ -1274,6 +1265,15 @@ impl Inference<'_> {
                 }
                 self.same(line, item, Inferred::Value(Value::Open(element)))
             }
+            (Inferred::Value(Value::String), by) => {
+                let asks = self.asks_for_text(line, item)?;
+                if let Gathering::Chain(unasked) = by {
+                    let asking = unasked.by((line, name), asks)?;
+                    ending((line, name), &asking)?;
+                    self.asked_less((line, name), &asking.unending);
+                }
+                Ok(())
+            }
             (unit @ Inferred::Value(Value::Unit), Gathering::UntilStopped) => {
                 self.same(line, item, unit)
             }
@@ -1293,7 +1293,6 @@ fn passed(count: &OpenExpr) -> Passed {
 
 fn not_into(line: usize, into: Inferred) -> Error {
     let name = match into {
-        Inferred::Value(Value::String) => "String",
         Inferred::Value(Value::HashMap(..)) => "HashMap",
         Inferred::Value(Value::Box(_)) => "Box",
         Inferred::Value(Value::Unit) => "()",
@@ -1310,6 +1309,8 @@ fn not_into(line: usize, into: Inferred) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::{Error, Reason};
     use crate::parse::parse;
     use crate::program::Type;
@@ -1561,6 +1562,58 @@ mod tests {
             let mut locals = program.functions[6].locals.iter();
             let b = locals.rfind(|local| local.name == "b").unwrap();
             assert_eq!(b.ty, Type::Integer(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_collected_with_text_then_returns_a_string_wherever_rust_finds_its_type() {
+        let string = Type::String;
+        let option = Type::Option(Rc::new(Type::String));
+        let result = Type::Result(Rc::new(Type::String), Rc::new(Type::Bool));
+        let cases = [
+            ("let b = s.chars().collect::<String>();", &string),
+            ("let b: String = c.iter().collect();", &string),
+            ("let b = s.lines().collect(); g(b);", &string),
+            ("let b; b = t.into_iter().collect(); g(b);", &string),
+            ("let b = S { text: s.chars().collect() }.text;", &string),
+            (
+                "let h = || -> String { s.chars().collect() }; let b = h();",
+                &string,
+            ),
+            (
+                "let mut a = Vec::new(); let b: String = a.iter().collect(); a.push('a');",
+                &string,
+            ),
+            (
+                "let mut a = Vec::new(); let b = a.into_iter().collect(); a = vec![\"a\"]; g(b);",
+                &string,
+            ),
+            (
+                "let b = s.chars().take(3).collect::<String>() + s;",
+                &string,
+            ),
+            (
+                "let b = c.iter().map(|x| Some(x)).collect::<Option<String>>();",
+                &option,
+            ),
+            (
+                "let mut a = Vec::new(); let b: Option<String> = a.iter().map(|x| Some(*x)).collect(); a.push(s);",
+                &option,
+            ),
+            (
+                "let b: Result<String, _> = t.into_iter().map(|x| if x == s { Ok(x) } else { Err(true) }).collect();",
+                &result,
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S {{ text: String }} fn g(a: String) {{}}
+                fn f(s: &str, c: &[char], t: Vec<String>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[1].locals.iter();
+            let b = locals.rfind(|local| local.name == "b").unwrap();
+            assert_eq!(b.ty, *expected, "{body}");
         }
     }
 
@@ -1908,21 +1961,6 @@ mod tests {
             ("let a: f64 = v.iter()\n.sum();", "", ""),
             ("let a: u8 = v.iter().map(|a| 1.0)\n.product();", "", ""),
             ("let a: f64 = v.iter().map(|a| 1.0)\n.collect();", "", ""),
-            (
-                "let a: String = v.iter().map(|a| 'a')\n.collect();",
-                "collect into",
-                "String",
-            ),
-            (
-                "let a: Result<String, u8> = v.iter().map(|a| Ok('a'))\n.collect();",
-                "collect into",
-                "String",
-            ),
-            (
-                "let a: Option<Result<String, u8>> = v.iter().map(|a| Some(Ok('a')))\n.collect();",
-                "collect into",
-                "String",
-            ),
             (
                 "let a: Option<HashMap<u8, u8>> = v.iter().map(|a| Some((1, 2)))\n.collect();",
                 "collect into",
@@ -2304,6 +2342,11 @@ mod tests {
             "let a: Vec<u8> = v.iter().map(|a| true)\n.collect();",
             "let a: bool = v.iter()\n.collect();",
             "let a: Option<bool> = v.iter().map(|a| Some(true))\n.collect();",
+            "let a: String = v.iter()\n.collect();",
+            "let a: String = vec![\"a\".to_string()].iter()\n.collect();",
+            "let a: String = vec![\"a\"].iter()\n.collect();",
+            "let a: Option<String> = v.iter().map(|a| Some(true))\n.collect();",
+            "let c = vec![&'a']; let a = c.iter()\n.collect::<String>();",
             "let a: Option<()> = v.iter().map(|a| Some(*a))\n.collect();",
             "let a: Option<Vec<u8>> = v.iter()\n.collect();",
             "let a: Option<Vec<u8>> = v.iter().map(|a| Some(true))\n.collect();",

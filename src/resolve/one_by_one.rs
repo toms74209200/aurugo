@@ -668,6 +668,7 @@ mod tests {
      {
         let by_fold = Some("sum");
         let by_max = Some("max");
+        let by_collect = Some("collect");
         let by_skip = Some("skip");
         let by_nth = Some("nth");
         let cases = [
@@ -853,6 +854,17 @@ mod tests {
             ("w.flat_map(|x| F.skip(1))\n.max()", by_max),
             ("w.flat_map(|x| F.skip(1)).skip(1)\n.max()", by_max),
             ("F.skip(1).chain(F.skip(1)).map(|x| 1)\n.max()", by_max),
+            ("F.skip(1).map(|x| 'a')\n.collect::<String>()", by_collect),
+            ("F.skip(1).map(|x| &'a')\n.collect::<String>()", by_collect),
+            ("F.skip(1).map(|x| \"a\")\n.collect::<String>()", by_collect),
+            (
+                "F.skip(1).map(|x| x.to_string())\n.collect::<String>()",
+                None,
+            ),
+            (
+                "v.into_iter().chain(F.skip(1)).map(|x| x.to_string())\n.collect::<String>()",
+                by_collect,
+            ),
             (
                 "Z.map(|x| vec![x.0]).flatten().skip(1)\n.sum::<u8>()",
                 by_fold,

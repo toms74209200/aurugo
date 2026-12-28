@@ -5,7 +5,6 @@ use crate::primitive::{Cut, Extent, Limit, Operator, Ordering, Range, RangeKind}
 use crate::program::{ConsumerAlone, Counted, Expr, Kind, LentRange, Let, Statement};
 use crate::resolve::at_end::AtEnd;
 use crate::resolve::from_end::FromEnd;
-use crate::resolve::inference::iterators::consumed;
 use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
 use crate::resolve::inference::{Inference, OpenExpr, field_of_library};
@@ -346,7 +345,9 @@ impl Inference<'_> {
             (MethodOfRange::IsEmpty, [], RangeKind::Included) => empty(range, Ordering::LessEqual),
             (MethodOfRange::Len, [], RangeKind::Excluded | RangeKind::Included) => {
                 let numbers = self.numbers_of(line, range, (kind, end))?;
-                let kind = consumed(numbers, Method::Alone(ConsumerAlone::Len));
+                let iterator = Box::new(numbers);
+                let consumer = Method::Alone(ConsumerAlone::Len);
+                let kind = Kind::Consumed { iterator, consumer };
                 let ty = Inferred::Value(Value::USIZE);
                 (None, Expr { ty, kind })
             }

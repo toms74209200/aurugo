@@ -165,6 +165,18 @@ mod tests {
             ("R.zip(v)\n.fold(0, |y, x| y);", Some("fold")),
             ("R.zip(v)\n.for_each(|x| {});", Some("for_each")),
             ("R.zip(v)\n.collect::<Vec<_>>();", Some("collect")),
+            (
+                "R.zip(v)\n.map(|x| 'a').collect::<String>();",
+                Some("collect"),
+            ),
+            (
+                "R.zip(v)\n.map(|x| x.0.to_string()).collect::<String>();",
+                Some("collect"),
+            ),
+            (
+                "R.zip(v).filter(|x| true)\n.map(|x| 'a').collect::<String>();",
+                Some("collect"),
+            ),
             ("w.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
             ("R.zip(v).map(|x| Some(x.0)).sum::<Option<u8>>();", None),
             ("R.zip(v).map(|x| Some(x.0)).product::<Option<u8>>();", None),
@@ -173,6 +185,10 @@ mod tests {
                 None,
             ),
             ("R.zip(v).map(|x| Some(())).collect::<Option<()>>();", None),
+            (
+                "R.zip(v).map(|x| Some('a')).collect::<Option<String>>();",
+                None,
+            ),
             ("for x in R.zip(v) {}", None),
             ("R.step_by(2).zip(v)\n.count();", None),
             ("R.zip(v).step_by(2)\n.count();", None),
@@ -405,6 +421,10 @@ mod tests {
             assert_eq!(found.err(), None, "{stopped}");
             for (body, name) in [
                 (format!("{chain}\n.collect::<Vec<_>>();"), "collect"),
+                (
+                    format!("{chain}\n.map(|x| 'a').collect::<String>();"),
+                    "collect",
+                ),
                 (
                     format!("let mut w = vec![]; w.extend(\n{chain});"),
                     "extend",

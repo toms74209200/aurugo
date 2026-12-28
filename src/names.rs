@@ -482,6 +482,7 @@ names_of_go!(
         RevIter "revIter",
         NextBack "nextBack",
         CollectIter "collectIter",
+        CollectText "collectText",
         ExhaustIter "exhaustIter",
         UntilNone "untilNone",
         UntilErr "untilErr",
@@ -746,6 +747,7 @@ impl HelperName {
             | HelperName::SumFloats
             | HelperName::ProductFloats
             | HelperName::CollectIter
+            | HelperName::CollectText
             | HelperName::ExhaustIter
             | HelperName::UntilNone
             | HelperName::UntilErr => false,
@@ -1020,6 +1022,7 @@ impl HelperName {
             | HelperName::SumFloats
             | HelperName::ProductFloats
             | HelperName::CollectIter
+            | HelperName::CollectText
             | HelperName::ExhaustIter
             | HelperName::UntilNone
             | HelperName::UntilErr
