@@ -54,6 +54,10 @@ impl<'a, C: Chain> Translated<'a, C> {
         }
     }
 
+    pub fn known(&self) -> Option<&Verdict<C::Model>> {
+        self.verdict.get()
+    }
+
     pub fn verdict(&self, translator: &Translator) -> Result<&Verdict<C::Model>, String> {
         if let Some(verdict) = self.verdict.get() {
             return Ok(verdict);

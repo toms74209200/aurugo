@@ -16,7 +16,9 @@ set -u
 # mirror that was wrong from the start, or a helper that gets another number or closure than the
 # chain has: the fixtures and the random programs run the Go itself. For chains of 3 steps or more
 # it reads only the Go that asks for `next`, and takes the same model for every other use as long
-# as that does what the library does. It prints how many uses these are.
+# as that does what the library does. For chains of 2 steps it reads the Go of every use, and takes
+# its model when a lent iterator is asked again after that use: later asks do not change the Go
+# before them. Only shorter chains show if they do. It prints how many uses these are.
 # When aurugo refuses the start of a program, it does not translate those that go on from there: they
 # are refused too, as aurugo reads a program from its start.
 #
