@@ -4,7 +4,7 @@ use crate::lower::conditions::is_place;
 use crate::lower::matching::{joined, within};
 use crate::lower::messages::without_references;
 use crate::lower::{Form, Lifted, Lowering};
-use crate::primitive::{Cut, Logical, Range};
+use crate::primitive::{Logical, Range};
 use crate::program::{Expr, Kind, Type};
 
 fn can_stay(end: &Expr<Type>) -> bool {
@@ -30,8 +30,8 @@ fn can_stay(end: &Expr<Type>) -> bool {
     }
 }
 
-pub(super) fn form_of_within(cut: &Cut<Box<Expr<Type>>>, value: &Expr<Type>) -> Form {
-    match cut.ends().iter().all(|end| can_stay(end)) && is_place(value) {
+pub(super) fn form_of_within(range: &Range<Box<Expr<Type>>>, value: &Expr<Type>) -> Form {
+    match range.ends().all(|end| can_stay(end)) && is_place(value) {
         true => Form::Expression,
         false => Form::ExpressionAfterStatements,
     }
@@ -40,7 +40,7 @@ pub(super) fn form_of_within(cut: &Cut<Box<Expr<Type>>>, value: &Expr<Type>) -> 
 impl Lowering<'_, '_> {
     pub(super) fn within<'e>(
         &mut self,
-        cut: &'e Cut<Box<Expr<Type>>>,
+        range: &'e Range<Box<Expr<Type>>>,
         value: &'e Expr<Type>,
     ) -> Lifted {
         let value = match &value.kind {
@@ -58,13 +58,15 @@ impl Lowering<'_, '_> {
             };
             (name, &source.ty, lifted, lowering.changes.now())
         };
-        let named = match cut {
-            Cut::From(start) => Cut::From(("start", start)),
-            Cut::Between([start, end], limit) => {
-                Cut::Between([("start", start), ("end", end)], *limit)
-            }
+        let named = match range {
+            Range::From(start) => Range::From(("start", start)),
+            Range::To { start, limit, end } => Range::To {
+                start: start.as_ref().map(|start| ("start", start)),
+                limit: *limit,
+                end: ("end", end),
+            },
         };
-        let cut = named.map(|(name, end)| read(self, (name, end, can_stay(end))));
+        let range = named.map(|(name, end)| read(self, (name, end, can_stay(end))));
         let value = read(self, ("value", value, is_place(value)));
         let kept = |lowering: &mut Self, (name, ty, lifted, read_at): (_, _, Lifted, _)| {
             if !lowering.changes.reach(read_at, &lifted.value) {
@@ -74,18 +76,15 @@ impl Lowering<'_, '_> {
             let value = go::Expr::Local(name);
             Lifted { before, value }
         };
-        let cut = cut.map(|end| kept(self, end));
+        let range = range.map(|end| kept(self, end));
         let value = kept(self, value);
-        let (before, range) = match cut {
-            Cut::From(start) => (start.before, Range::From(start.value)),
-            Cut::Between([start, end], limit) => {
-                let range = Range::To {
-                    start: Some(start.value),
-                    limit,
-                    end: end.value,
-                };
-                let before = start.before.into_iter().chain(end.before);
-                (before.collect(), range)
+        let (before, range) = match range {
+            Range::From(start) => (start.before, Range::From(start.value)),
+            Range::To { start, limit, end } => {
+                let (first, start) = start.map(|start| (start.before, start.value)).unzip();
+                let before = first.into_iter().flatten().chain(end.before);
+                let end = end.value;
+                (before.collect(), Range::To { start, limit, end })
             }
         };
         Lifted {
@@ -134,6 +133,14 @@ mod tests {
             ("!(s.a..).contains(&x)", "!(x >= s.A)"),
             ("(LOW..).contains(m) == c", "*m >= Low == c"),
             ("c == (LOW..).contains(m)", "c == (*m >= Low)"),
+            ("(..5).contains(&x)", "x < 5"),
+            ("(..=LOW).contains(m)", "*m <= Low"),
+            ("(..'z').contains(&k)", "k < 'z'"),
+            ("(..=b'z').contains(&y)", "y <= 'z'"),
+            ("(..v.len()).contains(&n)", "n < uint(len(v))"),
+            ("!(..f).contains(&f)", "!(f < f)"),
+            ("(..s.a).contains(&x) == c", "x < s.A == c"),
+            ("c == (..=s.a).contains(&x)", "c == (x <= s.A)"),
             ("a.contains(&x)", "(x >= a.Start && x < a.End)"),
             ("a.clone().contains(&x)", "(x >= a.Start && x < a.End)"),
             ("b.contains(&x)", "(x >= b.Start && x <= b.End)"),
@@ -220,6 +227,24 @@ mod tests {
                 }",
             ),
             (
+                "return c && (g(1)..5).contains(&x);",
+                "if c {
+                var start int32 = G(1)
+                return x >= start && x < 5
+                } else {
+                return false
+                }",
+            ),
+            (
+                "return c && (..g(1)).contains(&x);",
+                "if c {
+                var end int32 = G(1)
+                return x < end
+                } else {
+                return false
+                }",
+            ),
+            (
                 "return (g(1)..).contains(&g(x));",
                 "var start int32 = G(1)
                 var value int32 = G(x)
@@ -230,6 +255,27 @@ mod tests {
                 "var start int32 = x
                 var value int32 = Next(&x)
                 return value >= start",
+            ),
+            (
+                "return (..g(1)).contains(&g(x));",
+                "var end int32 = G(1)
+                var value int32 = G(x)
+                return value < end",
+            ),
+            (
+                "return (..=x).contains(&next(&mut x));",
+                "var end int32 = x
+                var value int32 = Next(&x)
+                return value <= end",
+            ),
+            (
+                "return (..{ x += 1; x }).contains(&x);",
+                "var end int32
+                {
+                x = add(x, 1)
+                end = x
+                }
+                return x < end",
             ),
             (
                 "return h(x).contains(&g(x));",

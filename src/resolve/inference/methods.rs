@@ -157,6 +157,9 @@ impl<'a> Inference<'a> {
     ) -> Result<Evaluated, Error> {
         let line = method.name.line;
         let name = method.name.text.as_str();
+        if let Some(found) = self.contained_before_an_end(receiver, method, arguments)? {
+            return Ok(found.into());
+        }
         let read_before = self.reads.len();
         let receiver = match (&receiver.kind, MethodOfRange::named(name)) {
             (syntax::Kind::Range(_), None) => self.source(receiver)?.into(),

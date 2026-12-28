@@ -46,6 +46,7 @@ fn main() {
     ];
     for start in 0..11 {
         for end in 0..11 {
+            sample::without_a_start_of_floats(floats[start], floats[end]);
             for value in 0..11 {
                 sample::floats(floats[value], floats[start], floats[end]);
                 if start < 9 && end < 9 && value < 9 {
@@ -71,6 +72,8 @@ fn main() {
     for value in 0..9 {
         let byte = [0, 96, 97, 255][value % 4];
         sample::without_an_end(value as i32, byte, characters[value], floats[value]);
+        sample::without_a_start(value as i32, byte, characters[value]);
+        println!("{}", sample::filled(&[7, 8, 9], value));
     }
     for at in 0..5 {
         let mut span = sample::Span {

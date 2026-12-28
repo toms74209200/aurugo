@@ -7514,34 +7514,36 @@ impl Generator {
             let number = self.one_of(near).replace("NUMBER", &ty.in_rust());
             self.at_times_traced(ty, number)
         });
-        let up_to = match self.below(5) {
-            0 => "..".to_string(),
-            1 | 2 => format!("..{end}"),
-            _ => format!("..={end}"),
+        let (form, limit) = (self.below(7), self.one_of(&["..", "..="]));
+        let range = |of: &str| match form {
+            0 => format!("({of}..)"),
+            1..=4 => format!("({of}{limit}{end})"),
+            _ => format!("({limit}{of})"),
         };
+        let (of_held, range) = (range("held"), range(&start));
         self.calls += 2;
         let (first, second, name) = (self.calls - 1, self.calls, ty.in_names());
         match self.below(5) {
             0 => format!(
                 "{{ let mut held = {start}; \
-                 trace_bool({first}, (held{up_to}).contains(&{{ held = {value}; held }})); \
+                 trace_bool({first}, {of_held}.contains(&{{ held = {value}; held }})); \
                  trace_{name}({second}, held); }}"
             ),
             1 => format!(
                 "{{ let mut turns = 0u8; while trace_bool({first}, turns < 3) \
-                 && ({start}{up_to}).contains(&{{ turns += 1; {value} }}) {{}} \
+                 && {range}.contains(&{{ turns += 1; {value} }}) {{}} \
                  trace_u8({second}, turns); }}"
             ),
             2 => format!(
                 "{{ let near = vec![{value}, {end}]; \
-                 let near = near.iter().filter(|one| ({start}{up_to}).contains(*one)); \
+                 let near = near.iter().filter(|one| {range}.contains(*one)); \
                  trace_usize({second}, near.count()); }}"
             ),
             3 => format!(
-                "if trace_bool({first}, true) && !({start}{up_to}).contains(&({value})) \
+                "if trace_bool({first}, true) && !{range}.contains(&({value})) \
                  {{ trace_bool({second}, false); }}"
             ),
-            _ => format!("trace_bool({first}, ({start}{up_to}).contains(&({value})));"),
+            _ => format!("trace_bool({first}, {range}.contains(&({value})));"),
         }
     }
 

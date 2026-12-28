@@ -138,7 +138,9 @@ impl Case<Inferred> {
                 Constant::Float(value) => Some(Range::only(nearest(value))),
                 _ => None,
             },
-            Case::Range(Ends::Floats(range)) => Some(range.map(|end| nearest(end.value()))),
+            Case::Range(Ends::Floats(range)) => {
+                Some(range.borrowed().map(|end| nearest(end.value())))
+            }
             _ => None,
         }
     }
@@ -149,7 +151,7 @@ impl Case<Inferred> {
                 Constant::Integer(value) => Some(Range::only(value)),
                 _ => None,
             },
-            Case::Range(Ends::Integers(range)) => Some(range.map(Fixed::value)),
+            Case::Range(Ends::Integers(range)) => Some(range.borrowed().map(Fixed::value)),
             _ => None,
         }
     }
@@ -160,7 +162,7 @@ impl Case<Inferred> {
                 Constant::Character(value) => Some(Range::only(value)),
                 _ => None,
             },
-            Case::Range(Ends::Characters(range)) => Some(range.map(Fixed::value)),
+            Case::Range(Ends::Characters(range)) => Some(range.borrowed().map(Fixed::value)),
             _ => None,
         }
     }

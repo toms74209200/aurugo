@@ -1034,13 +1034,13 @@ impl Lowering<'_, '_> {
             }
             Case::Range(ends) => {
                 let range = match ends {
-                    Ends::Integers(range) => range.map(|end| fixed(end, number)),
-                    Ends::Floats(range) => {
-                        range.map(|end| fixed(end, |end| go::Expr::Float(end.clone())))
-                    }
-                    Ends::Characters(range) => {
-                        range.map(|end| fixed(end, |end| go::Expr::Character(*end)))
-                    }
+                    Ends::Integers(range) => range.borrowed().map(|end| fixed(end, number)),
+                    Ends::Floats(range) => range
+                        .borrowed()
+                        .map(|end| fixed(end, |end| go::Expr::Float(end.clone()))),
+                    Ends::Characters(range) => range
+                        .borrowed()
+                        .map(|end| fixed(end, |end| go::Expr::Character(*end))),
                 };
                 return Test {
                     parts: within(subject, range).map(Part::Condition),
