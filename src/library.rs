@@ -68,12 +68,13 @@ pub(crate) enum Length {
     Skipped,
     Zipped,
     Taken,
+    Spaced,
     Inspected,
     Reversed,
 }
 
 impl Length {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Length::Slice,
         Length::Range,
         Length::Inclusive,
@@ -83,6 +84,7 @@ impl Length {
         Length::Skipped,
         Length::Zipped,
         Length::Taken,
+        Length::Spaced,
         Length::Inspected,
         Length::Reversed,
     ];
@@ -98,6 +100,7 @@ impl Length {
             | Length::LentRange
             | Length::Zipped
             | Length::Taken
+            | Length::Spaced
             | Length::Inspected
             | Length::Reversed => LastBy::Counting,
         }
@@ -114,6 +117,7 @@ impl Length {
             Length::Skipped => HelperName::SkipIter,
             Length::Zipped => HelperName::ZipIter,
             Length::Taken => HelperName::TakeIter,
+            Length::Spaced => HelperName::StepByIter,
             Length::Inspected => HelperName::InspectIter,
             Length::Reversed => HelperName::RevIter,
         }
@@ -132,6 +136,7 @@ impl std::fmt::Display for Length {
             Length::Skipped => "lenOfSkippedIter",
             Length::Zipped => "lenOfZippedIter",
             Length::Taken => "lenOfTakenIter",
+            Length::Spaced => "lenOfSpacedIter",
             Length::Inspected => "lenOfInspectedIter",
             Length::Reversed => "lenOfReversedIter",
         })
@@ -157,13 +162,14 @@ pub(crate) enum Back {
     Enumerated,
     Skipped,
     Taken,
+    Spaced,
     Zipped,
     Paired,
     Fused,
 }
 
 impl Back {
-    pub(crate) const ALL: [Self; 20] = [
+    pub(crate) const ALL: [Self; 21] = [
         Back::Slice,
         Back::Range,
         Back::Inclusive,
@@ -181,6 +187,7 @@ impl Back {
         Back::Enumerated,
         Back::Skipped,
         Back::Taken,
+        Back::Spaced,
         Back::Zipped,
         Back::Paired,
         Back::Fused,
@@ -205,6 +212,7 @@ impl Back {
             Back::Enumerated
             | Back::Skipped
             | Back::Taken
+            | Back::Spaced
             | Back::Zipped
             | Back::Paired
             | Back::Fused => LastBy::Counting,
@@ -230,6 +238,7 @@ impl Back {
             Back::Enumerated => HelperName::EnumerateIter,
             Back::Skipped => HelperName::SkipIter,
             Back::Taken => HelperName::TakeIter,
+            Back::Spaced => HelperName::StepByIter,
             Back::Zipped => HelperName::ZipIter,
             Back::Paired => HelperName::ZipIndexed,
             Back::Fused => HelperName::FuseIter,
@@ -257,6 +266,7 @@ impl std::fmt::Display for Back {
             Back::Enumerated => "nextBackOfEnumeratedIter",
             Back::Skipped => "nextBackOfSkippedIter",
             Back::Taken => "nextBackOfTakenIter",
+            Back::Spaced => "nextBackOfSpacedIter",
             Back::Zipped => "nextBackOfZippedIter",
             Back::Paired => "nextBackOfIndexedPairsIter",
             Back::Fused => "nextBackOfFusedIter",

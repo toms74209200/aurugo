@@ -1105,6 +1105,7 @@ impl Display for SharedFile<'_> {
                 Length::Skipped => LENGTH_OF_SKIPPED,
                 Length::Zipped => LENGTH_OF_ZIPPED,
                 Length::Taken => LENGTH_OF_TAKEN,
+                Length::Spaced => LENGTH_OF_SPACED,
                 Length::Inspected => LENGTH_OF_INSPECTED,
                 Length::Reversed => LENGTH_OF_REVERSED,
             }),
@@ -1126,6 +1127,7 @@ impl Display for SharedFile<'_> {
                 Back::Enumerated => BACK_OF_ENUMERATED,
                 Back::Skipped => BACK_OF_SKIPPED,
                 Back::Taken => BACK_OF_TAKEN,
+                Back::Spaced => BACK_OF_SPACED,
                 Back::Zipped => BACK_OF_ZIPPED,
                 Back::Paired => BACK_OF_INDEXED_PAIRS,
                 Back::Fused => BACK_OF_FUSED,
@@ -1228,6 +1230,17 @@ const LENGTH_OF_TAKEN: &str = "
 // Len returns how many values are left up to the count.
 func (it *takenIter[T]) Len() uint {
 	return min(lenOf(it.source), it.count)
+}
+";
+
+const LENGTH_OF_SPACED: &str = "
+// Len returns how many values are left without those to pass over.
+func (it *spacedIter[T]) Len() uint {
+	left := lenOf(it.source)
+	if left <= it.between {
+		return 0
+	}
+	return (left-it.between-1)/it.step + 1
 }
 ";
 
@@ -1436,6 +1449,20 @@ func (it *takenIter[T]) NextBack() Option[T] {
 		nextBack(it.source)
 	}
 	it.count--
+	return nextBack(it.source)
+}
+"#;
+
+const BACK_OF_SPACED: &str = r#"
+// NextBack returns the last of the values that are left, after it passes over those behind it.
+func (it *spacedIter[T]) NextBack() Option[T] {
+	behind := lenOf(it.source)
+	if behind > it.between {
+		behind = (behind - it.between - 1) % it.step
+	}
+	for ; behind > 0; behind-- {
+		nextBack(it.source)
+	}
 	return nextBack(it.source)
 }
 "#;
@@ -4146,6 +4173,37 @@ func (it *takenIter[T]) Next() Option[T] {
 	}
 	it.count--
 	return it.source.Next()
+}"#,
+            ),
+            HelperName::StepByIter => (
+                "returns an iterator over the first value and each that is step after the one before it. It passes over those between them when it is asked for the next.",
+                r#"[T any](it Iterator[T], step uint) Iterator[T] {
+	return &spacedIter[T]{source: it, step: stepOf(step)}
+}
+
+type spacedIter[T any] struct {
+	source        Iterator[T]
+	step, between uint
+}
+
+func (it *spacedIter[T]) Next() Option[T] {
+	between := it.between
+	it.between = it.step - 1
+	for ; between > 0; between-- {
+		if !it.source.Next().some {
+			return None[T]()
+		}
+	}
+	return it.source.Next()
+}"#,
+            ),
+            HelperName::StepOf => (
+                "returns step, and panics if it is 0.",
+                r#"(step uint) uint {
+	if step == 0 {
+		panic("assertion failed: step != 0")
+	}
+	return step
 }"#,
             ),
             HelperName::FlattenIter => (
@@ -7828,6 +7886,8 @@ func F() {
             (HelperName::ChainIter, "chainIter"),
             (HelperName::SkipIter, "skipIter"),
             (HelperName::TakeIter, "takeIter"),
+            (HelperName::StepByIter, "stepByIter"),
+            (HelperName::StepOf, "stepOf"),
             (HelperName::FlattenIter, "flattenIter"),
             (HelperName::IterOption, "iterOption"),
             (HelperName::FuseIter, "fuseIter"),
@@ -8142,6 +8202,12 @@ func F() {
                 "*takenIter[T]",
             ),
             (
+                Length::Spaced,
+                "lenOfSpacedIter",
+                HelperName::StepByIter,
+                "*spacedIter[T]",
+            ),
+            (
                 Length::Inspected,
                 "lenOfInspectedIter",
                 HelperName::InspectIter,
@@ -8271,6 +8337,12 @@ func F() {
                 "nextBackOfTakenIter",
                 HelperName::TakeIter,
                 "*takenIter[T]",
+            ),
+            (
+                Back::Spaced,
+                "nextBackOfSpacedIter",
+                HelperName::StepByIter,
+                "*spacedIter[T]",
             ),
             (
                 Back::Zipped,

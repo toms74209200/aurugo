@@ -129,6 +129,7 @@ impl Unending {
             | Way::Reversed
             | Way::Taken
             | Way::Chained
+            | Way::Spaced
             | Way::Ranged
             | Way::Owned
             | Way::ByIndex => asked_at_end.clone(),
@@ -166,6 +167,8 @@ mod tests {
             ("R.zip(v)\n.collect::<Vec<_>>();", Some("collect")),
             ("w.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
             ("for x in R.zip(v) {}", None),
+            ("R.step_by(2).zip(v)\n.count();", None),
+            ("R.zip(v).step_by(2)\n.count();", None),
             ("R.zip(v).next();", None),
             ("R.zip(v).nth(1);", None),
             ("R.zip(v).any(|x| true);", None),

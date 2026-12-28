@@ -105,6 +105,7 @@ impl Lowering<'_, '_> {
                     AdapterWith::Chain => HelperName::ChainIter,
                     AdapterWith::Skip => HelperName::SkipIter,
                     AdapterWith::Take => HelperName::TakeIter,
+                    AdapterWith::StepBy => HelperName::StepByIter,
                 };
                 (before, helper, values)
             }
@@ -501,6 +502,10 @@ mod tests {
             (
                 "let b: Vec<&u8> = v.iter().skip(1).take(n as usize).collect();",
                 "var b []uint8 = collectIter(takeIter(skipIter(iterSlice(v), 1), uint(n)))",
+            ),
+            (
+                "let b: Vec<&u8> = v.iter().step_by(2).rev().step_by(n as usize).collect();",
+                "var b []uint8 = collectIter(stepByIter(revIter(stepByIter(iterSlice(v), 2)), uint(n)))",
             ),
             (
                 "let b: Vec<&u8> = v.iter().chain(&v).chain(&w[0]).chain(w[1].iter()).collect();",

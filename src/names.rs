@@ -443,6 +443,8 @@ names_of_go!(
         ChainIter "chainIter",
         SkipIter "skipIter",
         TakeIter "takeIter",
+        StepByIter "stepByIter",
+        StepOf "stepOf",
         CountIter "countIter",
         LastIter "lastIter",
         NthIter "nthIter",
@@ -692,6 +694,8 @@ impl HelperName {
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::StepByIter
+            | HelperName::StepOf
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter
@@ -748,6 +752,7 @@ impl HelperName {
             HelperName::IterRangeOf => &[HelperName::IterRange],
             HelperName::IterInclusiveOf => &[HelperName::IterInclusive],
             HelperName::ZipIndexed => &[HelperName::LenOf],
+            HelperName::StepByIter => &[HelperName::StepOf],
             HelperName::RevIter => &[HelperName::NextBack],
             HelperName::RpositionIter => &[HelperName::LenOf, HelperName::NextBack],
             HelperName::ProductIter => &[HelperName::Mul],
@@ -949,6 +954,7 @@ impl HelperName {
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::StepOf
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter

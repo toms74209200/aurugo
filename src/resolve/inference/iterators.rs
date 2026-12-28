@@ -314,6 +314,7 @@ impl Inference<'_> {
                             | Way::Reversed
                             | Way::Taken
                             | Way::Chained
+                            | Way::Spaced
                             | Way::Ranged => Way::Stepped,
                             way @ (Way::Owned | Way::ByIndex) => way,
                         };
@@ -351,6 +352,37 @@ impl Inference<'_> {
                 let kind = Kind::Adapted { iterator, adapter };
                 return Ok(Expr { ty, kind }.into());
             }
+            ("step_by", [], [step]) => {
+                let step = self.typed(step, Inferred::Value(Value::USIZE))?;
+                let asking = unasked.by((line, name), Asks::Spacing(passed(&step)))?;
+                let way = match asking.way {
+                    Way::Stepped
+                    | Way::Borrowed
+                    | Way::Reversed
+                    | Way::Taken
+                    | Way::Chained
+                    | Way::Spaced
+                    | Way::Ranged
+                    | Way::Owned => Way::Stepped,
+                    Way::ByIndex => Way::Spaced,
+                };
+                let for_skipped = asking.for_each;
+                let asking = Asking {
+                    way,
+                    for_skipped,
+                    at_end: asking.at_end.each(AtEnd::spaced),
+                    from_end: (asking.from_end.counted()).map(|back| Back {
+                        left_out: for_skipped,
+                        ..back.following(Follows::spaced)
+                    }),
+                    unending: asking.unending.lent(),
+                    ..asking
+                };
+                let adapter = Adapter::With(AdapterWith::StepBy, Box::new(step));
+                let ty = self.unknowns.iterator(line, open(item), &[itself], asking);
+                let kind = Kind::Adapted { iterator, adapter };
+                return Ok(Expr { ty, kind }.into());
+            }
             ("zip" | "chain", [], [other]) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
                 let line_of_other = other.line;
@@ -367,6 +399,7 @@ impl Inference<'_> {
                             | Way::Reversed
                             | Way::Taken
                             | Way::Chained
+                            | Way::Spaced
                             | Way::Ranged
                             | Way::Owned => AdapterWith::Zip,
                         };
@@ -610,6 +643,7 @@ impl Inference<'_> {
                 | Way::Reversed
                 | Way::Taken
                 | Way::Chained
+                | Way::Spaced
                 | Way::Ranged
                 | Way::Owned
                 | Way::ByIndex,
@@ -984,6 +1018,7 @@ impl Inference<'_> {
             | Way::Reversed
             | Way::Taken
             | Way::Chained
+            | Way::Spaced
             | Way::Ranged
             | Way::Owned => vec![],
         };
@@ -1061,6 +1096,7 @@ impl Inference<'_> {
             (_, Way::Reversed) => "rev",
             (_, Way::Taken) => "take",
             (_, Way::Chained) => "chain",
+            (_, Way::Spaced) => "step_by",
             (_, Way::Ranged) => "range",
             (_, Way::Owned) => "into_iter",
         };
@@ -1077,8 +1113,8 @@ impl Inference<'_> {
         self.without(ran_on_the_left, on_the_left)?;
         let on_the_right = Unequal {
             line,
-            by_closure: "closure before a skip on the right side of a zip over",
-            by_clone: "clone before a skip on the right side of a zip over",
+            by_closure: "closure before a skip or step_by on the right side of a zip over",
+            by_clone: "clone before a skip or step_by on the right side of a zip over",
             name,
         };
         self.without(right.for_skipped, on_the_right)
@@ -1742,6 +1778,10 @@ mod tests {
             ("v.iter()\n.collect::<u8, u8>();", of_iterator, "collect"),
             ("v.iter()\n.enumerate(1);", of_iterator, "enumerate"),
             ("v.iter()\n.skip();", of_iterator, "skip"),
+            ("v.iter()\n.step_by();", of_iterator, "step_by"),
+            ("v.iter()\n.step_by::<u8>(1);", of_iterator, "step_by"),
+            ("v.iter().step_by(\n1u8);", "", ""),
+            ("v.iter().filter(|a| true).step_by(1)\n.rev();", "", ""),
             ("v.iter()\n.chain::<u8>(1);", of_iterator, "chain"),
             ("v.iter()\n.zip();", of_iterator, "zip"),
             ("v.iter().zip(\n&mut w);", "iterator over", "&mut"),
@@ -1840,7 +1880,7 @@ mod tests {
         let on_the_left = "closure on the left side of a zip over";
         let clone_on_the_left = "clone on the left side of a zip over";
         let borrowed = "borrowed iterator on the left side of";
-        let on_the_right = "closure before a skip on the right side of a zip over";
+        let on_the_right = "closure before a skip or step_by on the right side of a zip over";
         let before_skip = "closure before a skip that precedes";
         let cases = [
             ("a.iter().map(|x| x)\n.zip(v)", on_the_left, "into_iter"),
@@ -1942,6 +1982,31 @@ mod tests {
                 "take",
             ),
             (
+                "a.iter().take(1)\n.zip(a.iter().map(|x| x).step_by(2))",
+                on_the_right,
+                "take",
+            ),
+            (
+                "a.iter().step_by(2)\n.zip(a.iter().map(|x| x).step_by(2))",
+                on_the_right,
+                "step_by",
+            ),
+            (
+                "a.iter().take(1)\n.zip(a.iter().map(|x| x).step_by(2).rev())",
+                on_the_right,
+                "rev",
+            ),
+            (
+                "a.iter().map(|x| x)\n.zip(a.iter().step_by(2))",
+                on_the_left,
+                "step_by",
+            ),
+            (
+                "a.iter().map(|x| x)\n.zip(a.iter().step_by(2).chain(a))",
+                on_the_left,
+                "chain",
+            ),
+            (
                 "a.iter()\n.zip(a.iter().map(|x| x).skip(1).chain(a))",
                 on_the_right,
                 "chain",
@@ -1968,7 +2033,7 @@ mod tests {
             ),
             (
                 "a.iter().take(1)\n.zip(l.iter().cloned().skip(1))",
-                "clone before a skip on the right side of a zip over",
+                "clone before a skip or step_by on the right side of a zip over",
                 "take",
             ),
             ("a.iter().map(|x| x).skip(1)\n.take(1)", before_skip, "take"),
@@ -2033,6 +2098,15 @@ mod tests {
         let cases = [
             "a.iter().map(|x| x).zip(a)",
             "a.iter().zip(q.iter().cloned().skip(1)).rev()",
+            "a.iter().map(|x| x).zip(v.into_iter().step_by(2))",
+            "a.iter().map(|x| x).zip(a.iter().step_by(2).step_by(2))",
+            "a.iter().map(|x| x).zip(a.iter().step_by(2).skip(1))",
+            "a.iter().map(|x| x).zip(a.iter().take(2).step_by(2))",
+            "a.iter().map(|x| x).zip(s.chars().step_by(2))",
+            "v.into_iter().map(|x| x).step_by(2).zip(s.chars())",
+            "v.into_iter().map(|x| x).step_by(2).collect::<Vec<_>>()",
+            "a.iter().map(|x| x).step_by(2).take(1)",
+            "s.chars().zip(a.iter().map(|x| x).step_by(2))",
             "a.iter().zip(l.iter().cloned()).rev()",
             "a.iter().zip(a.iter().map(|x| x).zip(a).rev())",
             "a.iter().zip(v.into_iter().map(|x| x).skip(1).rev())",

@@ -182,6 +182,19 @@ impl OneByOne {
         }
     }
 
+    pub(crate) fn spaced(self) -> Self {
+        let by_number = ByNumber {
+            nth: self.asked().at_first.nth,
+            ..ByNumber::ALIKE
+        };
+        OneByOne {
+            next: self.next,
+            at_first: by_number,
+            after_end: by_number,
+            ..OneByOne::ALIKE
+        }
+    }
+
     pub(crate) fn taken(self, count: Passed) -> Self {
         let empty = OneByOne {
             at_first: self.at_first.below_empty(Compared::BelowEmptyTake),
@@ -225,6 +238,14 @@ impl OneByOne {
         }
     }
 
+    pub(crate) fn spaced_from_end(self) -> Self {
+        let ByNumber { nth_zero, nth, .. } = self.at_first;
+        OneByOne {
+            next: self.next.max(nth_zero).max(nth),
+            ..self.spaced()
+        }
+    }
+
     pub(crate) fn taken_from_end(
         self,
         (after, when_empty): (AfterEnd, Heard),
@@ -239,7 +260,7 @@ impl OneByOne {
             nth_zero: emptied,
             nth: emptied,
         };
-        let past = Heard::after_end(after).makes(Compared::PastTake);
+        let past = Heard::at_end(after).makes(Compared::PastTake);
         let ByNumber {
             advance_by_zero_then_next,
             advance_by,
@@ -350,13 +371,20 @@ impl OneByOne {
 
     pub(crate) fn refused(self, asks: Asks) -> Option<&'static str> {
         let ByNumber { nth_zero, nth, .. } = self.at_first;
+        let again = self.asked().at_first;
         let compared = self.next.max(match asks {
-            Asks::InSteps | Asks::Again | Asks::Skipping(Passed::Nothing) => Compared::Alike,
+            Asks::InSteps
+            | Asks::Again
+            | Asks::Skipping(Passed::Nothing)
+            | Asks::Spacing(Passed::Nothing) => Compared::Alike,
             Asks::AtOnce => self.fold,
             Asks::NextThenAtOnce => self.next_then_fold,
             Asks::Counting => self.count,
             Asks::Skipping(Passed::One | Passed::More | Passed::Unknown)
             | Asks::ByNumber(Passed::One | Passed::More) => nth,
+            Asks::Spacing(Passed::One) => again.nth_zero,
+            Asks::Spacing(Passed::More) => nth_zero.max(again.nth),
+            Asks::Spacing(Passed::Unknown) => again.nth_zero.max(again.nth),
             Asks::ByNumber(Passed::Nothing) => nth_zero,
             Asks::ByNumber(Passed::Unknown) => nth_zero.max(nth),
         });
@@ -370,13 +398,13 @@ impl OneByOne {
             }
             Compared::EndAskedTwice => Some("zip or map_while that is asked at its end twice by"),
             Compared::PastTake => {
-                Some("take from the end over a reversed zip that is asked at its end by")
+                Some("take from the end over a reversed zip or step_by that is asked at its end by")
             }
             Compared::EmptyByNumber => {
                 Some("take or skip that may give no values and is asked by number from its end by")
             }
             Compared::FromBothEnds => Some(
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
             ),
         }
     }
@@ -387,6 +415,7 @@ impl Heard {
         match after {
             AfterEnd::Unheard => Heard::Nothing,
             AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Shortened
             | AfterEnd::Goes
@@ -396,9 +425,23 @@ impl Heard {
         }
     }
 
+    fn at_end(after: AfterEnd) -> Self {
+        match after {
+            AfterEnd::Once => Heard::Something,
+            AfterEnd::Unheard
+            | AfterEnd::Silent
+            | AfterEnd::Runs
+            | AfterEnd::Shortened
+            | AfterEnd::Goes
+            | AfterEnd::Numbered
+            | AfterEnd::Counted
+            | AfterEnd::Unequal => Heard::after_end(after),
+        }
+    }
+
     fn after_end(after: AfterEnd) -> Self {
         match after {
-            AfterEnd::Unheard | AfterEnd::Silent => Heard::Nothing,
+            AfterEnd::Unheard | AfterEnd::Silent | AfterEnd::Once => Heard::Nothing,
             AfterEnd::Runs
             | AfterEnd::Shortened
             | AfterEnd::Goes
@@ -881,6 +924,23 @@ mod tests {
             ("F.skip(1).map(|x| x)\n.count()", Some("count")),
             ("F.skip(1).chain(V)\n.count()", Some("count")),
             ("V.chain(F.skip(1))\n.count()", Some("count")),
+            ("V\n.step_by(2).next()", None),
+            ("F\n.step_by(0).next()", None),
+            ("F\n.step_by(1).next()", Some("step_by")),
+            ("F\n.step_by(2).next()", Some("step_by")),
+            ("F.map(|x| x)\n.step_by(2).next()", None),
+            ("F.skip(1)\n.step_by(0).next()", None),
+            ("F.skip(1)\n.step_by(1).next()", Some("step_by")),
+            ("F.skip(1)\n.step_by(2).next()", None),
+            ("F.skip(1).map(|x| x)\n.step_by(1).next()", None),
+            ("F.skip(1).map(|x| x)\n.step_by(2).next()", Some("step_by")),
+            ("F.skip(1).map(|x| x).step_by(1)\n.nth(0)", None),
+            ("F.skip(1).map(|x| x).step_by(1)\n.nth(1)", Some("nth")),
+            ("F.skip(1).map(|x| x).step_by(1)\n.last()", None),
+            (
+                "{ let mut i = F.skip(1).map(|x| x).step_by(1); i\n.nth(1) }",
+                Some("nth"),
+            ),
             ("V.chain(F.skip(1)).skip(1)\n.count()", Some("count")),
             ("F.skip(1).flat_map(|x| vec![x])\n.count()", Some("count")),
             ("F.skip(1).flat_map(|x| Some(x))\n.count()", Some("count")),
@@ -934,6 +994,7 @@ mod tests {
             "F.skip(1)",
             "F.skip(1).map(|x| x)",
             "V.chain(F.skip(1))",
+            "O.take(n).flatten().take(2)",
         ];
         let asks = [
             "count()",
@@ -944,17 +1005,21 @@ mod tests {
             "chain(V).nth(0)",
             "chain(V).nth(1)",
             "take(0).chain(V).nth(1)",
+            "step_by(2).next()",
+            "step_by(1).nth(1)",
         ];
         for source in sources {
             for ask in asks {
                 for chain in [
                     format!("{source}.skip(N).{ask}"),
                     format!("{source}.take(N).{ask}"),
+                    format!("{source}.step_by(N).{ask}"),
                     format!("{{ let mut i = {source}.skip(N); i.{ask} }}"),
                 ] {
                     let chain = chain
                         .replace('P', "V.flat_map(|x| vec![x])")
                         .replace('F', "V.map(|x| x).zip(s.chars()).flat_map(|x| vec![x.0])")
+                        .replace('O', "V.flat_map(|x| vec![Some(x)])")
                         .replace('V', "v.iter().copied()");
                     let [unknown, zero, one, more] = ["n", "0", "1", "2"].map(|number| {
                         let chain = chain.replace('N', number);

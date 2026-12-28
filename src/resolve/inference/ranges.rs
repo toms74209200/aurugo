@@ -102,8 +102,8 @@ impl Takes {
             "by_ref" => Takes::Reference,
             "into_iter" | "rev" | "map" | "flat_map" | "filter" | "filter_map" | "skip_while"
             | "take_while" | "map_while" | "inspect" | "enumerate" | "skip" | "take" | "zip"
-            | "chain" | "count" | "last" | "min" | "max" | "sum" | "product" | "collect"
-            | "min_by_key" | "max_by_key" | "fold" | "rfold" | "for_each" => Takes::All,
+            | "chain" | "step_by" | "count" | "last" | "min" | "max" | "sum" | "product"
+            | "collect" | "min_by_key" | "max_by_key" | "fold" | "rfold" | "for_each" => Takes::All,
             _ => Takes::Some,
         }
     }
@@ -1053,8 +1053,8 @@ mod tests {
             ("(&mut i)\n.map(|x| x);", inclusive, "map"),
             ("for x in\n&mut i {}", inclusive, "&mut"),
             ("(0..a).zip(\n&mut i);", inclusive, "&mut"),
-            ("i\n.step_by(2);", "method of a range", "step_by"),
-            ("c\n.step_by(2);", "method of a range", "step_by"),
+            ("i.by_ref()\n.step_by(2);", inclusive, "step_by"),
+            ("c.by_ref()\n.step_by(2);", of_chars, "step_by"),
             ("c\n.next();", of_chars, "next"),
             ("c.by_ref()\n.count();", of_chars, "count"),
             ("for x in\n&mut c {}", of_chars, "&mut"),
@@ -1115,11 +1115,15 @@ mod tests {
             ("R.by_ref().map(|x| x).rev()\n.nth(1);", None),
             ("R.by_ref().take(2)\n.rev().next();", Some("rev")),
             ("R.by_ref().take(2)\n.next();", None),
+            ("R.by_ref()\n.step_by(2).next();", Some("step_by")),
+            ("R.by_ref()\n.step_by(1).next();", Some("step_by")),
+            ("R.by_ref().filter(|x| true)\n.step_by(2).next();", None),
             ("R.by_ref().filter(|x| true)\n.nth(1);", None),
             ("R.by_ref().rev()\n.count();", None),
             ("Q\n.nth(1);", None),
             ("Q.by_ref().skip(1)\n.next();", None),
             ("Q.by_ref().take(2)\n.count();", None),
+            ("Q.by_ref().step_by(2).take(2)\n.count();", None),
         ];
         for (body, refused) in cases {
             for (place, from) in [("r", "q"), ("s.r", "s.q"), ("m", "n")] {
@@ -1168,10 +1172,6 @@ mod tests {
                     "&mut of a take or enumerate over a zip or map_while before",
                     "count",
                 )),
-            ),
-            (
-                "r.by_ref()\n.step_by(2);",
-                Some(("method of a range", "step_by")),
             ),
             (
                 "vec![&mut r]\n.into_iter().flatten();",
@@ -1243,6 +1243,7 @@ mod tests {
             "enumerate()",
             "skip(1)",
             "take(1)",
+            "step_by(1)",
             "zip(0..1)",
             "chain(0..1)",
             "count()",
@@ -1354,8 +1355,8 @@ mod tests {
             ("r", "len(1)"),
             ("r", "is_empty(1)"),
             ("r", "end()"),
-            ("(0..a)", "step_by(2)"),
-            ("r", "step_by(2)"),
+            ("(0..a)", "step_by()"),
+            ("r", "step_by(1, 2)"),
             ("r", "clone(2)"),
         ] {
             let source = format!("fn f(a: u8, r: std::ops::Range<u8>) {{ {range}\n.{method}; }}");

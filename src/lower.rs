@@ -2700,6 +2700,29 @@ mod tests {
                     shared.chain([option, iterator, pair]).collect()
                 },
             ),
+            ("fn f(a: Vec<u8>) { a.iter().step_by(2).next(); }", {
+                let helpers = [
+                    HelperName::IterSlice,
+                    HelperName::StepByIter,
+                    HelperName::StepOf,
+                ];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                shared.chain([option, iterator]).collect()
+            }),
+            ("fn f(a: Vec<u8>) { a.iter().step_by(2).next_back(); }", {
+                let helpers = [
+                    HelperName::IterSlice,
+                    HelperName::StepByIter,
+                    HelperName::StepOf,
+                    HelperName::NextBack,
+                    HelperName::LenOf,
+                ];
+                let lengths = [Length::Slice, Length::Spaced].map(Shared::Length);
+                let backs = [Back::Slice, Back::Spaced].map(Shared::Back);
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let shared = shared.chain(lengths).chain(backs);
+                shared.chain([option, iterator]).collect()
+            }),
             ("fn f() { let a = 0..Some(1).unwrap(); }", {
                 let unwrap_option = Shared::Helper(HelperName::UnwrapOption);
                 vec![option, range, unwrap_option]

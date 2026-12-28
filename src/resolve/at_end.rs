@@ -22,6 +22,7 @@ pub(crate) enum Asks {
     NextThenAtOnce,
     Counting,
     Skipping(Passed),
+    Spacing(Passed),
     ByNumber(Passed),
 }
 
@@ -104,6 +105,15 @@ impl AtEnd {
         }
     }
 
+    pub(crate) fn spaced(self) -> Self {
+        AtEnd {
+            when_empty: Heard::before_end(self.after),
+            after: self.after.spaced(),
+            lender: self.lender,
+            one_by_one: self.one_by_one.spaced(),
+        }
+    }
+
     pub(crate) fn taken(self, count: Passed) -> Self {
         AtEnd {
             after: self.after.taken(),
@@ -146,6 +156,13 @@ impl AtEnd {
         }
     }
 
+    pub(crate) fn spaced_from_end(self) -> Self {
+        AtEnd {
+            one_by_one: self.one_by_one.spaced_from_end(),
+            ..self.spaced()
+        }
+    }
+
     pub(crate) fn taken_from_end(self, count: Passed) -> Self {
         let source = (self.after, self.when_empty);
         AtEnd {
@@ -180,6 +197,7 @@ impl AtEnd {
             | Way::Reversed
             | Way::Taken
             | Way::Chained
+            | Way::Spaced
             | Way::Ranged
             | Way::Owned => Heard::before_end(self.after.max(right.after)),
         }
@@ -190,7 +208,7 @@ impl AtEnd {
     }
 
     pub(crate) fn is_heard_after_end(self) -> bool {
-        self.after > AfterEnd::Silent
+        self.after > AfterEnd::Once
     }
 
     pub(crate) fn is_alike_after_end(self) -> bool {

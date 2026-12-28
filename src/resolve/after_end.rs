@@ -5,6 +5,7 @@ use crate::resolve::unknowns::Way;
 pub(crate) enum AfterEnd {
     Unheard,
     Silent,
+    Once,
     Runs,
     Shortened,
     Goes,
@@ -23,6 +24,7 @@ impl AfterEnd {
             AfterEnd::Numbered => AfterEnd::Goes,
             AfterEnd::Unheard
             | AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Shortened
             | AfterEnd::Goes
@@ -35,6 +37,7 @@ impl AfterEnd {
         match self {
             AfterEnd::Unheard
             | AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Goes
             | AfterEnd::Numbered => AfterEnd::Goes,
@@ -48,6 +51,7 @@ impl AfterEnd {
             AfterEnd::Shortened | AfterEnd::Counted => AfterEnd::Unequal,
             AfterEnd::Unheard
             | AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Goes
             | AfterEnd::Numbered
@@ -60,6 +64,7 @@ impl AfterEnd {
             AfterEnd::Goes => AfterEnd::Numbered,
             AfterEnd::Unheard
             | AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Shortened
             | AfterEnd::Numbered
@@ -73,7 +78,23 @@ impl AfterEnd {
             AfterEnd::Shortened | AfterEnd::Goes | AfterEnd::Numbered | AfterEnd::Counted => {
                 AfterEnd::Unequal
             }
-            AfterEnd::Unheard | AfterEnd::Silent | AfterEnd::Runs | AfterEnd::Unequal => self,
+            AfterEnd::Unheard
+            | AfterEnd::Silent
+            | AfterEnd::Once
+            | AfterEnd::Runs
+            | AfterEnd::Unequal => self,
+        }
+    }
+
+    pub(crate) fn spaced(self) -> Self {
+        match self {
+            AfterEnd::Silent => AfterEnd::Once,
+            AfterEnd::Shortened | AfterEnd::Numbered | AfterEnd::Counted => AfterEnd::Unequal,
+            AfterEnd::Unheard
+            | AfterEnd::Once
+            | AfterEnd::Runs
+            | AfterEnd::Goes
+            | AfterEnd::Unequal => self,
         }
     }
 
@@ -83,6 +104,7 @@ impl AfterEnd {
             AfterEnd::Goes | AfterEnd::Numbered => AfterEnd::Counted,
             AfterEnd::Unheard
             | AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Shortened
             | AfterEnd::Counted
             | AfterEnd::Unequal => self,
@@ -94,8 +116,12 @@ impl AfterEnd {
             (_, AfterEnd::Unequal, _) => AfterEnd::Unequal,
             (_, AfterEnd::Goes | AfterEnd::Numbered | AfterEnd::Counted, _) => AfterEnd::Goes,
             (_, AfterEnd::Runs | AfterEnd::Shortened, _)
-            | (AfterEnd::Silent, AfterEnd::Silent, Way::Stepped) => AfterEnd::Runs,
-            (_, most @ (AfterEnd::Unheard | AfterEnd::Silent), _) => most,
+            | (
+                AfterEnd::Silent | AfterEnd::Once,
+                AfterEnd::Silent | AfterEnd::Once,
+                Way::Stepped,
+            ) => AfterEnd::Runs,
+            (_, most @ (AfterEnd::Unheard | AfterEnd::Silent | AfterEnd::Once), _) => most,
         }
     }
 
@@ -104,6 +130,7 @@ impl AfterEnd {
             AfterEnd::Unequal => AfterEnd::Unequal,
             AfterEnd::Unheard => second,
             AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Shortened
             | AfterEnd::Goes
@@ -116,6 +143,7 @@ impl AfterEnd {
         match self {
             AfterEnd::Unheard => inner.min(AfterEnd::Silent),
             AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Shortened
             | AfterEnd::Goes
@@ -128,10 +156,11 @@ impl AfterEnd {
     fn refused_again(self) -> Option<&'static str> {
         match self {
             AfterEnd::Unequal => {
-                Some("skip or take over a zip or map_while that is asked after its end by")
+                Some("skip, step_by or take over a zip or map_while that is asked after its end by")
             }
             AfterEnd::Unheard
             | AfterEnd::Silent
+            | AfterEnd::Once
             | AfterEnd::Runs
             | AfterEnd::Shortened
             | AfterEnd::Goes
@@ -151,7 +180,11 @@ pub(crate) enum Lender {
 impl Lender {
     pub(crate) fn of(after: AfterEnd) -> Self {
         match after {
-            AfterEnd::Unheard | AfterEnd::Silent | AfterEnd::Runs | AfterEnd::Goes => Lender::Alike,
+            AfterEnd::Unheard
+            | AfterEnd::Silent
+            | AfterEnd::Once
+            | AfterEnd::Runs
+            | AfterEnd::Goes => Lender::Alike,
             AfterEnd::Shortened | AfterEnd::Numbered | AfterEnd::Counted => Lender::Counting,
             AfterEnd::Unequal => Lender::Unequal,
         }
@@ -167,14 +200,16 @@ impl Lender {
                 | Asks::NextThenAtOnce
                 | Asks::Counting
                 | Asks::Skipping(_)
+                | Asks::Spacing(_)
                 | Asks::ByNumber(_),
-            ) => Some("&mut of a skip or take over a zip or map_while before"),
+            ) => Some("&mut of a skip, step_by or take over a zip or map_while before"),
             (
                 Lender::Counting,
                 Asks::AtOnce
                 | Asks::NextThenAtOnce
                 | Asks::Counting
                 | Asks::Skipping(_)
+                | Asks::Spacing(_)
                 | Asks::ByNumber(_),
             ) => Some("&mut of a take or enumerate over a zip or map_while before"),
             (Lender::Alike | Lender::Counting, Asks::Again) => after.refused_again(),
@@ -185,6 +220,7 @@ impl Lender {
                 | Asks::NextThenAtOnce
                 | Asks::Counting
                 | Asks::Skipping(_)
+                | Asks::Spacing(_)
                 | Asks::ByNumber(_),
             ) => None,
         }
@@ -200,7 +236,8 @@ mod tests {
     #[test]
     fn when_resolve_with_next_after_the_end_of_map_while_then_returns_error_if_rust_counts_otherwise()
      {
-        let unequal = Some("skip or take over a zip or map_while that is asked after its end by");
+        let unequal =
+            Some("skip, step_by or take over a zip or map_while that is asked after its end by");
         let cases = [
             ("w", None),
             ("w.map(|x| x)", None),
@@ -222,6 +259,11 @@ mod tests {
             ("w.take(2).zip(s.chars()).filter(|x| true)", None),
             ("w.take(2).chain(&v).filter(|x| true)", None),
             ("w.chain(&v).skip(1)", None),
+            ("w.step_by(2)", None),
+            ("w.enumerate().step_by(2)", unequal),
+            ("w.take(2).step_by(2)", unequal),
+            ("w.skip(1).step_by(2)", unequal),
+            ("w.step_by(2).skip(1)", unequal),
             ("w.skip(1)", unequal),
             ("w.enumerate().skip(1)", unequal),
             ("w.take(2).skip(1)", unequal),
@@ -299,10 +341,19 @@ mod tests {
     #[test]
     fn when_resolve_with_next_after_the_end_of_a_take_over_zip_then_returns_error_if_rust_counts_otherwise()
      {
-        let refused = Some("skip or take over a zip or map_while that is asked after its end by");
+        let refused =
+            Some("skip, step_by or take over a zip or map_while that is asked after its end by");
         let cases = [
             ("Z", None),
             ("Z.enumerate().skip(1)", None),
+            ("Z.step_by(2)", None),
+            ("Z.step_by(2).take(2)", refused),
+            ("v.iter().map(|x| x).step_by(2).take(2)", None),
+            ("v.iter().step_by(2).zip(s.chars()).take(2)", None),
+            (
+                "v.iter().map(|x| x).step_by(2).zip(s.chars()).take(2)",
+                refused,
+            ),
             ("Z.take(2).zip(s.chars())", None),
             ("Z.take(2).chain(Z)", None),
             ("v.iter().zip(s.chars()).take(2)", None),
@@ -358,8 +409,8 @@ mod tests {
     #[test]
     fn when_resolve_with_borrowed_iterator_then_returns_error_if_rust_counts_otherwise() {
         let counting = "&mut of a take or enumerate over a zip or map_while before";
-        let unequal = "&mut of a skip or take over a zip or map_while before";
-        let again = "skip or take over a zip or map_while that is asked after its end by";
+        let unequal = "&mut of a skip, step_by or take over a zip or map_while before";
+        let again = "skip, step_by or take over a zip or map_while that is asked after its end by";
         let cases = [
             ("w", "(&mut i)\n.filter(|x| true);", None),
             ("w", "(&mut i)\n.sum::<u8>();", None),
