@@ -62,6 +62,7 @@ pub(crate) enum Length {
     Slice,
     Range,
     Inclusive,
+    LentRange,
     Mapped,
     Enumerated,
     Skipped,
@@ -72,10 +73,11 @@ pub(crate) enum Length {
 }
 
 impl Length {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Length::Slice,
         Length::Range,
         Length::Inclusive,
+        Length::LentRange,
         Length::Mapped,
         Length::Enumerated,
         Length::Skipped,
@@ -93,6 +95,7 @@ impl Length {
             | Length::Enumerated
             | Length::Skipped => LastBy::Asking,
             Length::Inclusive
+            | Length::LentRange
             | Length::Zipped
             | Length::Taken
             | Length::Inspected
@@ -105,6 +108,7 @@ impl Length {
             Length::Slice => HelperName::IterSlice,
             Length::Range => HelperName::IterRange,
             Length::Inclusive => HelperName::IterInclusive,
+            Length::LentRange => HelperName::LendRange,
             Length::Mapped => HelperName::MapIter,
             Length::Enumerated => HelperName::EnumerateIter,
             Length::Skipped => HelperName::SkipIter,
@@ -122,6 +126,7 @@ impl std::fmt::Display for Length {
             Length::Slice => "lenOfSliceIter",
             Length::Range => "lenOfRangeIter",
             Length::Inclusive => "lenOfInclusiveIter",
+            Length::LentRange => "lenOfLentRangeIter",
             Length::Mapped => "lenOfMappedIter",
             Length::Enumerated => "lenOfEnumeratedIter",
             Length::Skipped => "lenOfSkippedIter",
@@ -138,6 +143,7 @@ pub(crate) enum Back {
     Slice,
     Range,
     Inclusive,
+    LentRange,
     Chars,
     CharIndices,
     Split,
@@ -157,10 +163,11 @@ pub(crate) enum Back {
 }
 
 impl Back {
-    pub(crate) const ALL: [Self; 19] = [
+    pub(crate) const ALL: [Self; 20] = [
         Back::Slice,
         Back::Range,
         Back::Inclusive,
+        Back::LentRange,
         Back::Chars,
         Back::CharIndices,
         Back::Split,
@@ -184,6 +191,7 @@ impl Back {
             Back::Slice
             | Back::Range
             | Back::Inclusive
+            | Back::LentRange
             | Back::Chars
             | Back::CharIndices
             | Back::Split
@@ -208,6 +216,7 @@ impl Back {
             Back::Slice => HelperName::IterSlice,
             Back::Range => HelperName::IterRange,
             Back::Inclusive => HelperName::IterInclusive,
+            Back::LentRange => HelperName::LendRange,
             Back::Chars => HelperName::IterChars,
             Back::CharIndices => HelperName::IterCharIndices,
             Back::Split => HelperName::SplitFunc,
@@ -234,6 +243,7 @@ impl std::fmt::Display for Back {
             Back::Slice => "nextBackOfSliceIter",
             Back::Range => "nextBackOfRangeIter",
             Back::Inclusive => "nextBackOfInclusiveIter",
+            Back::LentRange => "nextBackOfLentRangeIter",
             Back::Chars => "nextBackOfCharsIter",
             Back::CharIndices => "nextBackOfCharIndicesIter",
             Back::Split => "nextBackOfSplitIter",

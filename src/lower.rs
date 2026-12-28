@@ -673,18 +673,24 @@ enum Form {
 
 fn form_by_effect(ty: &Type) -> Form {
     match ty {
-        Type::Function {
-            effect: Effect::Outside,
-            ..
+        Type::Function { effect, .. } | Type::Iterator(_, effect) if *effect >= Effect::Outside => {
+            Form::ExpressionAfterStatements
         }
-        | Type::Iterator(_, Effect::Outside) => Form::ExpressionAfterStatements,
         _ => Form::Expression,
     }
 }
 
-fn is_changing(call: &Call<Type>) -> bool {
-    let mut operands = call.operands().into_iter();
-    operands.any(|operand| matches!(operand.ty, Type::MutableReference(_)))
+fn is_changing(source: &Expr<Type>) -> bool {
+    match &source.kind {
+        Kind::Call(call) => {
+            let mut operands = call.operands().into_iter();
+            operands.any(|operand| matches!(operand.ty, Type::MutableReference(_)))
+        }
+        Kind::Consumed { iterator, .. } => {
+            matches!(iterator.ty, Type::Iterator(_, Effect::Behind))
+        }
+        _ => false,
+    }
 }
 
 fn form_of_place(place: &Place<Type>) -> Form {
@@ -739,7 +745,11 @@ fn form(source: &Expr<Type>) -> Form {
             receiver: operand, ..
         }
         | Kind::Iterated(_, operand)
-        | Kind::Ranged(_, operand) => form(operand),
+        | Kind::Ranged(_, operand)
+        | Kind::LentRange(_, operand) => form(operand),
+        _ if is_changing(source) => {
+            return Form::ExpressionAfterStatements;
+        }
         Kind::Consumed { iterator, consumer } => {
             let forms = consumer.arguments().iter().map(|argument| form(argument));
             forms.fold(form(iterator), Form::max)
@@ -817,7 +827,6 @@ fn form(source: &Expr<Type>) -> Form {
             }
             (_, right) => form(left).max(right),
         },
-        Kind::Call(call) if is_changing(call) => return Form::ExpressionAfterStatements,
         Kind::Call(call) => {
             let forms = call.operands().into_iter().map(form);
             forms.max().unwrap_or(Form::Expression)
@@ -1544,7 +1553,7 @@ impl Lowering<'_, '_> {
                 }
             },
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
-            Kind::Call(call) if is_changing(call) => self.held(source),
+            _ if is_changing(source) => self.held(source),
             Kind::Closure(closure) => self.closure(closure),
             Kind::Arguments => plain(self.helped(HelperName::ProgramArgs, None, Vec::new())),
             Kind::Iterated(walk, source) => {
@@ -1572,6 +1581,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Ranged(limit, range) => self.numbers_of(*limit, range),
+            Kind::LentRange(lent, range) => self.numbers_lent(*lent, range),
             Kind::Counted { of, cut } => self.numbers(*of, cut),
             Kind::Within { cut, value } => self.within(cut, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
@@ -1880,8 +1890,8 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn immediate(&mut self, source: &Expr<Type>) -> Lifted {
-        let Taken { lifted, after } = match &source.kind {
+    fn unstored(&mut self, source: &Expr<Type>) -> Taken {
+        match &source.kind {
             Kind::Taking { place, taking } => self.taken(place, taking),
             Kind::Call(call) => {
                 let called = self.call(call);
@@ -1894,8 +1904,20 @@ impl Lowering<'_, '_> {
                     after: called.after,
                 }
             }
-            _ => return self.value(source),
-        };
+            Kind::Consumed { iterator, consumer } => {
+                let (lifted, after) =
+                    self.with_after(|lowering| lowering.consumed(&source.ty, iterator, consumer));
+                Taken { lifted, after }
+            }
+            _ => {
+                let (lifted, after) = (self.value(source), Vec::new());
+                Taken { lifted, after }
+            }
+        }
+    }
+
+    fn immediate(&mut self, source: &Expr<Type>) -> Lifted {
+        let Taken { lifted, after } = self.unstored(source);
         if after.is_empty() {
             return lifted;
         }
@@ -2479,8 +2501,8 @@ mod tests {
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
         let iterator = Shared::Library(LibraryType::Iterator);
-        let kinds = [RangeKind::Excluded, RangeKind::Included];
-        let [range, inclusive] = kinds.map(|kind| Shared::Library(LibraryType::Range(kind)));
+        let kinds = [RangeKind::Excluded, RangeKind::Included, RangeKind::From];
+        let [range, inclusive, from] = kinds.map(|kind| Shared::Library(LibraryType::Range(kind)));
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
         let helpers = [HelperName::IterSlice, HelperName::SumIter];
         let [iter_slice, sum_iter] = helpers.map(Shared::Helper);
@@ -2678,6 +2700,43 @@ mod tests {
                 let shared = helpers.map(Shared::Helper).into_iter();
                 let types = [option, iterator, pair, inclusive, Shared::Integer, sum_iter];
                 shared.chain(types).collect()
+            }),
+            (
+                "fn f(a: &mut std::ops::Range<u8>) { a.enumerate().next_back(); }",
+                {
+                    let helpers = [
+                        HelperName::LendRange,
+                        HelperName::EnumerateIter,
+                        HelperName::NextBack,
+                        HelperName::LenOf,
+                    ];
+                    let lengths = [Length::LentRange, Length::Enumerated];
+                    let backs = [Back::LentRange, Back::Enumerated];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let shared = shared.chain(lengths.map(Shared::Length));
+                    let shared = shared.chain(backs.map(Shared::Back));
+                    let types = [option, iterator, pair, range, Shared::Integer];
+                    shared.chain(types).collect()
+                },
+            ),
+            (
+                "fn f(a: Vec<u8>, b: &mut std::ops::Range<u8>) { a.iter().zip(&a).next(); b.next(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::ZipIndexed,
+                        HelperName::LenOf,
+                        HelperName::LendRange,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let types = [option, iterator, pair, range, Shared::Integer];
+                    let shared = shared.chain(types);
+                    shared.chain([Shared::Length(Length::Slice)]).collect()
+                },
+            ),
+            ("fn f(a: &mut std::ops::RangeFrom<u8>) { a.next(); }", {
+                let lend_from = Shared::Helper(HelperName::LendFrom);
+                vec![option, iterator, from, Shared::Integer, lend_from, add]
             }),
             ("fn f(a: u8) { (0..=a).len(); }", {
                 let helpers = [HelperName::IterInclusive, HelperName::LenOf];

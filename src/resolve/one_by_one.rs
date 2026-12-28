@@ -11,6 +11,7 @@ pub(crate) enum Heard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Compared {
     Alike,
+    Reversed,
     BelowEmptyTake,
     EndAskedTwice,
     PastTake,
@@ -103,6 +104,17 @@ impl OneByOne {
             fold: self.fold.max(other.fold),
             next_then_fold: self.next_then_fold.max(other.next_then_fold),
             count: self.count.max(other.count),
+        }
+    }
+
+    pub(crate) fn of_reversed_range(self) -> Self {
+        OneByOne {
+            at_first: ByNumber {
+                nth_zero: Compared::Reversed,
+                nth: Compared::Reversed,
+                ..self.at_first
+            },
+            ..self
         }
     }
 
@@ -350,6 +362,9 @@ impl OneByOne {
         });
         match compared {
             Compared::Alike => None,
+            Compared::Reversed => {
+                Some("range in place that may be reversed and is asked by number by")
+            }
             Compared::BelowEmptyTake => {
                 Some("take that may give no values over a skip, take, flat_map or flatten before")
             }

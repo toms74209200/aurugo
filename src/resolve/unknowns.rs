@@ -644,6 +644,23 @@ impl<'a> Unknowns<'a> {
         Inferred::Value(Value::Iterator(item, running))
     }
 
+    pub(crate) fn iterator_behind(
+        &mut self,
+        line: usize,
+        item: Inferred,
+        asking: Asking,
+    ) -> Inferred {
+        let of = "Iterator";
+        let item = self.slot(Origin { line, of }, Some(item));
+        let running = Running {
+            effect: Effect::Behind,
+            first: self.run.len(),
+            count: 0,
+            asking: self.asked(asking),
+        };
+        Inferred::Value(Value::Iterator(item, running))
+    }
+
     fn asked(&mut self, asking: Asking) -> AskingId {
         self.askings.push(Asked::Is(Box::new(asking)));
         AskingId(self.askings.len() - 1)
