@@ -673,11 +673,9 @@ enum Form {
 
 fn form_by_effect(ty: &Type) -> Form {
     match ty {
-        Type::Function {
-            effect: Effect::Outside | Effect::Behind,
-            ..
+        Type::Function { effect, .. } | Type::Iterator(_, effect) if *effect >= Effect::Outside => {
+            Form::ExpressionAfterStatements
         }
-        | Type::Iterator(_, Effect::Outside | Effect::Behind) => Form::ExpressionAfterStatements,
         _ => Form::Expression,
     }
 }
@@ -2503,8 +2501,8 @@ mod tests {
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
         let iterator = Shared::Library(LibraryType::Iterator);
-        let kinds = [RangeKind::Excluded, RangeKind::Included];
-        let [range, inclusive] = kinds.map(|kind| Shared::Library(LibraryType::Range(kind)));
+        let kinds = [RangeKind::Excluded, RangeKind::Included, RangeKind::From];
+        let [range, inclusive, from] = kinds.map(|kind| Shared::Library(LibraryType::Range(kind)));
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
         let helpers = [HelperName::IterSlice, HelperName::SumIter];
         let [iter_slice, sum_iter] = helpers.map(Shared::Helper);
@@ -2702,6 +2700,28 @@ mod tests {
                 let shared = helpers.map(Shared::Helper).into_iter();
                 let types = [option, iterator, pair, inclusive, Shared::Integer, sum_iter];
                 shared.chain(types).collect()
+            }),
+            (
+                "fn f(a: &mut std::ops::Range<u8>) { a.enumerate().next_back(); }",
+                {
+                    let helpers = [
+                        HelperName::LendRange,
+                        HelperName::EnumerateIter,
+                        HelperName::NextBack,
+                        HelperName::LenOf,
+                    ];
+                    let lengths = [Length::LentRange, Length::Enumerated];
+                    let backs = [Back::LentRange, Back::Enumerated];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let shared = shared.chain(lengths.map(Shared::Length));
+                    let shared = shared.chain(backs.map(Shared::Back));
+                    let types = [option, iterator, pair, range, Shared::Integer];
+                    shared.chain(types).collect()
+                },
+            ),
+            ("fn f(a: &mut std::ops::RangeFrom<u8>) { a.next(); }", {
+                let lend_from = Shared::Helper(HelperName::LendFrom);
+                vec![option, iterator, from, Shared::Integer, lend_from, add]
             }),
             ("fn f(a: u8) { (0..=a).len(); }", {
                 let helpers = [HelperName::IterInclusive, HelperName::LenOf];

@@ -666,6 +666,11 @@ mod tests {
             ("(&mut r).count()", "return countIter(lendRange(&r))"),
             ("s.r.by_ref().count()", "return countIter(lendRange(&s.R))"),
             ("m.count()", "return countIter(lendRange(m))"),
+            ("m.into_iter().count()", "return countIter(lendRange(m))"),
+            (
+                "r.by_ref().into_iter().count()",
+                "return countIter(lendRange(&r))",
+            ),
             (
                 "b.0.by_ref().count()",
                 "return countIter(lendRange(&b.Field0))",
@@ -679,6 +684,14 @@ mod tests {
                 "return countIter(takeIter(lendFrom(&q), 2))",
             ),
             ("{ r.next(); 1 }", "lendRange(&r).Next() return 1"),
+            (
+                "{ r.rfind(|x| *x == 1); 1 }",
+                "findIter(revIter(lendRange(&r)), func(x uint8) bool { return x == 1 }) return 1",
+            ),
+            (
+                "r.rposition(|x| x == 1).unwrap()",
+                "var option Option[uint] = rpositionIter(lendRange(&r), func(x uint8) bool { return x == 1 }) return unwrapOption(option)",
+            ),
             (
                 "{ s.r.next_back(); 1 }",
                 "nextBack(lendRange(&s.R)) return 1",
@@ -722,6 +735,46 @@ mod tests {
                 var option Option[uint8] = lendRange(r).Next()
                 var a Tuple3[uint8, Option[uint8], uint8] = Tuple3[uint8, Option[uint8], uint8]{Field0: value, Field1: option, Field2: r.Start}
                 _ = a",
+            ),
+            (
+                "let mut n = 0; let a = (r.by_ref().map(|x| { n += 1; x }).next(), r.start);",
+                "var n int32 = 0
+                _ = n
+                var iterator Iterator[uint8] = lendRange(r)
+                var option Option[uint8] = mapIter(iterator, func(x uint8) uint8 {
+                n = add(n, 1)
+                return x
+                }).Next()
+                var a Tuple2[Option[uint8], uint8] = Tuple2[Option[uint8], uint8]{Field0: option, Field1: r.Start}
+                _ = a",
+            ),
+            (
+                "let a = (r.clone().next(), r.start);",
+                "var a Tuple2[Option[uint8], uint8] = Tuple2[Option[uint8], uint8]{Field0: iterRangeOf(*r).Next(), Field1: r.Start}
+                _ = a",
+            ),
+            (
+                "v[r.start as usize] = r.by_ref().sum();",
+                "var value uint8 = sumIter(lendRange(r))
+                (*v)[uint(r.Start)] = value",
+            ),
+            (
+                "let mut a = r.by_ref().map(|x| x); let mut b = || a.next(); g(b(), b());",
+                "var a Iterator[uint8] = mapIter(lendRange(r), func(x uint8) uint8 { return x })
+                var b func() Option[uint8] = func() Option[uint8] { return a.Next() }
+                var option Option[uint8] = b()
+                G(option, b())",
+            ),
+            (
+                "(1..j(3)).chain({ let a = r; a.next(); a }).count();",
+                "var iterator Iterator[uint8] = iterRange(1, J(3))
+                var value *Range[uint8]
+                {
+                var a *Range[uint8] = r
+                lendRange(a).Next()
+                value = a
+                }
+                countIter(chainIter(iterator, lendRange(value)))",
             ),
             (
                 "g(r.next(), r.next());",
@@ -779,7 +832,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::ops::Range; enum E {{ A(Range<u8>), N }} fn g(a: Option<u8>, b: Option<u8>) {{}} fn i(a: usize) -> usize {{ a }}
+                "use std::ops::Range; enum E {{ A(Range<u8>), N }} fn g(a: Option<u8>, b: Option<u8>) {{}} fn i(a: usize) -> usize {{ a }} fn j(a: u8) -> u8 {{ a }}
                 fn f(r: &mut Range<u8>, v: &mut Vec<u8>, e: &mut E) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

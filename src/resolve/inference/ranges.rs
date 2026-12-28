@@ -1062,6 +1062,17 @@ mod tests {
             ),
             ("let mut w = vec![1]; w\n.extend(&mut r);", None),
             (
+                "let mut z = r.by_ref().zip(v.iter().filter(|x| true)).take(2); z.by_ref()\n.count();",
+                Some((
+                    "&mut of a take or enumerate over a zip or map_while before",
+                    "count",
+                )),
+            ),
+            (
+                "r.by_ref()\n.step_by(2);",
+                Some(("method of a range", "step_by")),
+            ),
+            (
                 "vec![&mut r]\n.into_iter().flatten();",
                 Some(("iterator over", "&mut")),
             ),
@@ -1077,6 +1088,23 @@ mod tests {
             });
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_source_with_a_range_that_gives_no_such_numbers_then_returns_its_line() {
+        for body in [
+            "for x in\n&r {}",
+            "v.iter().zip(\n&r);",
+            "q.by_ref()\n.rev();",
+            "q\n.next_back();",
+        ] {
+            let source = format!(
+                "use std::ops::{{Range, RangeFrom}}; fn f(v: &[u8], r: Range<u8>, mut q: RangeFrom<u8>) {{ {body} }}"
+            );
+            let reason = Reason::Types;
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
         }
     }
 
