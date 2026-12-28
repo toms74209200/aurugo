@@ -32,7 +32,7 @@ pub struct Translator {
 
 pub enum Verdict<M> {
     Refused,
-    RangeOfASlice,
+    PlainLoop,
     Modelled {
         model: M,
         helpers: BTreeSet<&'static str>,
@@ -61,7 +61,7 @@ impl<'a, C: Chain> Translated<'a, C> {
         let start = self.start.map(|start| start.verdict(translator));
         let verdict = match start.transpose()? {
             Some(Verdict::Refused) => Verdict::Refused,
-            Some(Verdict::RangeOfASlice | Verdict::Modelled { .. }) | None => {
+            Some(Verdict::PlainLoop | Verdict::Modelled { .. }) | None => {
                 translator.verdict(&self.program)?
             }
         };
@@ -122,8 +122,10 @@ impl Translator {
             functions.chain(["i"]).find(|function| *function == name)
         });
         let names: Vec<_> = names.collect();
-        if names.is_empty() && program.is_range_of_a_slice() {
-            return Ok(Verdict::RangeOfASlice);
+        if let Some(plain) = program.names_in_a_plain_loop()
+            && names.iter().all(|name| plain.contains(name))
+        {
+            return Ok(Verdict::PlainLoop);
         }
         let model = program.written(&mut names.into_iter().peekable());
         let model = model.map_err(|Drift { modelled, written }| {

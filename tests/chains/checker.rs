@@ -209,8 +209,8 @@ impl Checker {
                 };
                 (Known::Refused, Some(&unasked), of_chain)
             }
-            Verdict::RangeOfASlice => {
-                return Err(format!("`next` is no loop over a slice\n{}", next.rust()));
+            Verdict::PlainLoop => {
+                return Err(format!("`next` is no loop\n{}", next.rust()));
             }
         };
         let uses = self.uses.iter().enumerate();
@@ -293,8 +293,8 @@ impl Checker {
                     },
                 })
             }
-            Verdict::RangeOfASlice => Ok(Tally {
-                ranges: 1,
+            Verdict::PlainLoop => Ok(Tally {
+                plain_loops: 1,
                 ..Tally::default()
             }),
             Verdict::Modelled { model, helpers } => {

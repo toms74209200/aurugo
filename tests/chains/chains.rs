@@ -209,18 +209,19 @@ impl<S: Side> Go<S> {
         }
     }
 
-    pub fn is_range_of_a_slice(&self) -> bool {
+    pub fn names_in_a_plain_loop(&self) -> Option<&'static [&'static str]> {
         match &*self.0 {
-            Node::Start("iterSlice", _) => true,
+            Node::Start("iterSlice", _) => Some(&[]),
             Node::Stepped(source, step) => match (step.helper, &*source.0) {
-                ("enumerateIter" | "revIter", Node::Start("iterSlice", _)) => true,
+                ("enumerateIter" | "revIter", Node::Start("iterSlice", _)) => Some(&[]),
+                ("stepByIter", Node::Start("iterInclusive", _)) => Some(&["i", "stepOf"]),
                 ("revIter", Node::Stepped(source, step)) => {
-                    step.helper == "enumerateIter"
-                        && matches!(*source.0, Node::Start("iterSlice", _))
+                    let is_slice = matches!(*source.0, Node::Start("iterSlice", _));
+                    (step.helper == "enumerateIter" && is_slice).then_some(&[])
                 }
-                _ => false,
+                _ => None,
             },
-            Node::Start(..) | Node::Fused(_) => false,
+            Node::Start(..) | Node::Fused(_) => None,
         }
     }
 }

@@ -66,8 +66,8 @@ fn main() -> ExitCode {
         tally.compared, tally.by_next, tally.rightly_refused, tally.refused_alike
     );
     println!(
-        "{} uses refused and not compared, {} loops over a slice without helpers and not compared",
-        tally.refused_unseen, tally.ranges
+        "{} uses refused and not compared, {} plain loops over a slice or a range and not compared",
+        tally.refused_unseen, tally.plain_loops
     );
     let differences = tally.differences.into_iter();
     let differences = differences.map(|shown| {
