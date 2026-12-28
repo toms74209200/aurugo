@@ -150,15 +150,14 @@ impl Inference<'_> {
             syntax::Kind::Range(Extent::Within(range)) => (Vec::new(), receiver, self.cut(range)?),
             _ => {
                 let line = sought.line;
-                let usize = Inferred::Value(Value::USIZE);
-                let sought = self.expr(sought, Some(usize))?;
+                let sought = self.expr(sought, None)?;
                 match (self.unknowns.behind(sought.ty), searched) {
                     ((0, Value::Range(kind, end)), _) => {
                         let range = (sought, (kind, end));
                         self.cut_by(line, (receiver, changes_before), range)?
                     }
                     (_, Searched::Elements(element)) => {
-                        self.coerce(line, sought.ty, usize)?;
+                        self.coerce(line, sought.ty, Inferred::Value(Value::USIZE))?;
                         let receiver = Box::new(receiver);
                         let method = Reading::With(reading::With::Element, Box::new(sought));
                         let kind = Kind::Read { receiver, method };
