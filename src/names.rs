@@ -241,6 +241,8 @@ names_of_go!(
         RemEuclid "remEuclid",
         FromBool "fromBool",
         ParseInt "parseInt",
+        ParseFloat "parseFloat",
+        PointFirst "pointFirst",
         FromFloat "fromFloat",
         QuietNan "quietNaN",
         Abs32 "abs32",
@@ -691,6 +693,8 @@ impl HelperName {
             | HelperName::PadZeros
             | HelperName::FormatFloat
             | HelperName::FormatDecimals
+            | HelperName::ParseFloat
+            | HelperName::PointFirst
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
             | HelperName::ProgramArgs
@@ -792,6 +796,7 @@ impl HelperName {
             HelperName::ProgramArgs => &[HelperName::MapIter, HelperName::IterSlice],
             HelperName::IterFrom | HelperName::LendFrom => &[HelperName::Add],
             HelperName::SignumFloat => &[HelperName::QuietNan],
+            HelperName::ParseFloat => &[HelperName::QuietNan, HelperName::PointFirst],
             HelperName::ClampFloat => &[HelperName::DebugFloat],
             HelperName::IsNormal => &[HelperName::IsSubnormal],
             HelperName::NextDown => &[HelperName::NextUp],
@@ -960,6 +965,7 @@ impl HelperName {
             | HelperName::PadZeros
             | HelperName::FormatFloat
             | HelperName::FormatDecimals
+            | HelperName::PointFirst
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
             | HelperName::IterSlice

@@ -102,6 +102,28 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_parse_of_a_known_type_then_returns_the_error_of_the_type() {
+        let cases = [
+            ("let n: u8", "ParseIntError"),
+            ("let n: isize", "ParseIntError"),
+            ("let n: f32", "ParseFloatError"),
+            ("let n: f64", "ParseFloatError"),
+        ];
+        for (known, error) in cases {
+            let source = format!(
+                "use std::{{num::{{ParseFloatError, ParseIntError}}, str::ParseBoolError}};
+                fn f(s: &str) -> Option<{error}> {{
+                    let r = s.parse();
+                    if r.is_ok() {{ {known} = r.unwrap(); return None; }}
+                    r.err()
+                }}"
+            );
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(resolved.is_ok(), "{known}: {resolved:?}");
+        }
+    }
+
+    #[test]
     fn when_resolve_with_parse_without_known_or_supported_type_then_returns_its_line() {
         let cases = [
             ("let r = s\n.parse();", "type argument of", "parse"),

@@ -1694,6 +1694,7 @@ impl Lowering<'_, '_> {
                 let Lifted { before, value } = self.value(text);
                 let (helper, of) = match self.parsed[*id] {
                     Parsed::Integer(integer) => (HelperName::ParseInt, go::Type::Integer(integer)),
+                    Parsed::Float(float) => (HelperName::ParseFloat, go::Type::Float(float)),
                 };
                 let value = self.helped(helper, Some(of), vec![value]);
                 Lifted { before, value }

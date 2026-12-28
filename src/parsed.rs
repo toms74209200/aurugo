@@ -1,9 +1,10 @@
 use crate::names::ExportedName;
-use crate::primitive::Integer;
+use crate::primitive::{Float, Integer};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Parsed {
     Integer(Integer),
+    Float(Float),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

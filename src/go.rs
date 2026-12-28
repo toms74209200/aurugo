@@ -2116,6 +2116,8 @@ impl HelperName {
             | HelperName::StripPrefixFunc
             | HelperName::StripSuffixFunc => "\nimport \"unicode/utf8\"\n",
             HelperName::SplitText => "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
+            HelperName::ParseFloat => "\nimport (\n\t\"errors\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
+            HelperName::PointFirst => "\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n",
             HelperName::RepeatText => "\nimport (\n\t\"math\"\n\t\"strings\"\n)\n",
             _ => "",
         }
@@ -2319,6 +2321,54 @@ impl HelperName {
 		}
 	}
 	return Ok[ParseIntError](value)
+}"#,
+            ),
+            HelperName::ParseFloat => (
+                "returns the float nearest to the number that a text says, or the reason why it says none.",
+                r#"[F float32 | float64](text string) Result[F, ParseFloatError] {
+	if text == "" {
+		return Err[F](ParseFloatError{isEmpty: true})
+	}
+	switch strings.ToLower(text) {
+	case "nan", "+nan":
+		return Ok[ParseFloatError](quietNaN[F]())
+	case "-nan":
+		return Ok[ParseFloatError](-quietNaN[F]())
+	}
+	bits := 64
+	if _, isSingle := any(F(0)).(float32); isSingle {
+		bits = 32
+	}
+	value, err := strconv.ParseFloat(text, bits)
+	if errors.Is(err, strconv.ErrSyntax) || strings.ContainsAny(text, "_xX") {
+		return Err[F](ParseFloatError{})
+	}
+	if len(text) > 9000 {
+		value, _ = strconv.ParseFloat(pointFirst(text), bits)
+	}
+	return Ok[ParseFloatError](F(value))
+}"#,
+            ),
+            HelperName::PointFirst => (
+                "returns a number with its point before the first digit that counts.\n// strconv reads only five digits of an exponent, which a long text may need to be small.",
+                r#"(text string) string {
+	number, exponent, _ := strings.Cut(strings.ToLower(text), "e")
+	whole, fraction, _ := strings.Cut(strings.TrimLeft(number, "+-"), ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	power := 0
+	for _, c := range []byte(strings.TrimLeft(exponent, "+-")) {
+		if power < 1<<16 {
+			power = power*10 + int(c-'0')
+		}
+	}
+	if strings.HasPrefix(exponent, "-") {
+		power = -power
+	}
+	sign := ""
+	if strings.HasPrefix(number, "-") {
+		sign = "-"
+	}
+	return sign + "0." + digits + "e" + strconv.Itoa(len(digits)-len(fraction)+power)
 }"#,
             ),
             HelperName::QuietNan => (
@@ -8022,6 +8072,8 @@ func F() {
             (HelperName::RemEuclid, "remEuclid"),
             (HelperName::FromBool, "fromBool"),
             (HelperName::ParseInt, "parseInt"),
+            (HelperName::ParseFloat, "parseFloat"),
+            (HelperName::PointFirst, "pointFirst"),
             (HelperName::FromFloat, "fromFloat"),
             (HelperName::QuietNan, "quietNaN"),
             (HelperName::Abs32, "abs32"),
@@ -8316,6 +8368,14 @@ func F() {
             (
                 HelperName::SplitText,
                 "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",
+            ),
+            (
+                HelperName::ParseFloat,
+                "\nimport (\n\t\"errors\"\n\t\"strconv\"\n\t\"strings\"\n)\n",
+            ),
+            (
+                HelperName::PointFirst,
+                "\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n",
             ),
             (
                 HelperName::SplitFunc,

@@ -448,6 +448,7 @@ fn solved<N: Copy>(findings: &[Finding<N>], fallback: N) -> Vec<N> {
 fn parsed(into: &Type) -> Option<Parsed> {
     match into {
         Type::Integer(integer) => Some(Parsed::Integer(*integer)),
+        Type::Float(float) => Some(Parsed::Float(*float)),
         _ => None,
     }
 }
@@ -1061,6 +1062,7 @@ impl<'a> Unknowns<'a> {
             let Parse { into, error, .. } = self.parses[id.0];
             let found = match self.found(Inferred::Value(Value::Open(into))) {
                 Inferred::Value(Value::Integer(_) | Value::OpenInteger(_)) => ParseError::Integer,
+                Inferred::Value(Value::Float(_) | Value::OpenFloat(_)) => ParseError::Float,
                 _ => {
                     self.parses_into_unknown.push(id);
                     return Ok(());
