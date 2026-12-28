@@ -1,3 +1,4 @@
+#[derive(Debug)]
 pub struct Line {
     pub title: String,
     pub initials: String,
@@ -158,4 +159,30 @@ pub fn decoded(codes: &[u8]) -> Result<String, String> {
     let nested: Vec<Result<String, String>> = (0..2).map(|_| left.by_ref().collect()).collect();
     println!("{nested:?}");
     codes.iter().map(char_of).collect()
+}
+
+pub fn extended(mut text: String, chars: Vec<char>, owned: Vec<String>) -> String {
+    text.extend(&chars);
+    text.extend(chars.iter().rev());
+    text.extend(chars);
+    println!("{text:?}");
+    text.extend(owned.iter().map(|t| t.as_str()));
+    text.extend(owned.iter().enumerate().map(|(i, t)| format!("{i}{t}")));
+    text.extend(owned);
+    println!("{text:?}");
+    let mut later = Vec::new();
+    text.extend(later.iter().copied());
+    later.push("later");
+    text.extend(later);
+    let mut held = Line {
+        title: text.clone(),
+        initials: String::new(),
+    };
+    held.initials.extend(text.split(char::is_numeric));
+    let mut rest = text.chars();
+    held.title.extend(rest.by_ref().take(2));
+    held.title.extend(rest.skip(3).step_by(2));
+    println!("{held:?}");
+    text.extend(text.clone().chars().filter(|c| c.is_ascii_digit()));
+    text
 }

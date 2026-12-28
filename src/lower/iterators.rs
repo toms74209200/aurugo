@@ -597,6 +597,25 @@ mod tests {
                 _ = b",
             ),
             (
+                "let mut c = s; c.extend(v.iter().map(|a| a.to_string()));",
+                "var c string = s
+                c += collectText(mapIter(iterSlice(v), func(a uint8) string { return fmt.Sprint(a) }))",
+            ),
+            (
+                "let mut c = s; let d = vec!['a']; c.extend(&d); c.extend(d);",
+                "var c string = s
+                var d []rune = []rune{'a'}
+                c += string(d)
+                c += string(d)",
+            ),
+            (
+                "let mut c = s; let mut d = Vec::new(); c.extend(d.iter().copied()); d.push(\"a\");",
+                "var c string = s
+                var d []string = []string{}
+                c += strings.Join(d, \"\")
+                d = append(d, \"a\")",
+            ),
+            (
                 "let b: String = v.iter().map(|a| a.to_string()).collect();",
                 "var b string = collectText(mapIter(iterSlice(v), func(a uint8) string { return fmt.Sprint(a) }))
                 _ = b",

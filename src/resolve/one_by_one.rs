@@ -862,6 +862,10 @@ mod tests {
                 None,
             ),
             (
+                "{ let mut t = String::new(); t.extend(\nF.skip(1).map(|x| x.to_string())) }",
+                Some("extend"),
+            ),
+            (
                 "v.into_iter().chain(F.skip(1)).map(|x| x.to_string())\n.collect::<String>()",
                 by_collect,
             ),

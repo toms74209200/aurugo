@@ -28,4 +28,6 @@ func main() {
 			fmt.Println("error:", err)
 		}
 	}
+	fmt.Println(sample.Extended("s", []rune("aé"), []string{"1b", "", "c2d"}))
+	fmt.Println(sample.Extended("", nil, nil))
 }

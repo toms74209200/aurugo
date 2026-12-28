@@ -316,6 +316,16 @@ impl<'a> Inference<'a> {
                 };
                 return Ok(change.into());
             }
+            (Value::String, "extend", [source]) => {
+                let place = changed(self, receiver)?;
+                let change = Statement::Calculate {
+                    place,
+                    ty: Inferred::Value(value),
+                    operator: Arithmetic::Add,
+                    value: self.text_of(&method.name, source)?,
+                };
+                return Ok(change.into());
+            }
             (Value::Vec(element) | Value::Slice(element), "get", [sought]) => {
                 let searched = Searched::Elements(element);
                 return self.found_at(line, (receiver, searched), sought);
@@ -1727,6 +1737,7 @@ mod tests {
             ("t.clone().push('a');", "push"),
             ("t.clone().clear();", "clear"),
             ("r.push_str(\"a\");", "push_str"),
+            ("t.clone().extend(vec!['a']);", "extend"),
         ];
         for (body, name) in cases {
             let source = format!(

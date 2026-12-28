@@ -4768,14 +4768,25 @@ impl Generator {
     }
 
     fn stopped_iterators(&mut self, scope: &Scope) -> String {
-        let steps = STOPPING.map(|consumer| self.lent_iterator(consumer));
+        let steps = STOPPING.map(|consumer| self.lent_iterator(&format!("ITER{consumer}")));
         self.over_the_same(steps.to_vec(), scope)
     }
 
     fn collected_texts(&mut self, scope: &Scope) -> String {
-        let written = WRITING.map(|consumer| self.lent_iterator(consumer));
+        let written = WRITING.map(|consumer| self.lent_iterator(&format!("ITER{consumer}")));
+        let extended = [
+            "if ASKS % 2 == 0 { 'é' } else { '\\u{ffff}' }",
+            "if ASKS % 3 == 0 { \"\" } else { \"b値\" }",
+            "(ASKS + places).to_string()",
+        ];
+        let extended = extended.map(|part| {
+            let extended = format!("written.extend(ITER.map(|item| {part}));");
+            self.lent_iterator(&format!(
+                "{{ let mut written = text.to_string(); {extended} written }}"
+            ))
+        });
         let whole = [(); 6].map(|()| self.whole_text());
-        let steps = written.into_iter().chain(whole);
+        let steps = written.into_iter().chain(extended).chain(whole);
         self.over_the_same(steps.collect(), scope)
     }
 
@@ -4799,31 +4810,36 @@ impl Generator {
         ]);
         self.calls += 1;
         let call = self.calls;
-        match self.below(3) {
+        match self.below(4) {
             0 => format!("trace_owned({call}, {source}.collect::<String>());"),
             1 => format!("let written: String = {source}.collect(); trace_owned({call}, written);"),
-            _ => format!(
+            2 => format!(
                 "trace_owned({call}, format!(\"{{:?}}\", \
                  {source}.map(|part| Some(part)).collect::<Option<String>>()));"
+            ),
+            _ => format!(
+                "let mut written = text.to_string(); written.extend({source}); \
+                 trace_owned({call}, written);"
             ),
         }
     }
 
-    fn lent_iterator(&mut self, consumer: &str) -> String {
+    fn lent_iterator(&mut self, form: &str) -> String {
         self.calls += 3;
         let [asked, shown, left] = [2, 1, 0].map(|back| self.calls - back);
         let asks = format!("trace_owned({asked}, format!(\"{{item:?}}\")).len()");
-        let consumer = consumer.replace("ASKS", &asks);
+        let form = form.replace("ASKS", &asks);
         let iterator = self.joined_iterator(2);
         let source = match (self.below(3), iterator.after) {
             (1 | 2, AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes) => format!(
-                "let mut iter = {}; trace_owned({shown}, format!(\"{{:?}}\", iter.by_ref(){consumer})); \
+                "let mut iter = {}; trace_owned({shown}, format!(\"{{:?}}\", {})); \
                  for _ in 0..2 {{ trace_owned({left}, format!(\"{{:?}}\", iter.next())); }}",
-                iterator.source
+                iterator.source,
+                form.replace("ITER", "iter.by_ref()")
             ),
             _ => format!(
-                "trace_owned({shown}, format!(\"{{:?}}\", {}{consumer}));",
-                iterator.source
+                "trace_owned({shown}, format!(\"{{:?}}\", {}));",
+                form.replace("ITER", &iterator.source)
             ),
         };
         Joined { source, ..iterator }.with_its_counters()

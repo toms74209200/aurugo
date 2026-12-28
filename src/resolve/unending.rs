@@ -178,6 +178,11 @@ mod tests {
                 Some("collect"),
             ),
             ("w.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
+            ("t.extend(\nR.zip(v).map(|x| 'a'));", Some("extend")),
+            (
+                "t.extend(\nR.zip(v).filter(|x| true).map(|x| 'a'));",
+                Some("extend"),
+            ),
             ("R.zip(v).map(|x| Some(x.0)).sum::<Option<u8>>();", None),
             ("R.zip(v).map(|x| Some(x.0)).product::<Option<u8>>();", None),
             (
@@ -201,7 +206,8 @@ mod tests {
             ("R.zip(v).position(|x| true);", None),
         ] {
             let chain = chain.replace('R', "(a..)");
-            let source = format!("fn f(a: u8, v: &[u8], w: &mut Vec<u8>) {{ {chain} }}");
+            let source =
+                format!("fn f(a: u8, v: &[u8], w: &mut Vec<u8>, t: &mut String) {{ {chain} }}");
             let expected = name.map(|name| {
                 let (construct, name) = (asked_less, name.to_string());
                 let reason = Reason::Meaning { construct, name };
@@ -427,6 +433,10 @@ mod tests {
                 ),
                 (
                     format!("let mut w = vec![]; w.extend(\n{chain});"),
+                    "extend",
+                ),
+                (
+                    format!("let mut t = String::new(); t.extend(\n{chain}.map(|x| 'a'));"),
                     "extend",
                 ),
             ] {
