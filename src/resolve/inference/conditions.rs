@@ -4,9 +4,8 @@ use crate::program::{
     Arm, Block, Checked, Condition, Control, Expr, Kind, LastArm, MatchedValue, Pattern, Statement,
     Tried,
 };
-use crate::resolve::inference::matching::Alternatives;
+use crate::resolve::inference::matching::{Alternatives, Matched};
 use crate::resolve::inference::statements::{End, Evaluated};
-use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Unknown, Value};
 use crate::syntax;
@@ -36,9 +35,7 @@ impl Inference<'_> {
                                 value,
                             } = &**matched;
                             let line = value.line;
-                            let value = self.unsettled(value, None)?;
-                            let ty = value.expr().ty;
-                            let (value, subject) = self.subject(line, value, ty)?;
+                            let (value, subject) = self.subject_of(value, None)?;
                             let outside = self.visible.len();
                             let pattern = self.pattern(alternatives, subject, outside)?;
                             let float_tests = std::mem::take(&mut self.float_tests);
@@ -120,7 +117,7 @@ impl Inference<'_> {
     pub(super) fn unless(
         &mut self,
         pattern: &syntax::Pattern,
-        (value, ty): (Unsettled, Inferred),
+        (value, subject): (OpenExpr, Matched),
         otherwise: &syntax::Block,
     ) -> Result<Evaluated, Error> {
         let reads = std::mem::take(&mut self.reads);
@@ -133,7 +130,6 @@ impl Inference<'_> {
         };
         let outside = self.visible.len();
         let line = pattern.line;
-        let (value, subject) = self.subject(line, value, ty)?;
         let pattern = self.alternative(pattern, subject, outside)?;
         let float_tests = std::mem::take(&mut self.float_tests);
         self.float_tests_of_matches.push(float_tests);
@@ -158,10 +154,7 @@ impl Inference<'_> {
         }: &syntax::Matched,
         guard: Option<&syntax::Expr>,
     ) -> Result<OpenExpr, Error> {
-        let line = value.line;
-        let value = self.unsettled(value, None)?;
-        let ty = value.expr().ty;
-        let (value, subject) = self.subject(line, value, ty)?;
+        let (value, subject) = self.subject_of(value, None)?;
         let outside = self.visible.len();
         let (alternatives, float_tests) = self.guarded(alternatives, guard, subject)?;
         self.float_tests_of_matches.push(float_tests);

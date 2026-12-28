@@ -66,6 +66,13 @@ pub(super) enum Closing {
 }
 
 impl Closing {
+    pub(super) fn stores(&self, place: &go::Expr) -> bool {
+        match self {
+            Closing::After(_) => false,
+            Closing::Stored { value, .. } => value == place,
+        }
+    }
+
     pub(super) fn statements(self) -> Vec<go::Statement> {
         match self {
             Closing::After(statements) => statements,
@@ -120,6 +127,7 @@ enum Origin {
     Ready(go::Expr),
     Made(go::Expr),
     Unwrapped(Option<go::Expr>),
+    IfAny,
 }
 
 impl Origin {
@@ -131,6 +139,7 @@ impl Origin {
                 (before, Origin::Unwrapped(Some(value)))
             }
             Access::Unwrapped(None) => (Vec::new(), Origin::Unwrapped(None)),
+            Access::IfAny => (Vec::new(), Origin::IfAny),
         }
     }
 
@@ -416,8 +425,13 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn is_pointer(&self, local: LocalId) -> bool {
-        let is_copy = matches!(self.closing.get(&local), Some(Closing::Stored { .. }));
-        pointee(&self.locals[local.0].ty).is_some() && !self.values.contains(&local) && !is_copy
+        pointee(&self.locals[local.0].ty).is_some()
+            && !self.values.contains(&local)
+            && !self.is_copy(local)
+    }
+
+    pub(super) fn is_copy(&self, local: LocalId) -> bool {
+        matches!(self.closing.get(&local), Some(Closing::Stored { .. }))
     }
 
     pub(super) fn root(&self, root: Root) -> go::Target {
@@ -490,13 +504,14 @@ impl Lowering<'_, '_> {
     pub(super) fn copied_from_map(
         &mut self,
         place: &Place<Type>,
-        name: &LocalName,
-    ) -> (Vec<go::Statement>, Closing) {
+        used: Used<'_>,
+    ) -> (Lifted, Closing) {
         let steps = self.evaluated(place);
-        let used = Used::Named(name);
         let reached = self.reached((place, used), steps, Vec::new(), &[]);
         self.changed(place.root);
-        (reached.before, reached.start.closing)
+        let value = reached.read();
+        let before = reached.before;
+        (Lifted { before, value }, reached.start.closing)
     }
 
     pub(super) fn value_of_map(&mut self, place: &Place<Type>) -> Lifted {
@@ -795,6 +810,7 @@ impl Lowering<'_, '_> {
     ) -> Reached<'a> {
         let opened = self.opened(reached.start, reached.steps);
         let map = go::Expr::from(&opened.target);
+        let is_option = matches!(origin, Origin::IfAny);
         let init = self.out_of_map(map, (of, key.clone()), (ty, origin));
         let name = match used {
             Used::Named(name) => name.clone(),
@@ -815,9 +831,16 @@ impl Lowering<'_, '_> {
             of: Box::new(opened.target),
             index: key,
         };
+        let copy = go::Expr::Local(name.clone());
         let stored = Closing::Stored {
             place: Box::new(place),
-            value: go::Expr::Local(name.clone()),
+            value: match is_option {
+                true => go::Expr::Field {
+                    receiver: Box::new(copy),
+                    field: go::Member::Value,
+                },
+                false => copy,
+            },
         };
         let closing = match used {
             Used::Lent | Used::Named(_) => stored,
@@ -867,6 +890,7 @@ impl Lowering<'_, '_> {
         let (helper, argument) = match origin {
             Origin::Ready(value) => (HelperName::OrInsert, self.generic(ty, value)),
             Origin::Made(function) => (HelperName::OrInsertWith, function),
+            Origin::IfAny => return self.helped(HelperName::GetValue, None, vec![map, key]),
             Origin::Unwrapped(message) => {
                 let option = self.helped(HelperName::GetValue, None, vec![map, key]);
                 let helper = match message {
@@ -3151,6 +3175,283 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8, v: Vec<u8> }} enum E {{ A(u8), B }} fn u(a: &mut u8) -> u8 {{ *a += 1; *a }} fn t(a: &mut u8, b: &mut u8) {{}} fn n(a: &mut u8, b: u8) {{}} fn l(a: &mut [u8]) {{}} fn i(a: &mut E) {{}} fn r(a: &u8) {{}}
                 fn f(mut m: HashMap<u8, u8>, mut o: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut h: HashMap<u8, E>, mut w: Vec<u8>, mut k: u8, a: u8) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matched_with_value_found_in_a_map_then_returns_a_copy_stored_after_each_change() {
+        let cases = [
+            (
+                "if let Some(c) = m.get_mut(&a) { *c += 1; } else { m.insert(a, 1); }",
+                "var option Option[uint8] = getValue(m, a)
+                if option.some {
+                var c uint8 = option.value
+                c = add(c, 1)
+                m[a] = c
+                } else {
+                m[a] = 1
+                }",
+            ),
+            (
+                "if let Some(c) = r.get_mut(&k) { k += 1; *c = k; }",
+                "var key uint8 = k
+                var option Option[uint8] = getValue(*r, key)
+                if option.some {
+                var c uint8 = option.value
+                k = add(k, 1)
+                c = k
+                (*r)[key] = c
+                }",
+            ),
+            (
+                "if let Some(c) = m.get_mut(&a) { k = *c; }",
+                "var option Option[uint8] = getValue(m, a)
+                if option.some {
+                var c uint8 = option.value
+                k = c
+                }",
+            ),
+            (
+                "if let Some(c) = m.get_mut(&a) { m.remove(&a); }",
+                "var option Option[uint8] = getValue(m, a)
+                if option.some {
+                delete(m, a)
+                }",
+            ),
+            (
+                "if let Some(c) = v.get_mut(&a) { c.push(1); c[0] = 2; }",
+                "var option Option[[]uint8] = getValue(v, a)
+                if option.some {
+                var c []uint8 = option.value
+                c = append(c, 1)
+                v[a] = c
+                c[0] = 2
+                }",
+            ),
+            (
+                "if let Some(c) = n.get_mut(&a) { c.insert(1, 2); *c = HashMap::new(); }",
+                "var option Option[map[uint8]uint8] = getValue(n, a)
+                if option.some {
+                var c map[uint8]uint8 = option.value
+                c[1] = 2
+                c = map[uint8]uint8{}
+                n[a] = c
+                }",
+            ),
+            (
+                "if let Some(S { n: c, v: d, .. }) = s.get_mut(&a) { *c = 1; d.push(2); }",
+                "var option Option[S] = getValue(s, a)
+                if option.some {
+                var c *uint8 = &option.value.N
+                var d *[]uint8 = &option.value.V
+                *c = 1
+                s[a] = option.value
+                *d = append(*d, 2)
+                s[a] = option.value
+                }",
+            ),
+            (
+                "if let Some(E::A(c)) = e.get_mut(&a) { *c = 1; }",
+                "var option Option[E] = getValue(e, a)
+                asEA, isEA := option.value.(EA)
+                if option.some && isEA {
+                var c *uint8 = &asEA.Field0
+                *c = 1
+                option.value = asEA
+                e[a] = option.value
+                }",
+            ),
+            (
+                "if let Some(Some(c)) = o.get_mut(&a) { *c = 1; }",
+                "var option Option[Option[uint8]] = getValue(o, a)
+                if option.some && option.value.some {
+                var c *uint8 = &option.value.value
+                *c = 1
+                o[a] = option.value
+                }",
+            ),
+            (
+                "if let Some(c) = m.get_mut(&a) && *c > 1 { *c = 1; }",
+                "var option Option[uint8] = getValue(m, a)
+                if option.some && option.value > 1 {
+                var c uint8 = option.value
+                c = 1
+                m[a] = c
+                }",
+            ),
+            (
+                "if let Some(c) = o.get_mut(&a) && let Some(d) = c { *d += 1; k = *d; *c = None; }",
+                "var option Option[Option[uint8]] = getValue(o, a)
+                if option.some {
+                var c Option[uint8] = option.value
+                if c.some {
+                var d *uint8 = &c.value
+                *d = add(*d, 1)
+                o[a] = c
+                k = *d
+                c = None[uint8]()
+                o[a] = c
+                }
+                }",
+            ),
+            (
+                "if let Some(c) = s.get_mut(&a) && let Some(d) = &mut c.o { *d = 1; c.n = 2; }",
+                "var option Option[S] = getValue(s, a)
+                if option.some {
+                var c S = option.value
+                if c.O.some {
+                var d *uint8 = &c.O.value
+                *d = 1
+                s[a] = c
+                c.N = 2
+                s[a] = c
+                }
+                }",
+            ),
+            (
+                "if let Some(c) = p && let Some(d) = &mut c.o { *d = 1; }",
+                "if p.some {
+                var c *S = &p.value
+                if c.O.some {
+                var d *uint8 = &c.O.value
+                *d = 1
+                }
+                }",
+            ),
+            (
+                "if let Some(c) = q && let Some(d) = *c.r { k = d; }",
+                "if q.some && q.value.R.some {
+                var d uint8 = q.value.R.value
+                k = d
+                }",
+            ),
+            (
+                "if let Some(c) = n.get_mut(&a) && let Some(d) = c.get_mut(&1) { *d += 1; }",
+                "var option Option[map[uint8]uint8] = getValue(n, a)
+                if option.some {
+                var c map[uint8]uint8 = option.value
+                var option2 Option[uint8] = getValue(c, 1)
+                if option2.some {
+                var d uint8 = option2.value
+                d = add(d, 1)
+                c[1] = d
+                }
+                }",
+            ),
+            (
+                "match m.get_mut(&a) { Some(c) if *c > 1 => *c = 0, Some(c) => *c += 1, None => { m.insert(a, 1); } }",
+                "var option Option[uint8] = getValue(m, a)
+                switch {
+                case option.some && option.value > 1:
+                var c uint8 = option.value
+                c = 0
+                m[a] = c
+                case option.some:
+                var c uint8 = option.value
+                c = add(c, 1)
+                m[a] = c
+                default:
+                m[a] = 1
+                }",
+            ),
+            (
+                "match e.get_mut(&a) { Some(E::A(c)) => *c = 1, Some(c) => *c = E::A(2), None => {} }",
+                "var option Option[E] = getValue(e, a)
+                asEA, isEA := option.value.(EA)
+                switch {
+                case option.some && isEA:
+                var c *uint8 = &asEA.Field0
+                *c = 1
+                option.value = asEA
+                e[a] = option.value
+                case option.some:
+                var c E = option.value
+                c = EA{Field0: 2}
+                e[a] = c
+                case !option.some:
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "match e.get_mut(&a).unwrap() { E::A(_) => {} c => *c = E::A(2) }",
+                "var value E = unwrapOption(getValue(e, a))
+                switch value.(type) {
+                case EA:
+                default:
+                var c E = value
+                c = EA{Field0: 2}
+                e[a] = c
+                }",
+            ),
+            (
+                "match &mut *e.get_mut(&a).unwrap() { E::A(_) => {} c => *c = E::A(2) }",
+                "var value E = unwrapOption(getValue(e, a))
+                switch value.(type) {
+                case EA:
+                default:
+                var c E = value
+                c = EA{Field0: 2}
+                e[a] = c
+                }",
+            ),
+            (
+                "let c = e.entry(a).or_insert(E::B); match c { E::A(_) => {} d => *d = E::A(2) }",
+                "var c E = orInsert(e, a, E(EB{}))
+                switch c.(type) {
+                case EA:
+                default:
+                var d *E = &c
+                *d = EA{Field0: 2}
+                e[a] = c
+                }",
+            ),
+            (
+                "let Some(c) = m.get_mut(&a) else { return }; *c += 1",
+                "var option Option[uint8] = getValue(m, a)
+                if !option.some {
+                return
+                }
+                var c uint8 = option.value
+                c = add(c, 1)
+                m[a] = c",
+            ),
+            (
+                "while let Some(c) = m.get_mut(&a) { *c += 1; if *c > 3 { m.remove(&a); } }",
+                "for {
+                var option Option[uint8] = getValue(m, a)
+                if !option.some {
+                break
+                }
+                var c uint8 = option.value
+                c = add(c, 1)
+                m[a] = c
+                if c > 3 {
+                delete(m, a)
+                }
+                }",
+            ),
+            (
+                "let c = matches!(m.get_mut(&a), Some(d) if *d > 1)",
+                "var option Option[uint8] = getValue(m, a)
+                var c bool = option.some && option.value > 1
+                _ = c",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8, v: Vec<u8>, o: Option<u8> }} enum E {{ A(u8), B }} struct R<'a> {{ r: &'a Option<u8> }}
+                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<u8, E>, mut o: HashMap<u8, Option<u8>>, p: &mut Option<S>, q: &Option<R<'_>>, mut k: u8, a: u8) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

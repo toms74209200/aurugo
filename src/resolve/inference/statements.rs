@@ -423,31 +423,25 @@ impl<'a> Inference<'a> {
         let written = source.ty.as_ref();
         let declared = written.map(|written| self.written_type(written));
         let declared = declared.transpose()?;
-        let (init, ty) = match (&source.init, declared) {
-            (Some(syntax::Init { value, otherwise }), Some(ty)) => {
-                let line = value.line;
-                let value = self.unsettled(value, Some(ty))?;
-                self.coerce(line, value.expr().ty, ty)?;
-                (Some((value, otherwise)), ty)
-            }
-            (Some(syntax::Init { value, otherwise }), None) => {
-                let value = self.unsettled(value, None)?;
-                let ty = value.expr().ty;
-                (Some((value, otherwise)), ty)
-            }
-            (None, Some(ty)) => (None, ty),
-            (None, None) => (None, self.unknowns.open(line)),
-        };
         let outside = self.visible.len();
-        if let Some((value, otherwise)) = init {
-            if let Some(otherwise) = otherwise {
-                return self.unless(&source.pattern, (value, ty), otherwise);
+        let ty = match (&source.init, declared) {
+            (Some(syntax::Init { value, otherwise }), declared) => {
+                if let Some(otherwise) = otherwise {
+                    let subject = self.subject_of(value, declared)?;
+                    return self.unless(&source.pattern, subject, otherwise);
+                }
+                let line_of_value = value.line;
+                let value = self.unsettled(value, declared)?;
+                let ty = declared.unwrap_or(value.expr().ty);
+                self.coerce(line_of_value, value.expr().ty, ty)?;
+                return Ok(Evaluated {
+                    statements: self.bound_to(&source.pattern, (value, ty), outside)?,
+                    end: End::Unit,
+                });
             }
-            return Ok(Evaluated {
-                statements: self.bound_to(&source.pattern, (value, ty), outside)?,
-                end: End::Unit,
-            });
-        }
+            (None, Some(ty)) => ty,
+            (None, None) => self.unknowns.open(line),
+        };
         let pattern = self.alternative(&source.pattern, Matched::new(ty), outside)?;
         let statement = match pattern.whole() {
             Whole::Named(local) => Statement::Let(Let { local, init: None }),

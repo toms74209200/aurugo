@@ -1,9 +1,10 @@
 use crate::error::{Error, Reason};
 use crate::program::{Access, Block, Closure, Effect, Expr, Kind, Lent, Place, Root, Step};
+use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::references::{Holding, last_values};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Slot, Value};
+use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -20,8 +21,15 @@ pub(super) struct Entry<'s> {
     key: &'s syntax::Expr,
 }
 
+fn unsupported(construct: &'static str, name: &syntax::Name) -> Error {
+    let line = name.line;
+    let name = name.text.clone();
+    let reason = Reason::Meaning { construct, name };
+    Error { line, reason }
+}
+
 impl<'s> Entry<'s> {
-    pub(super) fn new(receiver: &'s syntax::Expr, outer: &syntax::Segment) -> Option<Self> {
+    pub(super) fn new(receiver: &'s syntax::Expr, outer: Option<&syntax::Segment>) -> Option<Self> {
         let syntax::Kind::Method {
             receiver: of,
             method,
@@ -30,9 +38,10 @@ impl<'s> Entry<'s> {
         else {
             return None;
         };
-        let lending = match (method.name.text.as_str(), outer.name.text.as_str()) {
-            ("entry", _) => Lending::Entry,
-            ("get_mut", "unwrap" | "expect") => Lending::GetMut,
+        let outer = outer.map(|outer| outer.name.text.as_str());
+        let lending = match (method.name.text.as_str(), outer) {
+            ("entry", Some(_)) => Lending::Entry,
+            ("get_mut", None | Some("unwrap" | "expect")) => Lending::GetMut,
             _ => return None,
         };
         let ([], [key]) = (method.arguments.as_slice(), arguments.as_slice()) else {
@@ -58,66 +67,112 @@ impl Inference<'_> {
 
     pub(super) fn value_lent(
         &mut self,
-        (map, [key, value]): (Unsettled, [Slot; 2]),
+        (map, slots @ [_, value]): (Unsettled, [Slot; 2]),
         entry: &Entry<'_>,
         method: &syntax::Segment,
         arguments: &[syntax::Expr],
     ) -> Result<OpenExpr, Error> {
         let line = method.name.line;
-        let unsupported = |construct, name: &syntax::Name| {
-            let line = name.line;
-            let name = name.text.clone();
-            let reason = Reason::Meaning { construct, name };
-            Error { line, reason }
-        };
-        let map = self.innermost(map.itself());
-        let place = self.changed_inside(map);
-        let Place { root, mut steps } =
-            place.ok_or_else(|| unsupported("target of the method", &entry.method.name))?;
-        let changes_before = self.changes.len();
         let ty = Inferred::Value(Value::Open(value));
+        let name = method.name.text.as_str();
+        self.reached_in_map((map, slots), entry, (line, ty), |inference| {
+            Ok(
+                match (entry.lending, method.arguments.as_slice(), name, arguments) {
+                    (Lending::Entry, [], "or_insert", [value]) => {
+                        Access::OrInserted(inference.typed(value, ty)?)
+                    }
+                    (Lending::Entry, [], "or_insert_with", [function]) => {
+                        let slots =
+                            inference
+                                .unknowns
+                                .function(function.line, Vec::new(), Some(ty));
+                        let expected = Inferred::Value(Value::Function(slots, Effect::Nothing));
+                        Access::OrInsertedBy(inference.typed(function, expected)?)
+                    }
+                    (Lending::Entry, [], "or_default", []) => {
+                        let slots = inference.unknowns.function(line, Vec::new(), Some(ty));
+                        let default = inference.default(line, ty);
+                        Access::OrInsertedBy(Expr {
+                            ty: Inferred::Value(Value::Function(slots, Effect::Nothing)),
+                            kind: Kind::Closure(Closure {
+                                copies: Vec::new(),
+                                parameters: Vec::new(),
+                                result: Some(ty),
+                                body: Block {
+                                    statements: Vec::new(),
+                                    value: Some(Box::new(default)),
+                                },
+                            }),
+                        })
+                    }
+                    (Lending::GetMut, [], "unwrap", []) => Access::Unwrapped(None),
+                    (Lending::GetMut, [], "expect", [message]) => {
+                        let text = inference
+                            .unknowns
+                            .reference(line, Inferred::Value(Value::Str));
+                        Access::Unwrapped(Some(inference.typed(message, text)?))
+                    }
+                    (Lending::Entry, ..) => {
+                        return Err(unsupported("method of an entry of a HashMap", &method.name));
+                    }
+                    (Lending::GetMut, ..) => {
+                        return Err(unsupported("method of a HashMap", &entry.method.name));
+                    }
+                },
+            )
+        })
+    }
+
+    pub(super) fn subject_of(
+        &mut self,
+        source: &syntax::Expr,
+        expected: Option<Inferred>,
+    ) -> Result<(OpenExpr, Matched), Error> {
+        let line = source.line;
+        let read_before = self.reads.len();
+        let value = match Entry::new(source, None) {
+            None => self.unsettled(source, expected)?,
+            Some(entry) => {
+                let of = self.receiver(entry.of)?;
+                if let Some(slots @ [_, value]) = self.in_map(&of) {
+                    let ty = Inferred::Value(Value::Option(value));
+                    let access = |_: &mut Self| Ok(Access::IfAny);
+                    let lent = self.reached_in_map((of, slots), &entry, (line, ty), access)?;
+                    let kind = Kind::Dereference(Box::new(lent));
+                    let value = Inferred::Value(Value::Open(value));
+                    let reference = self.unknowns.mutable_reference(line, value);
+                    let reference = Some(Inferred::MutableReference(reference));
+                    let found = self.unknowns.slot(Origin { line, of: "call" }, reference);
+                    let found = Inferred::Value(Value::Option(found));
+                    return self.subject(line, Expr { ty, kind }.into(), found);
+                }
+                let of = (of, read_before);
+                let called = self.method_on(of, entry.method, entry.arguments, expected)?;
+                self.value_of(line, called)?.into()
+            }
+        };
+        let ty = expected.unwrap_or(value.expr().ty);
+        self.coerce(line, value.expr().ty, ty)?;
+        self.subject(line, value, ty)
+    }
+
+    fn reached_in_map(
+        &mut self,
+        (map, [key, _]): (Unsettled, [Slot; 2]),
+        entry: &Entry<'_>,
+        (line, ty): (usize, Inferred),
+        access: impl FnOnce(&mut Self) -> Result<Access<OpenExpr>, Error>,
+    ) -> Result<OpenExpr, Error> {
+        let map = self.innermost(map.itself());
+        let Some(Place { root, mut steps }) = self.changed_inside(map) else {
+            return Err(unsupported("target of the method", &entry.method.name));
+        };
+        let changes_before = self.changes.len();
         let key = match entry.lending {
             Lending::Entry => self.typed(entry.key, Inferred::Value(Value::Open(key)))?,
             Lending::GetMut => self.key(entry.key, key)?,
         };
-        let name = method.name.text.as_str();
-        let access = match (entry.lending, method.arguments.as_slice(), name, arguments) {
-            (Lending::Entry, [], "or_insert", [value]) => {
-                Access::OrInserted(self.typed(value, ty)?)
-            }
-            (Lending::Entry, [], "or_insert_with", [function]) => {
-                let slots = self.unknowns.function(function.line, Vec::new(), Some(ty));
-                let expected = Inferred::Value(Value::Function(slots, Effect::Nothing));
-                Access::OrInsertedBy(self.typed(function, expected)?)
-            }
-            (Lending::Entry, [], "or_default", []) => {
-                let slots = self.unknowns.function(line, Vec::new(), Some(ty));
-                let default = self.default(line, ty);
-                Access::OrInsertedBy(Expr {
-                    ty: Inferred::Value(Value::Function(slots, Effect::Nothing)),
-                    kind: Kind::Closure(Closure {
-                        copies: Vec::new(),
-                        parameters: Vec::new(),
-                        result: Some(ty),
-                        body: Block {
-                            statements: Vec::new(),
-                            value: Some(Box::new(default)),
-                        },
-                    }),
-                })
-            }
-            (Lending::GetMut, [], "unwrap", []) => Access::Unwrapped(None),
-            (Lending::GetMut, [], "expect", [message]) => {
-                let text = self.unknowns.reference(line, Inferred::Value(Value::Str));
-                Access::Unwrapped(Some(self.typed(message, text)?))
-            }
-            (Lending::Entry, ..) => {
-                return Err(unsupported("method of an entry of a HashMap", &method.name));
-            }
-            (Lending::GetMut, ..) => {
-                return Err(unsupported("method of a HashMap", &entry.method.name));
-            }
-        };
+        let access = access(self)?;
         if let Root::Behind(local) = root {
             let construct = "argument that replaces the reference";
             self.still_behind((line, construct), local, changes_before)?;
@@ -199,6 +254,19 @@ mod tests {
             "u(m.entry(1).or_insert(2));",
             "y.append(v.entry(1).or_default());",
             "let g = |c: &mut u8| *c += 1; g(m.entry(1).or_insert(2));",
+            "if let Some(c) = m.get_mut(&1) { *c = 1; }",
+            "if let Some(mut c) = m.get_mut(&1) { *c = 1; }",
+            "if let Some(&mut c) = m.get_mut(&1) { y.push(c); }",
+            "if let Some(1) = m.get_mut(&1) {}",
+            "if let Some(S { n }) = s.get_mut(&1) { *n = 1; }",
+            "if let Some(c) = (*b).get_mut(&1) { *c = 1; }",
+            "if let Some(c) = b.get_mut(&1) { *c = 1; }",
+            "while let Some(c) = m.get_mut(&1) { *c = 1; }",
+            "match m.get_mut(&1) { Some(c) => *c = 1, None => { m.insert(1, 2); } }",
+            "let Some(c) = m.get_mut(&1) else { m.insert(1, 2); return; }; *c = 1;",
+            "a = matches!(m.get_mut(&1), Some(c) if *c > 1);",
+            "if let Some(c) = t.get_mut(1) { c.or_insert(2); }",
+            "let Some(c) = t.get_mut(1) else { return; }; c.or_insert(2);",
             "t.entry(1).or_insert(2);",
             "t.get_mut(1).unwrap();",
         ];
@@ -231,6 +299,9 @@ mod tests {
             "let c =\nl(m.entry(1).or_insert(2));",
             "let g = |c: &'a mut u8| c; let c =\ng(m.entry(1).or_insert(2));",
             "\nu(if a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) });",
+            "\nlet c = match m.get_mut(&1) { Some(d) => d, None => return };",
+            "\nlet c = if let Some(d) = m.get_mut(&1) { d } else { return };",
+            "let Some(d) = m.get_mut(&1) else { return }; let c =\nl(d);",
             "let c = Some(\nm.entry(1).or_insert(2));",
             "let c = vec![\nm.entry(1).or_insert(2)];",
             "\nlet c = { let d = m.entry(1).or_insert(2); d };",
@@ -258,9 +329,29 @@ mod tests {
         let of_entry = "method of an entry of a HashMap";
         let target = "target of the method";
         let replaced = "argument that replaces the reference";
+        let inside = "mutable reference inside";
         let cases = [
             (of_map, "entry", "m\n.entry(1);"),
             (of_map, "get_mut", "m\n.get_mut(&1);"),
+            (of_map, "get_mut", "let c = m\n.get_mut(&1);"),
+            (of_map, "get_mut", "if m\n.get_mut(&1).is_some() {}"),
+            (inside, "Option", "if let\nc = m.get_mut(&1) {}"),
+            (
+                inside,
+                "Option",
+                "match m.get_mut(&1) { None => {}\nc => {} }",
+            ),
+            (inside, "Option", "if let\nc @ Some(_) = m.get_mut(&1) {}"),
+            (
+                target,
+                "get_mut",
+                "if let Some(c) = mm(&mut m)\n.get_mut(&1) {}",
+            ),
+            (
+                replaced,
+                "o",
+                "if let Some(c) =\no.get_mut(&{ o = h; 1 }) {}",
+            ),
             (of_map, "entry", "m\n.entry(1, 2).or_insert(2);"),
             (of_map, "get_mut", "m\n.get_mut(&1).unwrap_or(&mut 1);"),
             (of_map, "get_mut", "m\n.get_mut(&1).unwrap(1);"),

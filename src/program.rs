@@ -786,6 +786,7 @@ pub(crate) enum Access<A> {
     OrInserted(A),
     OrInsertedBy(A),
     Unwrapped(Option<A>),
+    IfAny,
 }
 
 impl<A> Access<A> {
@@ -794,7 +795,7 @@ impl<A> Access<A> {
             Access::OrInserted(argument)
             | Access::OrInsertedBy(argument)
             | Access::Unwrapped(Some(argument)) => Some(argument),
-            Access::Unwrapped(None) => None,
+            Access::Unwrapped(None) | Access::IfAny => None,
         }
     }
 
@@ -803,6 +804,7 @@ impl<A> Access<A> {
             Access::OrInserted(value) => Access::OrInserted(value),
             Access::OrInsertedBy(function) => Access::OrInsertedBy(function),
             Access::Unwrapped(message) => Access::Unwrapped(message.as_ref()),
+            Access::IfAny => Access::IfAny,
         }
     }
 
@@ -811,6 +813,7 @@ impl<A> Access<A> {
             Access::OrInserted(value) => Access::OrInserted(change(value)),
             Access::OrInsertedBy(function) => Access::OrInsertedBy(change(function)),
             Access::Unwrapped(message) => Access::Unwrapped(message.map(change)),
+            Access::IfAny => Access::IfAny,
         }
     }
 }

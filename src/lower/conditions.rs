@@ -162,6 +162,19 @@ impl<'a, 'd> Lowering<'a, 'd> {
         }
     }
 
+    fn needs_variable(&self, value: &Expr<Type>, bound: &Bound) -> bool {
+        let opened = match &value.kind {
+            Kind::Dereference(operand) => &operand.kind,
+            _ => return false,
+        };
+        let mut in_place = bound.in_place.iter().map(|(local, _)| *local);
+        in_place.any(|bound| match opened {
+            Kind::Local(local) => bound == *local && self.is_copy(bound),
+            Kind::MutableBorrow(Lent::Place(place)) => bound == place.root.local(),
+            _ => false,
+        })
+    }
+
     fn is_known_with(
         &mut self,
         check: &Check,
@@ -174,6 +187,7 @@ impl<'a, 'd> Lowering<'a, 'd> {
                 Checked::Matches(MatchedValue { value, cases }) => {
                     let is_boxed = |part: &go::Expr| matches!(part, go::Expr::Unboxed(_));
                     is_place(value)
+                        && !self.needs_variable(value, &check.bound)
                         && !(has_variant(cases) && self.value(value).value.any(&is_boxed))
                 }
             }

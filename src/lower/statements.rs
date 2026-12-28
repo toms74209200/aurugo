@@ -1,6 +1,6 @@
 use crate::go;
 use crate::lower::matching::impossible;
-use crate::lower::places::{Closing, Taken, value_of_a_map};
+use crate::lower::places::{Closing, Taken, Used, value_of_a_map};
 use crate::lower::{Form, Lifted, Lowering, converted, form, is_changing, ty};
 use crate::names::Package;
 use crate::primitive::{Integer, Logical, Operator};
@@ -153,8 +153,8 @@ impl Lowering<'_, '_> {
                 let (name, statements, closing) = match init {
                     Some(init) if let Some(place) = value_of_a_map(init) => {
                         let name = self.scope.introduce(name);
-                        let (statements, closing) = self.copied_from_map(place, &name);
-                        (name, statements, closing)
+                        let (copied, closing) = self.copied_from_map(place, Used::Named(&name));
+                        (name, copied.before, closing)
                     }
                     Some(init) => {
                         let ((name, statements), after) =

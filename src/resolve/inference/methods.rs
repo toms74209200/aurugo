@@ -165,7 +165,7 @@ impl<'a> Inference<'a> {
         let read_before = self.reads.len();
         let receiver = match (&receiver.kind, MethodOfRange::named(name)) {
             (syntax::Kind::Range(_), None) => self.source(receiver)?.into(),
-            _ if let Some(entry) = Entry::new(receiver, method) => {
+            _ if let Some(entry) = Entry::new(receiver, Some(method)) => {
                 let of = self.receiver(entry.of)?;
                 if let Some(slots) = self.in_map(&of) {
                     let lent = self.value_lent((of, slots), &entry, method, arguments)?;
@@ -180,7 +180,7 @@ impl<'a> Inference<'a> {
         self.method_on((receiver, read_before), method, arguments, expected)
     }
 
-    fn method_on(
+    pub(super) fn method_on(
         &mut self,
         (receiver, read_before): (Unsettled, usize),
         method: &syntax::Segment,

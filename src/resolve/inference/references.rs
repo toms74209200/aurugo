@@ -683,6 +683,7 @@ mod tests {
                 "d",
                 "let mut b; { let e = d.get_mut(&1).unwrap(); let n = &mut e.n; b = move || *n += 1; }\nd = g; b();",
             ),
+            ("a", "if let Some(b) = a.get_mut(&1) {\na = c; *b = 1; }"),
             (
                 "d",
                 "let b = &mut d.get_mut(&1).unwrap().n; if e {\nd = g; } else { *b = 1; }",
