@@ -22,7 +22,7 @@ pub struct Tally {
     pub rightly_refused: u64,
     pub refused_alike: u64,
     pub refused_unseen: u64,
-    pub ranges: u64,
+    pub plain_loops: u64,
     pub helpers: BTreeSet<&'static str>,
     pub accepted_parts: BTreeSet<Part>,
     pub refused_parts: BTreeMap<Part, String>,
@@ -43,7 +43,7 @@ impl Tally {
             rightly_refused: self.rightly_refused + other.rightly_refused,
             refused_alike: self.refused_alike + other.refused_alike,
             refused_unseen: self.refused_unseen + other.refused_unseen,
-            ranges: self.ranges + other.ranges,
+            plain_loops: self.plain_loops + other.plain_loops,
             differences: shortest(self.differences, other.differences),
             unread: shortest(self.unread, other.unread),
             ..self

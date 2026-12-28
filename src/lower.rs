@@ -2700,6 +2700,29 @@ mod tests {
                     shared.chain([option, iterator, pair]).collect()
                 },
             ),
+            ("fn f(a: Vec<u8>) { a.iter().step_by(2).next(); }", {
+                let helpers = [
+                    HelperName::IterSlice,
+                    HelperName::StepByIter,
+                    HelperName::StepOf,
+                ];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                shared.chain([option, iterator]).collect()
+            }),
+            ("fn f(a: Vec<u8>) { a.iter().step_by(2).next_back(); }", {
+                let helpers = [
+                    HelperName::IterSlice,
+                    HelperName::StepByIter,
+                    HelperName::StepOf,
+                    HelperName::NextBack,
+                    HelperName::LenOf,
+                ];
+                let lengths = [Length::Slice, Length::Spaced].map(Shared::Length);
+                let backs = [Back::Slice, Back::Spaced].map(Shared::Back);
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let shared = shared.chain(lengths).chain(backs);
+                shared.chain([option, iterator]).collect()
+            }),
             ("fn f() { let a = 0..Some(1).unwrap(); }", {
                 let unwrap_option = Shared::Helper(HelperName::UnwrapOption);
                 vec![option, range, unwrap_option]
@@ -2752,6 +2775,26 @@ mod tests {
             ("fn f(a: &mut std::ops::RangeFrom<u8>) { a.next(); }", {
                 let lend_from = Shared::Helper(HelperName::LendFrom);
                 vec![option, iterator, from, Shared::Integer, lend_from, add]
+            }),
+            ("fn f(a: u8) { (0..a).step_by(2).next_back(); }", {
+                let helpers = [
+                    HelperName::IterRangeBy,
+                    HelperName::IterInclusiveBy,
+                    HelperName::LastInSteps,
+                    HelperName::StepOf,
+                    HelperName::NextBack,
+                    HelperName::LenOf,
+                ];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let methods = [Shared::Length(Length::RangeBy), Shared::Back(Back::RangeBy)];
+                let types = [option, iterator, Shared::Integer];
+                shared.chain(types).chain(methods).collect()
+            }),
+            ("fn f(a: u8) { (a..).step_by(2).next(); }", {
+                let helpers = [HelperName::IterFromBy, HelperName::StepOf];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, Shared::Integer, add];
+                shared.chain(types).collect()
             }),
             ("fn f(a: u8) { (0..=a).len(); }", {
                 let helpers = [HelperName::IterInclusive, HelperName::LenOf];

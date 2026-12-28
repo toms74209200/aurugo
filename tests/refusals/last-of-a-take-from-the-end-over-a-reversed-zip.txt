@@ -1,1 +1,1 @@
-line 6: unsupported: take from the end over a reversed zip that is asked at its end by `last`
+line 6: unsupported: take from the end over a reversed zip or step_by that is asked at its end by `last`

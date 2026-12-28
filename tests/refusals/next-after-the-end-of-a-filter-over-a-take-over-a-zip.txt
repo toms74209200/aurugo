@@ -1,1 +1,1 @@
-line 4: unsupported: skip or take over a zip or map_while that is asked after its end by `next`
+line 4: unsupported: skip, step_by or take over a zip or map_while that is asked after its end by `next`

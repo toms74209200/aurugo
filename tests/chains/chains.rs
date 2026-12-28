@@ -6,8 +6,8 @@ use std::rc::Rc;
 use crate::helpers::{
     Iterate, Next, chain_iter, enumerate_iter, filter_iter, filter_map_iter, flatten_iter,
     fuse_iter, inspect_iter, iter_from, iter_inclusive, iter_option, iter_range, iter_slice,
-    map_iter, map_while_iter, rev_iter, skip_iter, skip_while_iter, take_iter, take_while_iter,
-    zip_indexed, zip_iter,
+    map_iter, map_while_iter, rev_iter, skip_iter, skip_while_iter, step_by_iter, take_iter,
+    take_while_iter, zip_indexed, zip_iter,
 };
 use crate::library::{Element, Std, Variable};
 use crate::world::{COUNTS, Count, Place, Value, World, list_in, option_in, paired};
@@ -129,6 +129,13 @@ impl<S: Side> Go<S> {
                 let start = Node::Start(helper, Rc::clone(start));
                 Ok(wrapping.around(Go(Rc::new(start))))
             }
+            Node::Stepped(source, step)
+                if step.helper == "stepByIter"
+                    && matches!(*source.0, Node::Start("iterInclusive", _)) =>
+            {
+                let wrapping = Wrapping::before("iterInclusiveBy", written)?;
+                Ok(wrapping.around(Go(Rc::clone(&self.0))))
+            }
             Node::Stepped(source, step) => {
                 let GoStep {
                     helper,
@@ -202,18 +209,19 @@ impl<S: Side> Go<S> {
         }
     }
 
-    pub fn is_range_of_a_slice(&self) -> bool {
+    pub fn names_in_a_plain_loop(&self) -> Option<&'static [&'static str]> {
         match &*self.0 {
-            Node::Start("iterSlice", _) => true,
+            Node::Start("iterSlice", _) => Some(&[]),
             Node::Stepped(source, step) => match (step.helper, &*source.0) {
-                ("enumerateIter" | "revIter", Node::Start("iterSlice", _)) => true,
+                ("enumerateIter" | "revIter", Node::Start("iterSlice", _)) => Some(&[]),
+                ("stepByIter", Node::Start("iterInclusive", _)) => Some(&["i", "stepOf"]),
                 ("revIter", Node::Stepped(source, step)) => {
-                    step.helper == "enumerateIter"
-                        && matches!(*source.0, Node::Start("iterSlice", _))
+                    let is_slice = matches!(*source.0, Node::Start("iterSlice", _));
+                    (step.helper == "enumerateIter" && is_slice).then_some(&[])
                 }
-                _ => false,
+                _ => None,
             },
-            Node::Start(..) | Node::Fused(_) => false,
+            Node::Start(..) | Node::Fused(_) => None,
         }
     }
 }
@@ -514,6 +522,17 @@ fn taken(place: Place, count: Count) -> Step {
         move |it, world| it.adapted(|it| it.take(world.count(count, place))),
         GoStep::alone("takeIter", move |source, world| {
             take_iter(source, world.count(count, place))
+        }),
+    )
+    .asked(Ends::if_counted)
+}
+
+fn spaced(place: Place, step: Count) -> Step {
+    Step::new(
+        called(format!("step_by({})", step.rust(place))),
+        move |it, world| it.adapted(|it| it.step_by(world.step(step, place))),
+        GoStep::alone("stepByIter", move |source, world| {
+            step_by_iter(source, world.step(step, place))
         }),
     )
     .asked(Ends::if_counted)
@@ -897,6 +916,7 @@ pub fn frequent() -> Vec<Adapter> {
         of_any(|place| chained_before(nothing(place + 1))),
         of_any(|place| chained_after(nothing(place + 1))),
         of_any(|place| chained_after(dropped(place + 1))),
+        of_any(|place| spaced(place, Count::Two)),
     ];
     let skips = COUNTS.map(|count| of_any(move |place| skipped(place, count)));
     let takes = COUNTS.map(|count| of_any(move |place| taken(place, count)));
@@ -920,6 +940,8 @@ pub fn rare() -> Vec<Adapter> {
         of_values(|place| zipped_before(others_shown(place + 1))),
         of_values(|place| zipped_after(others_shown(place + 1))),
         of_any(|place| chained_before(dropped(place + 1))),
+        of_any(|place| spaced(place, Count::One)),
+        of_any(|place| spaced(place, Count::Any)),
     ];
     let parts: [fn(Place) -> OverSource; 5] = [
         |place| dropped(place).with(skipped(place + 2, Count::Two)),

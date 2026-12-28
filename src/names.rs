@@ -424,6 +424,10 @@ names_of_go!(
         IterRangeOf "iterRangeOf",
         IterInclusiveOf "iterInclusiveOf",
         IterFrom "iterFrom",
+        IterRangeBy "iterRangeBy",
+        IterInclusiveBy "iterInclusiveBy",
+        IterFromBy "iterFromBy",
+        LastInSteps "lastInSteps",
         LendRange "lendRange",
         LendFrom "lendFrom",
         IterRunesFrom "iterRunesFrom",
@@ -443,6 +447,8 @@ names_of_go!(
         ChainIter "chainIter",
         SkipIter "skipIter",
         TakeIter "takeIter",
+        StepByIter "stepByIter",
+        StepOf "stepOf",
         CountIter "countIter",
         LastIter "lastIter",
         NthIter "nthIter",
@@ -497,6 +503,10 @@ impl HelperName {
             | HelperName::IterRangeOf
             | HelperName::IterInclusiveOf
             | HelperName::IterFrom
+            | HelperName::IterRangeBy
+            | HelperName::IterInclusiveBy
+            | HelperName::IterFromBy
+            | HelperName::LastInSteps
             | HelperName::LendRange
             | HelperName::LendFrom
             | HelperName::DebugInteger => true,
@@ -692,6 +702,8 @@ impl HelperName {
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::StepByIter
+            | HelperName::StepOf
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter
@@ -748,6 +760,10 @@ impl HelperName {
             HelperName::IterRangeOf => &[HelperName::IterRange],
             HelperName::IterInclusiveOf => &[HelperName::IterInclusive],
             HelperName::ZipIndexed => &[HelperName::LenOf],
+            HelperName::StepByIter | HelperName::LastInSteps => &[HelperName::StepOf],
+            HelperName::IterInclusiveBy => &[HelperName::LastInSteps],
+            HelperName::IterRangeBy => &[HelperName::IterInclusiveBy],
+            HelperName::IterFromBy => &[HelperName::StepOf, HelperName::Add],
             HelperName::RevIter => &[HelperName::NextBack],
             HelperName::RpositionIter => &[HelperName::LenOf, HelperName::NextBack],
             HelperName::ProductIter => &[HelperName::Mul],
@@ -949,6 +965,7 @@ impl HelperName {
             | HelperName::ChainIter
             | HelperName::SkipIter
             | HelperName::TakeIter
+            | HelperName::StepOf
             | HelperName::FlattenIter
             | HelperName::IterOption
             | HelperName::FuseIter

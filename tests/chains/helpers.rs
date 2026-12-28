@@ -22,7 +22,7 @@ impl<F: FnMut() -> Option<Value>> Iterate for F {
     }
 }
 
-pub const MIRRORED: [(&str, u64); 64] = [
+pub const MIRRORED: [(&str, u64); 72] = [
     ("Option", 0xd0dc_994b_4d44_7db7),
     ("Iterator", 0x9df7_23f3_2257_bf08),
     ("Tuple2", 0x3941_781a_3c5e_d9d0),
@@ -32,6 +32,8 @@ pub const MIRRORED: [(&str, u64); 64] = [
     ("iterSlice", 0xca33_789a_6fb4_2c35),
     ("iterRange", 0x3e53_61e6_b53c_23d9),
     ("iterInclusive", 0x4885_5fc7_7ae5_b055),
+    ("iterInclusiveBy", 0x338d_e2ad_74a0_d794),
+    ("lastInSteps", 0xedfa_fea2_9243_44cc),
     ("iterFrom", 0x6f1c_b32c_a375_f9fc),
     ("add", 0x7efb_037c_e24e_9772),
     ("iterOption", 0x0900_0deb_1436_d64a),
@@ -46,6 +48,8 @@ pub const MIRRORED: [(&str, u64); 64] = [
     ("chainIter", 0x40ea_5c13_40bc_b029),
     ("skipIter", 0xc45a_07d8_9120_49c9),
     ("takeIter", 0x90f0_4ab0_bd01_ad25),
+    ("stepByIter", 0xbc38_a7ad_f91d_ea23),
+    ("stepOf", 0x45bf_552b_6b00_c11f),
     ("flattenIter", 0x93bd_e563_27d8_42c6),
     ("fuseIter", 0x0bf8_fc11_d021_5042),
     ("revIter", 0x321a_81f5_cecc_bb2d),
@@ -53,6 +57,7 @@ pub const MIRRORED: [(&str, u64); 64] = [
     ("nextBackOfSliceIter", 0x390b_e8db_fe54_9b97),
     ("nextBackOfRangeIter", 0xec91_3117_bf93_579d),
     ("nextBackOfInclusiveIter", 0xeb17_8561_1faa_2767),
+    ("nextBackOfRangeByIter", 0x348d_c64a_c327_22df),
     ("nextBackOfOptionIter", 0x0311_279f_f639_1786),
     ("nextBackOfMappedIter", 0x3a53_93c3_7f85_b1b0),
     ("nextBackOfInspectedIter", 0xe951_439f_b39c_8707),
@@ -65,12 +70,15 @@ pub const MIRRORED: [(&str, u64); 64] = [
     ("lenOfSliceIter", 0xfeeb_81fc_754a_28b6),
     ("lenOfRangeIter", 0xdcb4_684d_de0b_1312),
     ("lenOfInclusiveIter", 0xad52_d744_6c75_dfbc),
+    ("lenOfRangeByIter", 0xed56_d8ce_2add_7869),
     ("lenOfMappedIter", 0x1aea_244f_e80c_380b),
     ("lenOfInspectedIter", 0xc8c4_1f24_4cd6_dec8),
     ("lenOfReversedIter", 0x9a11_ffe6_2bd6_c0d1),
     ("lenOfEnumeratedIter", 0x46f5_d0ea_fd27_4efb),
     ("lenOfSkippedIter", 0x57c1_1b1a_277e_ded5),
     ("lenOfTakenIter", 0xae1d_97de_2379_48a9),
+    ("lenOfSpacedIter", 0x7803_aa8d_ef71_bb6b),
+    ("nextBackOfSpacedIter", 0xc63b_f303_3a55_0f30),
     ("lenOfZippedIter", 0xf267_e285_552b_a9f4),
     ("zipIndexed", 0x8cc1_b279_fbd8_5117),
     ("nextBackOfEnumeratedIter", 0xedc0_4881_5d76_86f2),
@@ -541,6 +549,51 @@ impl Iterate for TakenIter {
 
 pub fn take_iter(source: Next, count: usize) -> Next {
     Box::new(TakenIter { source, count })
+}
+
+struct SpacedIter {
+    source: Next,
+    step: usize,
+    between: usize,
+}
+
+impl Iterate for SpacedIter {
+    fn next(&mut self) -> Option<Value> {
+        let between = std::mem::replace(&mut self.between, self.step - 1);
+        for _ in 0..between {
+            self.source.next()?;
+        }
+        self.source.next()
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        let left = self.source.len();
+        let behind = match left > self.between {
+            true => (left - self.between - 1) % self.step,
+            false => left,
+        };
+        for _ in 0..behind {
+            self.source.next_back();
+        }
+        self.source.next_back()
+    }
+
+    fn len(&self) -> usize {
+        let left = self.source.len();
+        match left > self.between {
+            true => (left - self.between - 1) / self.step + 1,
+            false => 0,
+        }
+    }
+}
+
+pub fn step_by_iter(source: Next, step: usize) -> Next {
+    let between = 0;
+    Box::new(SpacedIter {
+        source,
+        step,
+        between,
+    })
 }
 
 struct FlattenedIter<F> {

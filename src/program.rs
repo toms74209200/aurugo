@@ -1018,6 +1018,7 @@ pub(crate) enum AdapterWith {
     Chain,
     Skip,
     Take,
+    StepBy,
 }
 
 impl<A> Adapter<A> {

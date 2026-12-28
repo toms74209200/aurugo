@@ -305,13 +305,23 @@ pub(crate) enum Clause {
         counting: Counting,
         counter: LocalName,
         start: Expr,
-        end: CountEnd,
+        end: CountOperand,
         limit: CountLimit,
     },
+    Steps(Box<Steps>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum CountEnd {
+pub(crate) struct Steps {
+    pub(crate) counter: LocalName,
+    pub(crate) start: Expr,
+    pub(crate) end: CountOperand,
+    pub(crate) step: CountOperand,
+    pub(crate) limit: StepLimit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CountOperand {
     InPlace(Expr),
     Saved(LocalName, Expr),
 }
@@ -319,6 +329,14 @@ pub(crate) enum CountEnd {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CountLimit {
     Excluded,
+    Included,
+    IncludedExtreme { more: LocalName },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StepLimit {
+    Excluded,
+    ExcludedExtreme,
     Included,
     IncludedExtreme { more: LocalName },
 }
@@ -1100,11 +1118,13 @@ impl Display for SharedFile<'_> {
                 Length::Range => LENGTH_OF_RANGE,
                 Length::Inclusive => LENGTH_OF_INCLUSIVE,
                 Length::LentRange => LENGTH_OF_LENT_RANGE,
+                Length::RangeBy => LENGTH_OF_RANGE_BY,
                 Length::Mapped => LENGTH_OF_MAPPED,
                 Length::Enumerated => LENGTH_OF_ENUMERATED,
                 Length::Skipped => LENGTH_OF_SKIPPED,
                 Length::Zipped => LENGTH_OF_ZIPPED,
                 Length::Taken => LENGTH_OF_TAKEN,
+                Length::Spaced => LENGTH_OF_SPACED,
                 Length::Inspected => LENGTH_OF_INSPECTED,
                 Length::Reversed => LENGTH_OF_REVERSED,
             }),
@@ -1113,6 +1133,7 @@ impl Display for SharedFile<'_> {
                 Back::Range => BACK_OF_RANGE,
                 Back::Inclusive => BACK_OF_INCLUSIVE,
                 Back::LentRange => BACK_OF_LENT_RANGE,
+                Back::RangeBy => BACK_OF_RANGE_BY,
                 Back::Chars => BACK_OF_CHARS,
                 Back::CharIndices => BACK_OF_CHAR_INDICES,
                 Back::Split => BACK_OF_SPLIT,
@@ -1126,6 +1147,7 @@ impl Display for SharedFile<'_> {
                 Back::Enumerated => BACK_OF_ENUMERATED,
                 Back::Skipped => BACK_OF_SKIPPED,
                 Back::Taken => BACK_OF_TAKEN,
+                Back::Spaced => BACK_OF_SPACED,
                 Back::Zipped => BACK_OF_ZIPPED,
                 Back::Paired => BACK_OF_INDEXED_PAIRS,
                 Back::Fused => BACK_OF_FUSED,
@@ -1195,6 +1217,16 @@ func (it *lentRangeIter[T]) Len() uint {
 }
 ";
 
+const LENGTH_OF_RANGE_BY: &str = "
+// Len returns how many numbers are left.
+func (it *rangeByIter[T]) Len() uint {
+	if it.isDone {
+		return 0
+	}
+	return (uint(it.last)-uint(it.next))/it.step + 1
+}
+";
+
 const LENGTH_OF_MAPPED: &str = "
 // Len returns how many values are left.
 func (it mappedIter[T, U]) Len() uint {
@@ -1228,6 +1260,17 @@ const LENGTH_OF_TAKEN: &str = "
 // Len returns how many values are left up to the count.
 func (it *takenIter[T]) Len() uint {
 	return min(lenOf(it.source), it.count)
+}
+";
+
+const LENGTH_OF_SPACED: &str = "
+// Len returns how many values are left without those to pass over.
+func (it *spacedIter[T]) Len() uint {
+	left := lenOf(it.source)
+	if left <= it.between {
+		return 0
+	}
+	return (left-it.between-1)/it.step + 1
 }
 ";
 
@@ -1290,6 +1333,19 @@ func (it *lentRangeIter[T]) NextBack() Option[T] {
 	}
 	it.End--
 	return Some(it.End)
+}
+"#;
+
+const BACK_OF_RANGE_BY: &str = r#"
+// NextBack returns the last of the numbers that are left. After the only one it is done, as there may be none before it.
+func (it *rangeByIter[T]) NextBack() Option[T] {
+	if it.isDone {
+		return None[T]()
+	}
+	last := it.last
+	it.isDone = it.next == it.last
+	it.last -= T(it.step)
+	return Some(last)
 }
 "#;
 
@@ -1436,6 +1492,20 @@ func (it *takenIter[T]) NextBack() Option[T] {
 		nextBack(it.source)
 	}
 	it.count--
+	return nextBack(it.source)
+}
+"#;
+
+const BACK_OF_SPACED: &str = r#"
+// NextBack returns the last of the values that are left, after it passes over those behind it.
+func (it *spacedIter[T]) NextBack() Option[T] {
+	behind := lenOf(it.source)
+	if behind > it.between {
+		behind = (behind - it.between - 1) % it.step
+	}
+	for ; behind > 0; behind-- {
+		nextBack(it.source)
+	}
 	return nextBack(it.source)
 }
 "#;
@@ -3781,6 +3851,61 @@ func (it *fromIter[T]) Next() Option[T] {
 	return Some(next)
 }"#,
             ),
+            HelperName::IterRangeBy => (
+                "returns an iterator over start and each number that is step after the one before it, up to the one before end.",
+                r#"[T integer](start, end T, step uint) Iterator[T] {
+	return &rangeByIter[T]{next: start, last: lastInSteps(start, end-1, step), step: step, isDone: start >= end}
+}"#,
+            ),
+            HelperName::IterInclusiveBy => (
+                "returns an iterator over start and each number that is step after the one before it, up to end.",
+                r#"[T integer](start, end T, step uint) Iterator[T] {
+	return &rangeByIter[T]{next: start, last: lastInSteps(start, end, step), step: step, isDone: start > end}
+}
+
+type rangeByIter[T integer] struct {
+	next, last T
+	step       uint
+	isDone     bool
+}
+
+func (it *rangeByIter[T]) Next() Option[T] {
+	if it.isDone {
+		return None[T]()
+	}
+	next := it.next
+	it.isDone = it.next == it.last
+	it.next += T(it.step)
+	return Some(next)
+}"#,
+            ),
+            HelperName::LastInSteps => (
+                "returns the last number up to end that steps from start lead to. The distance between them may be too large for a uint of 32 bits.",
+                r#"[T integer](start, end T, step uint) T {
+	return end - T((uint64(end)-uint64(start))%uint64(stepOf(step)))
+}"#,
+            ),
+            HelperName::IterFromBy => (
+                "returns an iterator over start and each number that is step after the one before it, which panics when it would reach the largest of T.",
+                r#"[T integer](start T, step uint) Iterator[T] {
+	return &fromByIter[T]{start: start, step: stepOf(step)}
+}
+
+type fromByIter[T integer] struct {
+	start         T
+	step, between uint
+}
+
+func (it *fromByIter[T]) Next() Option[T] {
+	next := it.start + T(it.between)
+	if next < it.start || uint(next)-uint(it.start) != it.between {
+		panic("attempt to add with overflow")
+	}
+	it.start = add(next, 1)
+	it.between = it.step - 1
+	return Some(next)
+}"#,
+            ),
             HelperName::LendRange => (
                 "returns an iterator that takes its numbers out of r, so that r holds those that are left.",
                 r#"[T integer](r *Range[T]) Iterator[T] {
@@ -4146,6 +4271,37 @@ func (it *takenIter[T]) Next() Option[T] {
 	}
 	it.count--
 	return it.source.Next()
+}"#,
+            ),
+            HelperName::StepByIter => (
+                "returns an iterator over the first value and each that is step after the one before it. It passes over those between them when it is asked for the next.",
+                r#"[T any](it Iterator[T], step uint) Iterator[T] {
+	return &spacedIter[T]{source: it, step: stepOf(step)}
+}
+
+type spacedIter[T any] struct {
+	source        Iterator[T]
+	step, between uint
+}
+
+func (it *spacedIter[T]) Next() Option[T] {
+	between := it.between
+	it.between = it.step - 1
+	for ; between > 0; between-- {
+		if !it.source.Next().some {
+			return None[T]()
+		}
+	}
+	return it.source.Next()
+}"#,
+            ),
+            HelperName::StepOf => (
+                "returns step, and panics if it is 0.",
+                r#"(step uint) uint {
+	if step == 0 {
+		panic("assertion failed: step != 0")
+	}
+	return step
 }"#,
             ),
             HelperName::FlattenIter => (
@@ -5059,16 +5215,7 @@ impl Clause {
                 end,
                 limit,
             } => {
-                let (saved, end) = match end {
-                    CountEnd::InPlace(end) => {
-                        let depth = Depth::OUTSIDE.inside();
-                        let end = std::fmt::from_fn(|f| {
-                            end.write(f, Precedence::Sum, depth, Place::BeforeBlock)
-                        });
-                        (None, end.to_string())
-                    }
-                    CountEnd::Saved(name, value) => (Some((name, value)), name.to_string()),
-                };
+                let (saved, end) = end.read();
                 let more = match limit {
                     CountLimit::Excluded | CountLimit::Included => None,
                     CountLimit::IncludedExtreme { more } => Some((more, &Expr::Bool(true))),
@@ -5079,20 +5226,7 @@ impl Clause {
                     Counting::Down => [saved, from],
                 };
                 let variables = in_order_of_rust.into_iter().chain([more]).flatten();
-                let (names, values): (Vec<_>, Vec<_>) = variables.unzip();
-                let depth = match values.as_slice() {
-                    [_] => Depth::OUTSIDE,
-                    _ => Depth::OUTSIDE.inside(),
-                };
-                let names: Vec<String> = names.into_iter().map(LocalName::to_string).collect();
-                let values = values.into_iter().map(|value| {
-                    let value = std::fmt::from_fn(|f| {
-                        value.write(f, Precedence::Lowest, depth, Place::BeforeBlock)
-                    });
-                    value.to_string()
-                });
-                let values: Vec<String> = values.collect();
-                write!(f, "{} := {}; ", names.join(", "), values.join(", "))?;
+                write_variables(f, variables)?;
                 let (before, sign) = match counting {
                     Counting::Up => ("<", "+"),
                     Counting::Down => (">", "-"),
@@ -5111,8 +5245,76 @@ impl Clause {
                     ),
                 }
             }
+            Clause::Steps(steps) => steps.write(f),
         }
     }
+}
+
+impl Steps {
+    fn write(&self, f: &mut Formatter<'_>) -> Result {
+        let Steps {
+            counter,
+            start,
+            end,
+            step,
+            limit,
+        } = self;
+        let (saved_end, end) = end.read();
+        let (saved_step, step) = step.read();
+        let more = match limit {
+            StepLimit::Excluded | StepLimit::ExcludedExtreme | StepLimit::Included => None,
+            StepLimit::IncludedExtreme { more } => Some((more, &Expr::Bool(true))),
+        };
+        let variables = [Some((counter, start)), saved_end, saved_step, more];
+        write_variables(f, variables.into_iter().flatten())?;
+        match limit {
+            StepLimit::Excluded => write!(f, "{counter} < {end}; {counter} += {step} "),
+            StepLimit::ExcludedExtreme => write!(
+                f,
+                "{counter} < {end}; {counter} += {}({step}, {end}-{counter}) ",
+                Predeclared::Min
+            ),
+            StepLimit::Included => write!(f, "{counter} <= {end}; {counter} += {step} "),
+            StepLimit::IncludedExtreme { more } => write!(
+                f,
+                "{more} && {counter} <= {end}; {counter}, {more} = {counter}+{step}, {end}-{counter} >= {step} "
+            ),
+        }
+    }
+}
+
+impl CountOperand {
+    fn read(&self) -> (Option<(&LocalName, &Expr)>, String) {
+        match self {
+            CountOperand::InPlace(value) => {
+                let depth = Depth::OUTSIDE.inside();
+                let value = std::fmt::from_fn(|f| {
+                    value.write(f, Precedence::Sum, depth, Place::BeforeBlock)
+                });
+                (None, value.to_string())
+            }
+            CountOperand::Saved(name, value) => (Some((name, value)), name.to_string()),
+        }
+    }
+}
+
+fn write_variables<'a>(
+    f: &mut Formatter<'_>,
+    variables: impl Iterator<Item = (&'a LocalName, &'a Expr)>,
+) -> Result {
+    let (names, values): (Vec<_>, Vec<_>) = variables.unzip();
+    let depth = match values.as_slice() {
+        [_] => Depth::OUTSIDE,
+        _ => Depth::OUTSIDE.inside(),
+    };
+    let names: Vec<String> = names.into_iter().map(LocalName::to_string).collect();
+    let values = values.into_iter().map(|value| {
+        let value =
+            std::fmt::from_fn(|f| value.write(f, Precedence::Lowest, depth, Place::BeforeBlock));
+        value.to_string()
+    });
+    let values: Vec<String> = values.collect();
+    write!(f, "{} := {}; ", names.join(", "), values.join(", "))
 }
 
 fn write_cases<T: Display>(
@@ -7808,6 +8010,10 @@ func F() {
             (HelperName::IterSlice, "iterSlice"),
             (HelperName::IterRange, "iterRange"),
             (HelperName::IterInclusive, "iterInclusive"),
+            (HelperName::IterRangeBy, "iterRangeBy"),
+            (HelperName::IterInclusiveBy, "iterInclusiveBy"),
+            (HelperName::IterFromBy, "iterFromBy"),
+            (HelperName::LastInSteps, "lastInSteps"),
             (HelperName::IterRangeOf, "iterRangeOf"),
             (HelperName::IterInclusiveOf, "iterInclusiveOf"),
             (HelperName::IterFrom, "iterFrom"),
@@ -7828,6 +8034,8 @@ func F() {
             (HelperName::ChainIter, "chainIter"),
             (HelperName::SkipIter, "skipIter"),
             (HelperName::TakeIter, "takeIter"),
+            (HelperName::StepByIter, "stepByIter"),
+            (HelperName::StepOf, "stepOf"),
             (HelperName::FlattenIter, "flattenIter"),
             (HelperName::IterOption, "iterOption"),
             (HelperName::FuseIter, "fuseIter"),
@@ -8112,6 +8320,12 @@ func F() {
                 "*lentRangeIter[T]",
             ),
             (
+                Length::RangeBy,
+                "lenOfRangeByIter",
+                HelperName::IterInclusiveBy,
+                "*rangeByIter[T]",
+            ),
+            (
                 Length::Mapped,
                 "lenOfMappedIter",
                 HelperName::MapIter,
@@ -8140,6 +8354,12 @@ func F() {
                 "lenOfTakenIter",
                 HelperName::TakeIter,
                 "*takenIter[T]",
+            ),
+            (
+                Length::Spaced,
+                "lenOfSpacedIter",
+                HelperName::StepByIter,
+                "*spacedIter[T]",
             ),
             (
                 Length::Inspected,
@@ -8193,6 +8413,12 @@ func F() {
                 "nextBackOfLentRangeIter",
                 HelperName::LendRange,
                 "*lentRangeIter[T]",
+            ),
+            (
+                Back::RangeBy,
+                "nextBackOfRangeByIter",
+                HelperName::IterInclusiveBy,
+                "*rangeByIter[T]",
             ),
             (
                 Back::Chars,
@@ -8271,6 +8497,12 @@ func F() {
                 "nextBackOfTakenIter",
                 HelperName::TakeIter,
                 "*takenIter[T]",
+            ),
+            (
+                Back::Spaced,
+                "nextBackOfSpacedIter",
+                HelperName::StepByIter,
+                "*spacedIter[T]",
             ),
             (
                 Back::Zipped,
@@ -8723,10 +8955,39 @@ func F() {
             left: Box::new(Expr::Local(i.clone())),
             right: Box::new(Expr::Local(i.clone())),
         };
-        let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
-        let saved = || CountEnd::Saved(end.clone(), half());
+        let in_place = || CountOperand::InPlace(Expr::Local(end.clone()));
+        let saved = || CountOperand::Saved(end.clone(), half());
         let extreme = || CountLimit::IncludedExtreme { more: more.clone() };
+        let steps = |end, step, limit| {
+            Clause::Steps(Box::new(Steps {
+                counter: i.clone(),
+                start: half(),
+                end,
+                step,
+                limit,
+            }))
+        };
         let cases = [
+            (
+                steps(in_place(), in_place(), StepLimit::Excluded),
+                "for i := i / 2; i < end; i += end {",
+            ),
+            (
+                steps(saved(), in_place(), StepLimit::ExcludedExtreme),
+                "for i, end := i/2, i/2; i < end; i += min(end, end-i) {",
+            ),
+            (
+                steps(in_place(), in_place(), StepLimit::Included),
+                "for i := i / 2; i <= end; i += end {",
+            ),
+            (
+                steps(
+                    in_place(),
+                    CountOperand::Saved(more.clone(), half()),
+                    StepLimit::IncludedExtreme { more: more.clone() },
+                ),
+                "for i, more, more := i/2, i/2, true; more && i <= end; i, more = i+more, end-i >= more {",
+            ),
             (Clause::Endless, "for {"),
             (Clause::While(half()), "for i / 2 {"),
             (range(None), "for range i / 2 {"),
@@ -8740,15 +9001,15 @@ func F() {
                 "for i := i / 2; i <= end; i++ {",
             ),
             (
-                count(CountEnd::InPlace(half()), CountLimit::Excluded),
+                count(CountOperand::InPlace(half()), CountLimit::Excluded),
                 "for i := i / 2; i < i/2; i++ {",
             ),
             (
-                count(CountEnd::InPlace(empty), CountLimit::Excluded),
+                count(CountOperand::InPlace(empty), CountLimit::Excluded),
                 "for i := i / 2; i < (S{}); i++ {",
             ),
             (
-                count(CountEnd::InPlace(equal), CountLimit::Excluded),
+                count(CountOperand::InPlace(equal), CountLimit::Excluded),
                 "for i := i / 2; i < (i == i); i++ {",
             ),
             (

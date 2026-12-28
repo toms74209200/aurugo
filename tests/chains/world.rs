@@ -106,12 +106,20 @@ impl World {
     }
 
     pub fn count(&self, count: Count, place: Place) -> usize {
+        self.count_of(count, place, [0, 1, 2, 4])
+    }
+
+    pub fn step(&self, step: Count, place: Place) -> usize {
+        self.count_of(step, place, [1, 2, 3, 5])
+    }
+
+    fn count_of(&self, count: Count, place: Place, any: [usize; 4]) -> usize {
         match count {
             Count::Zero => 0,
             Count::One => 1,
             Count::Two => 2,
             Count::Any => {
-                let count = [0, 1, 2, 4][self.drawn(place, COUNT) as usize % 4];
+                let count = any[self.drawn(place, COUNT) as usize % 4];
                 self.input.borrow_mut().push(Input::Count(place, count));
                 count
             }

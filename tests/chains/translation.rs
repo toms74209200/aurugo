@@ -14,12 +14,12 @@ type Failure = Box<dyn std::error::Error>;
 const REFUSALS: [&str; 11] = [
     "zip or map_while that is asked at its end twice by",
     "take that may give no values over a skip, take, flat_map or flatten before",
-    "skip or take over a zip or map_while that is asked after its end by",
-    "&mut of a skip or take over a zip or map_while before",
+    "skip, step_by or take over a zip or map_while that is asked after its end by",
+    "&mut of a skip, step_by or take over a zip or map_while before",
     "&mut of a take or enumerate over a zip or map_while before",
-    "take from the end over a reversed zip that is asked at its end by",
+    "take from the end over a reversed zip or step_by that is asked at its end by",
     "take or skip that may give no values and is asked by number from its end by",
-    "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+    "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
     "closure before a skip or zip inside a zip before",
     "closure before a skip that precedes",
     "range without an end in a zip that is asked one time less by",
@@ -32,7 +32,7 @@ pub struct Translator {
 
 pub enum Verdict<M> {
     Refused,
-    RangeOfASlice,
+    PlainLoop,
     Modelled {
         model: M,
         helpers: BTreeSet<&'static str>,
@@ -61,7 +61,7 @@ impl<'a, C: Chain> Translated<'a, C> {
         let start = self.start.map(|start| start.verdict(translator));
         let verdict = match start.transpose()? {
             Some(Verdict::Refused) => Verdict::Refused,
-            Some(Verdict::RangeOfASlice | Verdict::Modelled { .. }) | None => {
+            Some(Verdict::PlainLoop | Verdict::Modelled { .. }) | None => {
                 translator.verdict(&self.program)?
             }
         };
@@ -122,8 +122,10 @@ impl Translator {
             functions.chain(["i"]).find(|function| *function == name)
         });
         let names: Vec<_> = names.collect();
-        if names.is_empty() && program.is_range_of_a_slice() {
-            return Ok(Verdict::RangeOfASlice);
+        if let Some(plain) = program.names_in_a_plain_loop()
+            && names.iter().all(|name| plain.contains(name))
+        {
+            return Ok(Verdict::PlainLoop);
         }
         let model = program.written(&mut names.into_iter().peekable());
         let model = model.map_err(|Drift { modelled, written }| {

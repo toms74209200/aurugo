@@ -1,1 +1,1 @@
-line 5: unsupported: take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by `next`
+line 5: unsupported: step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by `next`

@@ -28,7 +28,7 @@ pub trait Chain {
         written: &mut Written,
     ) -> Result<Self::Model, Drift>;
     fn run_go(&self, model: &Self::Model, used: &Use, resumed: &Self::Resumed, world: &Rc<World>);
-    fn is_range_of_a_slice(&self) -> bool;
+    fn names_in_a_plain_loop(&self) -> Option<&'static [&'static str]>;
 }
 
 fn use_written<S: Side>(go: &Go<S>, used: &Use, written: &mut Written) -> Result<Go<S>, Drift> {
@@ -58,8 +58,8 @@ impl Chain for OverSource {
         (used.go)(model.start(world), world);
     }
 
-    fn is_range_of_a_slice(&self) -> bool {
-        self.go.is_range_of_a_slice()
+    fn names_in_a_plain_loop(&self) -> Option<&'static [&'static str]> {
+        self.go.names_in_a_plain_loop()
     }
 }
 
@@ -158,8 +158,8 @@ impl Chain for OverLent {
         resumed.iter().for_each(|ask| (ask.go)(&mut it, world));
     }
 
-    fn is_range_of_a_slice(&self) -> bool {
-        false
+    fn names_in_a_plain_loop(&self) -> Option<&'static [&'static str]> {
+        None
     }
 }
 
@@ -211,7 +211,10 @@ impl<C: Chain> Program<'_, C> {
         }
     }
 
-    pub fn is_range_of_a_slice(&self) -> bool {
-        self.used.before == ["valuesOf"] && self.chain.is_range_of_a_slice()
+    pub fn names_in_a_plain_loop(&self) -> Option<&'static [&'static str]> {
+        match self.used.before == ["valuesOf"] {
+            true => self.chain.names_in_a_plain_loop(),
+            false => None,
+        }
     }
 }

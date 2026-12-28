@@ -91,6 +91,14 @@ impl Follows {
         }
     }
 
+    pub(crate) fn spaced(self) -> Self {
+        let after_end = self.after_end();
+        Follows {
+            from_both_ends: self.from_both_ends.max(after_end),
+            at_end: self.at_end.each(AtEnd::spaced_from_end),
+        }
+    }
+
     pub(crate) fn zipped(self, right: Self, way: Way) -> Self {
         Follows {
             at_end: (self.at_end).with(&right.at_end, |left, right| {
@@ -200,6 +208,7 @@ mod tests {
                     "S.take(n).skip(1).rev()\n.nth(0);",
                     "S.take(n).skip(1).rev()\n.nth(1);",
                     "S.zip(v).take(2).rev()\n.nth(1);",
+                    "S.step_by(2).take(2).rev()\n.nth(1);",
                     "S.rev().zip(v).rev().take(2).rev()\n.nth(1);",
                     "S.zip(v).rev().take(2).rev()\n.nth(1);",
                     "S.take(n).chain(v).rev()\n.nth(0);",
@@ -224,15 +233,16 @@ mod tests {
                 ],
             ),
             (
-                "take from the end over a reversed zip that is asked at its end by",
+                "take from the end over a reversed zip or step_by that is asked at its end by",
                 "count",
                 vec![
                     "S.zip(v).rev().take(2).rev()\n.count();",
+                    "S.step_by(2).rev().take(2).rev()\n.count();",
                     "S.zip(v).rev().take(2).rev().take(2)\n.count();",
                 ],
             ),
             (
-                "take from the end over a reversed zip that is asked at its end by",
+                "take from the end over a reversed zip or step_by that is asked at its end by",
                 "next_back",
                 vec![
                     "S.zip(v).rev().take(2).filter(|x| true)\n.next_back();",
@@ -242,12 +252,12 @@ mod tests {
                 ],
             ),
             (
-                "take from the end over a reversed zip that is asked at its end by",
+                "take from the end over a reversed zip or step_by that is asked at its end by",
                 "last",
                 vec!["S.zip(v).rev().take(2).rev()\n.last();"],
             ),
             (
-                "take from the end over a reversed zip that is asked at its end by",
+                "take from the end over a reversed zip or step_by that is asked at its end by",
                 "fold",
                 vec!["S.zip(v).rev().take(2).rev()\n.fold(0, |a, b| a);"],
             ),
@@ -279,13 +289,15 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "rev",
                 vec![
                     "let mut i = S.zip(v).take(3); i.next(); i\n.rev();",
                     "let mut i = S.zip(v).rev().flat_map(|x| v); i.by_ref()\n.rev();",
                     "let mut i = S.zip(v).take(3); for x in &mut i {} i\n.rev();",
                     "let mut i = S.zip(v).take(3); (&mut i)\n.rev();",
+                    "let mut i = S.take(3).step_by(2); (&mut i)\n.rev();",
+                    "let mut i = S.zip(v).take(3).enumerate().step_by(2); (&mut i)\n.rev();",
                     "let mut i = S.zip(v).take(3).rev(); i.next(); i\n.rev();",
                     "let mut i = S.zip(v).take(3).rev().rev(); i.by_ref()\n.rev();",
                     "let mut i = v.iter().chain(S.skip(1)); i.by_ref()\n.rev();",
@@ -310,7 +322,7 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "next_back",
                 vec![
                     "let mut i = S.zip(v).take(3); i.next(); i\n.next_back();",
@@ -325,7 +337,7 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "nth_back",
                 vec![
                     "let mut i = v.iter().chain(S.skip(1)); i.next(); i\n.nth_back(1);",
@@ -333,7 +345,7 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "rfind",
                 vec![
                     "let mut i = v.iter().chain(S.skip(1)); i.next(); i\n.rfind(|x| true);",
@@ -341,7 +353,7 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "rposition",
                 vec![
                     "let mut i = S.skip(1).take(3); i.next(); i\n.rposition(|x| true);",
@@ -349,7 +361,7 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "rfold",
                 vec![
                     "let mut i = v.iter().chain(S.skip(1)); i.next(); i\n.rfold(0, |a, x| a);",
@@ -357,7 +369,7 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "next",
                 vec![
                     "let mut i = S.zip(v).take(3); i.next_back(); i\n.next();",
@@ -372,29 +384,29 @@ mod tests {
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "nth",
                 vec!["let mut i = v.iter().chain(S.skip(1)); i.next_back(); i\n.nth(1);"],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "position",
                 vec![
                     "let mut i = v.iter().chain(S.skip(1)); i.next_back(); i\n.position(|x| true);",
                 ],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "map",
                 vec!["let mut i = S.zip(v).take(3); i.next_back(); i\n.map(|x| x);"],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "for",
                 vec!["let mut i = S.zip(v).take(3); i.next_back(); for x in\ni {}"],
             ),
             (
-                "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
+                "step_by, take, chain, flat_map or flatten over a skip, step_by, take or zip that is asked from both ends by",
                 "extend",
                 vec![
                     "let mut i = S.zip(v).take(3); let mut w = Vec::new(); i.next_back(); w\n.extend(i);",
@@ -408,13 +420,23 @@ mod tests {
                     "S.take(n)\n.nth_back(1);",
                     "S.take(0)\n.nth_back(0);",
                     "S.zip(v).take(2)\n.nth_back(1);",
+                    "S.take(n).step_by(1)\n.nth_back(0);",
                     "let mut i = S.take(n); i\n.nth_back(1);",
                 ],
             ),
             (
                 "take or skip that may give no values and is asked by number from its end by",
+                "step_by",
+                vec!["S.take(1).rev()\n.step_by(2);"],
+            ),
+            (
+                "take or skip that may give no values and is asked by number from its end by",
                 "next_back",
-                vec!["S.take(n).take(1)\n.next_back();"],
+                vec![
+                    "S.take(n).take(1)\n.next_back();",
+                    "S.take(n).step_by(2)\n.next_back();",
+                    "S.zip(v).take(2).step_by(2)\n.next_back();",
+                ],
             ),
             (
                 "take or skip that may give no values and is asked by number from its end by",
@@ -493,6 +515,14 @@ mod tests {
         let cases = [
             "S.enumerate().rev().nth(n);",
             "S.zip(S).rev().nth(n);",
+            "S.step_by(2).rev().nth(n);",
+            "S.step_by(2).take(2).rev().next();",
+            "S.step_by(2).rev().rev().take(2).count();",
+            "v.iter().step_by(2).rev().take(2).rev().count();",
+            "S.take(2).step_by(2).rev();",
+            "S.take(2).step_by(1).rev().nth(2);",
+            "let mut i = S.step_by(2).flat_map(|x| vec![x]); i.by_ref().rev();",
+            "let mut i = v.iter().take(3).step_by(2); i.by_ref().rev();",
             "S.zip(S).rev().skip(n).count();",
             "S.zip(S).rev().skip(1).take(n).count();",
             "S.skip(n).rev().nth(n);",
