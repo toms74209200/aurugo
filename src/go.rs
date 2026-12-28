@@ -14,6 +14,7 @@ use crate::library::{
 };
 use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
+use crate::parsed::ParseError;
 use crate::primitive::{
     Ability, Bitwise, Counting, Derived, Direction, Division, Ending, Equality, Extreme, Float,
     Integer, Layout, Logical, Operator, Ordering, RangeKind, Sign, Stream, Units, Width,
@@ -1042,6 +1043,12 @@ impl Display for SharedFile<'_> {
                 RangeKind::Excluded => RANGE,
                 RangeKind::Included => RANGE_INCLUSIVE,
             }),
+            Shared::Library(LibraryType::ParseError(error)) => f.write_str(match error {
+                ParseError::Integer => PARSE_INT_ERROR,
+                ParseError::Float => PARSE_FLOAT_ERROR,
+                ParseError::Bool => PARSE_BOOL_ERROR,
+            }),
+            Shared::Library(LibraryType::IntErrorKind) => f.write_str(INT_ERROR_KIND),
             Shared::Library(library @ LibraryType::Tuple(size)) => {
                 let is = "is a tuple. Its parts are numbered from 0.";
                 writeln!(f, "\n// {library} {is}")?;
@@ -1694,6 +1701,67 @@ type RangeFrom[T any] struct {
 	Start T
 }
 ";
+
+const PARSE_INT_ERROR: &str = r#"
+// ParseIntError says why a text is no integer of the type sought.
+type ParseIntError struct {
+	Kind IntErrorKind
+}
+
+// Error returns the reason in the words of Rust.
+func (e ParseIntError) Error() string {
+	switch e.Kind {
+	case IntErrorKindEmpty:
+		return "cannot parse integer from empty string"
+	case IntErrorKindInvalidDigit:
+		return "invalid digit found in string"
+	case IntErrorKindPosOverflow:
+		return "number too large to fit in target type"
+	case IntErrorKindNegOverflow:
+		return "number too small to fit in target type"
+	default:
+		return "number would be zero for non-zero type"
+	}
+}
+"#;
+
+const INT_ERROR_KIND: &str = "
+// IntErrorKind is a reason why a text is no integer.
+type IntErrorKind int
+
+const (
+	IntErrorKindEmpty IntErrorKind = iota + 1
+	IntErrorKindInvalidDigit
+	IntErrorKindPosOverflow
+	IntErrorKindNegOverflow
+	IntErrorKindZero
+)
+";
+
+const PARSE_FLOAT_ERROR: &str = r#"
+// ParseFloatError says why a text is no float.
+type ParseFloatError struct {
+	isEmpty bool
+}
+
+// Error returns the reason in the words of Rust.
+func (e ParseFloatError) Error() string {
+	if e.isEmpty {
+		return "cannot parse float from empty string"
+	}
+	return "invalid float literal"
+}
+"#;
+
+const PARSE_BOOL_ERROR: &str = r#"
+// ParseBoolError says that a text is neither true nor false.
+type ParseBoolError struct{}
+
+// Error returns the reason in the words of Rust.
+func (ParseBoolError) Error() string {
+	return "provided string was not `true` or `false`"
+}
+"#;
 
 const INTEGER_CONSTRAINT: &str = "
 type integer interface {
@@ -3546,6 +3614,45 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
                 "returns how Rust shows an exit code for debugging.",
                 r#"(code uint8, f debugFormat) string {
 	return debugValues(f, "ExitCode", debugValues(f, "unix_exit_status", debugInteger(code, f)))
+}"#,
+            ),
+            HelperName::DebugParseIntError => (
+                "returns how Rust shows a ParseIntError for debugging.",
+                r#"(e ParseIntError, f debugFormat) string {
+	return debugFields(f, "ParseIntError", "kind: "+debugIntErrorKind(e.Kind, f))
+}"#,
+            ),
+            HelperName::DebugParseFloatError => (
+                "returns how Rust shows a ParseFloatError for debugging.",
+                r#"(e ParseFloatError, f debugFormat) string {
+	kind := "Invalid"
+	if e.isEmpty {
+		kind = "Empty"
+	}
+	return debugFields(f, "ParseFloatError", "kind: "+kind)
+}"#,
+            ),
+            HelperName::DebugParseBoolError => (
+                "returns how Rust shows a ParseBoolError for debugging.",
+                r#"(_ ParseBoolError, _ debugFormat) string {
+	return "ParseBoolError"
+}"#,
+            ),
+            HelperName::DebugIntErrorKind => (
+                "returns how Rust shows an IntErrorKind for debugging.",
+                r#"(kind IntErrorKind, _ debugFormat) string {
+	switch kind {
+	case IntErrorKindEmpty:
+		return "Empty"
+	case IntErrorKindInvalidDigit:
+		return "InvalidDigit"
+	case IntErrorKindPosOverflow:
+		return "PosOverflow"
+	case IntErrorKindNegOverflow:
+		return "NegOverflow"
+	default:
+		return "Zero"
+	}
 }"#,
             ),
             HelperName::DebugString => (
@@ -6810,6 +6917,25 @@ mod tests {
     }
 
     #[test]
+    fn when_display_with_each_library_type_without_arguments_then_returns_a_definition_of_its_names()
+     {
+        let errors = ParseError::ALL.map(LibraryType::ParseError);
+        for library in errors.into_iter().chain([LibraryType::IntErrorKind]) {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let file = SharedFile {
+                package: &PackageName::Library(package.parse().unwrap()),
+                shared: Shared::Library(library),
+            };
+            let text = file.to_string();
+            assert!(text.starts_with(&format!("package {package}\n\n")));
+            assert!(text.contains(&format!("\ntype {library} ")), "{library}");
+            for name in library.names() {
+                assert!(text.contains(&format!("{name}")), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn when_display_with_if_without_otherwise_then_returns_no_else() {
         let variable = Expr::Local(Scope::default().introduce("a"));
         let members = [Member::Value, Member::Error, Member::IsSome, Member::IsOk];
@@ -7974,6 +8100,10 @@ func F() {
             (HelperName::DebugFloat, "debugFloat"),
             (HelperName::DebugChar, "debugChar"),
             (HelperName::DebugExitCode, "debugExitCode"),
+            (HelperName::DebugParseIntError, "debugParseIntError"),
+            (HelperName::DebugParseFloatError, "debugParseFloatError"),
+            (HelperName::DebugParseBoolError, "debugParseBoolError"),
+            (HelperName::DebugIntErrorKind, "debugIntErrorKind"),
             (HelperName::DebugString, "debugString"),
             (HelperName::DebugUnit, "debugUnit"),
             (HelperName::DebugOptions, "debugOptions"),

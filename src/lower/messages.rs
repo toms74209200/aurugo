@@ -1,6 +1,6 @@
 use crate::go;
 use crate::lower::{Form, Lifted, Lowering, converted, form, ty};
-use crate::names::{HelperName, Package};
+use crate::names::{ExportedName, HelperName, Package};
 use crate::primitive::{Alignment, Derived, Ending, Padding, Presentation, Sign, Stream, Width};
 use crate::program::{ArgumentId, Expr, Kind, Message, Piece, Type};
 
@@ -236,6 +236,16 @@ impl Lowering<'_, '_> {
         value: go::Expr,
         precision: Option<u16>,
     ) -> (go::Verb, go::Expr) {
+        let (ty, value) = match ty {
+            Type::ParseError(_) => {
+                let method = ExportedName::from("Error").into();
+                let receiver = Box::new(value);
+                let callee = go::Callee::Method { receiver, method };
+                let arguments = Vec::new();
+                (&Type::String, go::Expr::Call { callee, arguments })
+            }
+            ty => (ty, value),
+        };
         let verb = match (ty, precision) {
             (Type::Float(_), None) => {
                 let text = self.helped(HelperName::FormatFloat, None, vec![value]);
@@ -706,6 +716,31 @@ mod tests {
     }
 
     #[test]
+    fn when_text_with_an_error_of_parse_then_returns_what_its_method_says() {
+        let cases = [
+            ("a.to_string()", "a.Error()"),
+            ("format!(\"{b}\")", "b.Error()"),
+            ("format!(\"{c}\")", "c.Error()"),
+            ("format!(\"n: {a}\")", "fmt.Sprintf(\"n: %s\", a.Error())"),
+            ("format!(\"{a:>9}\")", "fmt.Sprintf(\"%9s\", a.Error())"),
+            ("format!(\"{a:.2}\")", "fmt.Sprintf(\"%.2s\", a.Error())"),
+            ("format!(\"{a:*^9}\")", "padBoth(a.Error(), 9, \"*\")"),
+        ];
+        for (text, expected) in cases {
+            let source = format!(
+                "use std::{{num::{{ParseFloatError, ParseIntError}}, str::ParseBoolError}};
+                fn f(a: ParseIntError, b: &ParseFloatError, c: &Box<ParseBoolError>) -> String {{ {text} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}\n}}\n");
+            assert!(file.ends_with(&expected), "{text}: {file}");
+        }
+    }
+
+    #[test]
     fn when_text_with_debug_then_returns_the_function_of_the_type_with_the_options() {
         let cases = [
             ("{b:?}", "fmt.Sprint(b)"),
@@ -786,6 +821,20 @@ mod tests {
                     HelperName::DebugValues,
                     HelperName::DebugInteger,
                 ],
+            ),
+            (
+                "std::num::ParseIntError",
+                "?",
+                vec![
+                    HelperName::DebugParseIntError,
+                    HelperName::DebugFields,
+                    HelperName::DebugIntErrorKind,
+                ],
+            ),
+            (
+                "std::num::ParseFloatError",
+                "?",
+                vec![HelperName::DebugParseFloatError, HelperName::DebugFields],
             ),
             (
                 "f32",

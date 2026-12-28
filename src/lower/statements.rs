@@ -529,6 +529,48 @@ func F(a Option[uint8]) Option[bool] {
     }
 
     #[test]
+    fn when_body_with_kind_of_an_error_then_returns_its_field_beside_the_constants() {
+        let cases = [
+            ("a.kind() == &Empty", "return a.Kind == IntErrorKindEmpty"),
+            (
+                "*a.kind() != IntErrorKind::Zero",
+                "return a.Kind != IntErrorKindZero",
+            ),
+            (
+                "b.kind().clone() == std::num::IntErrorKind::NegOverflow",
+                "return b.Kind == IntErrorKindNegOverflow",
+            ),
+            (
+                "matches!(a.kind(), InvalidDigit | IntErrorKind::Empty)",
+                "return a.Kind == IntErrorKindInvalidDigit || a.Kind == IntErrorKindEmpty",
+            ),
+            (
+                "match *a.kind() { PosOverflow => true, _ => false }",
+                "switch a.Kind {\ncase IntErrorKindPosOverflow:\nreturn true\ndefault:\nreturn false\n}",
+            ),
+            (
+                "{ use std::num::IntErrorKind::*; matches!(a.kind(), NegOverflow) }",
+                "return a.Kind == IntErrorKindNegOverflow",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::num::{{IntErrorKind::{{self, Empty, InvalidDigit, PosOverflow}}, ParseIntError}};
+                fn f(a: &ParseIntError, b: &Box<ParseIntError>) -> bool {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_whole_body_with_exit_at_its_end_then_returns_a_panic_that_ends_it_for_go() {
         let cases = [
             ("exit(2)", "os.Exit(2)\npanic(\"unreachable\")"),

@@ -384,6 +384,10 @@ names_of_go!(
         DebugFloat "debugFloat",
         DebugChar "debugChar",
         DebugExitCode "debugExitCode",
+        DebugParseIntError "debugParseIntError",
+        DebugParseFloatError "debugParseFloatError",
+        DebugParseBoolError "debugParseBoolError",
+        DebugIntErrorKind "debugIntErrorKind",
         DebugString "debugString",
         DebugUnit "debugUnit",
         DebugOptions "debugOptions",
@@ -650,6 +654,10 @@ impl HelperName {
             | HelperName::DebugFloat
             | HelperName::DebugChar
             | HelperName::DebugExitCode
+            | HelperName::DebugParseIntError
+            | HelperName::DebugParseFloatError
+            | HelperName::DebugParseBoolError
+            | HelperName::DebugIntErrorKind
             | HelperName::DebugString
             | HelperName::DebugUnit
             | HelperName::DebugOptions
@@ -742,6 +750,8 @@ impl HelperName {
             | HelperName::DebugBool
             | HelperName::DebugInteger
             | HelperName::DebugUnit
+            | HelperName::DebugParseBoolError
+            | HelperName::DebugIntErrorKind
             | HelperName::DebugSlices
             | HelperName::DebugMaps
             | HelperName::DebugBoxes
@@ -771,6 +781,10 @@ impl HelperName {
                 &[HelperName::DebugFormat, HelperName::EscapeChar]
             }
             HelperName::DebugExitCode => &[HelperName::DebugValues, HelperName::DebugInteger],
+            HelperName::DebugParseIntError => {
+                &[HelperName::DebugFields, HelperName::DebugIntErrorKind]
+            }
+            HelperName::DebugParseFloatError => &[HelperName::DebugFields],
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
             HelperName::EscapeChar => &[HelperName::EscapedRunes],
             HelperName::ProgramArgs => &[HelperName::MapIter, HelperName::IterSlice],

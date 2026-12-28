@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::error::{Error, Reason};
+use crate::parsed::IntErrorKind;
 use crate::primitive::{Ability, Derived};
 use crate::program::{
     Constraint, Effect, FunctionId, Held, ParameterId, ParameterName, TooManyParts, TraitId, Type,
@@ -420,6 +421,8 @@ impl Context<'_> {
             Type::Float(_) => "float".to_string(),
             Type::Char => "char".to_string(),
             Type::ExitCode => "ExitCode".to_string(),
+            Type::ParseError(error) => error.name().to_string(),
+            Type::IntErrorKind => IntErrorKind::NAME.to_string(),
             Type::Str => "str".to_string(),
             Type::String => "String".to_string(),
             Type::Defined(id, _) => self.declarations[id.0].rust_name.text.clone(),
@@ -543,6 +546,8 @@ impl Context<'_> {
             | Type::Float(_)
             | Type::Char
             | Type::ExitCode
+            | Type::ParseError(_)
+            | Type::IntErrorKind
             | Type::Str
             | Type::String
             | Type::Object(_)

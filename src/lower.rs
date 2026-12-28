@@ -370,6 +370,8 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
         Type::Float(float) => go::Type::Float(*float),
         Type::Char => go::Type::Rune,
         Type::ExitCode => go::Type::Integer(Integer::U8),
+        Type::ParseError(error) => go::Type::Named(LibraryType::ParseError(*error).name().into()),
+        Type::IntErrorKind => go::Type::Named(LibraryType::IntErrorKind.name().into()),
         Type::Str | Type::String => go::Type::String,
         Type::Defined(id, _) => {
             go::Type::Named(item(named, written, &named.definitions[id.0].name))
@@ -441,6 +443,8 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Float(_)
         | Type::Char
         | Type::ExitCode
+        | Type::ParseError(_)
+        | Type::IntErrorKind
         | Type::Str
         | Type::String
         | Type::Defined(..)

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::library::LastBy;
+use crate::parsed::ParseError;
 use crate::primitive::{Ability, Float, Integer, RangeKind};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
@@ -33,6 +34,8 @@ pub(crate) enum Value {
     OpenFloat(Unknown<Float>),
     Char,
     ExitCode,
+    ParseError(ParseError),
+    IntErrorKind,
     Str,
     String,
     Defined(TypeId, Slots),
@@ -809,6 +812,8 @@ impl<'a> Unknowns<'a> {
             Type::Float(float) => Inferred::Value(Value::Float(*float)),
             Type::Char => Inferred::Value(Value::Char),
             Type::ExitCode => Inferred::Value(Value::ExitCode),
+            Type::ParseError(error) => Inferred::Value(Value::ParseError(*error)),
+            Type::IntErrorKind => Inferred::Value(Value::IntErrorKind),
             Type::Str => Inferred::Value(Value::Str),
             Type::String => Inferred::Value(Value::String),
             Type::Defined(id, arguments) => {
@@ -1281,6 +1286,8 @@ impl Inferred {
             Inferred::Value(Value::OpenFloat(unknown)) => Type::Float(known.floats[unknown.0]),
             Inferred::Value(Value::Char) => Type::Char,
             Inferred::Value(Value::ExitCode) => Type::ExitCode,
+            Inferred::Value(Value::ParseError(error)) => Type::ParseError(error),
+            Inferred::Value(Value::IntErrorKind) => Type::IntErrorKind,
             Inferred::Value(Value::Str) => Type::Str,
             Inferred::Value(Value::String) => Type::String,
             Inferred::Value(Value::Defined(id, slots)) => {
@@ -1767,6 +1774,8 @@ mod tests {
             option,
             result,
             tuple,
+            Type::ParseError(ParseError::Bool),
+            Type::IntErrorKind,
             Type::Iterator(Rc::new(byte.clone()), Effect::Outside),
             Type::Range(RangeKind::From, Rc::new(byte)),
         ] {

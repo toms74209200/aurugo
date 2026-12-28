@@ -13,6 +13,7 @@ use crate::library::{Constructor, LastBy, LibraryType, TupleSize};
 use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
+use crate::parsed::ParseError;
 use crate::primitive::{
     Ability, Arithmetic, Counting, Cut, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
     Padding, PartOf, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
@@ -330,6 +331,8 @@ pub(crate) enum Type<P = ParameterId> {
     Float(Float),
     Char,
     ExitCode,
+    ParseError(ParseError),
+    IntErrorKind,
     Str,
     String,
     Defined(TypeId, Vec<Rc<Type<P>>>),
@@ -389,6 +392,8 @@ impl<P> Type<P> {
             | Type::Float(_)
             | Type::Char
             | Type::ExitCode
+            | Type::ParseError(_)
+            | Type::IntErrorKind
             | Type::Str
             | Type::String
             | Type::Object(_)
@@ -419,6 +424,8 @@ impl<P> Type<P> {
             Type::Float(float) => Type::Float(*float),
             Type::Char => Type::Char,
             Type::ExitCode => Type::ExitCode,
+            Type::ParseError(error) => Type::ParseError(*error),
+            Type::IntErrorKind => Type::IntErrorKind,
             Type::Str => Type::Str,
             Type::String => Type::String,
             Type::Object(id) => Type::Object(*id),
@@ -476,6 +483,13 @@ impl Type {
             Type::Tuple(parts) => vec![LibraryType::Tuple(TupleSize::of(parts))],
             Type::Iterator(..) => vec![LibraryType::Iterator, LibraryType::Option],
             Type::Range(kind, _) => vec![LibraryType::Range(*kind)],
+            Type::ParseError(error @ ParseError::Integer) => {
+                vec![LibraryType::ParseError(*error), LibraryType::IntErrorKind]
+            }
+            Type::ParseError(error @ (ParseError::Float | ParseError::Bool)) => {
+                vec![LibraryType::ParseError(*error)]
+            }
+            Type::IntErrorKind => vec![LibraryType::IntErrorKind],
             _ => Vec::new(),
         });
         let inside = self.inside_of().into_iter();
@@ -2634,6 +2648,11 @@ mod tests {
             (Type::Integer(Integer::U16), Type::Integer(Integer::U16)),
             (Type::Float(Float::F32), Type::Float(Float::F32)),
             (Type::Char, Type::Char),
+            (
+                Type::ParseError(ParseError::Float),
+                Type::ParseError(ParseError::Float),
+            ),
+            (Type::IntErrorKind, Type::IntErrorKind),
             (Type::Str, Type::Str),
             (Type::String, Type::String),
             (Type::Object(TraitId(3)), Type::Object(TraitId(3))),

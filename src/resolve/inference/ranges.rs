@@ -24,9 +24,9 @@ pub(super) fn end_of_range(kind: RangeKind, field: &str) -> Option<&'static str>
     }
 }
 
-pub(super) fn field_of_range(range: OpenExpr, field: &str, ty: Inferred) -> OpenExpr {
+pub(super) fn field_of_library(receiver: OpenExpr, field: &str, ty: Inferred) -> OpenExpr {
     let kind = Kind::Field {
-        receiver: Box::new(range),
+        receiver: Box::new(receiver),
         field: StoredField {
             name: ExportedName::from(field),
             storage: Storage::Direct,
@@ -297,7 +297,7 @@ impl Inference<'_> {
             (Kind::Range(cut), _) => return (None, cut),
             (kind, RangeKind::From) => {
                 let end = Inferred::Value(Value::Open(end));
-                let start = field_of_range(Expr { ty, kind }, START, end);
+                let start = field_of_library(Expr { ty, kind }, START, end);
                 return (None, Cut::From(Box::new(start)));
             }
             (kind, RangeKind::Excluded) => (kind, Limit::Excluded),
@@ -329,7 +329,7 @@ impl Inference<'_> {
         let [first, second] = ranges;
         let end = Inferred::Value(Value::Open(end));
         let ends = [(first, START), (second, END)];
-        let ends = ends.map(|(range, field)| Box::new(field_of_range(range, field, end)));
+        let ends = ends.map(|(range, field)| Box::new(field_of_library(range, field, end)));
         (before, ends)
     }
 
@@ -365,11 +365,11 @@ impl Inference<'_> {
                 (None, Expr { ty, kind })
             }
             (MethodOfRange::Start, [], RangeKind::Included) => {
-                let start = field_of_range(range, START, open);
+                let start = field_of_library(range, START, open);
                 (None, self.shared(line, start))
             }
             (MethodOfRange::End, [], RangeKind::Included) => {
-                let end = field_of_range(range, END, open);
+                let end = field_of_library(range, END, open);
                 (None, self.shared(line, end))
             }
             (
@@ -482,7 +482,7 @@ impl Inference<'_> {
             }
             (kind, RangeKind::From) => {
                 let range = Expr { ty: written, kind };
-                from(Box::new(field_of_range(range, START, ty)))
+                from(Box::new(field_of_library(range, START, ty)))
             }
             (kind, RangeKind::Excluded) => value(Limit::Excluded, Expr { ty: written, kind }),
             (kind, RangeKind::Included) => value(Limit::Included, Expr { ty: written, kind }),

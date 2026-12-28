@@ -50,7 +50,7 @@ use crate::resolve::inference::iterators::{AskedLess, CloneRun};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
-use crate::resolve::inference::ranges::{end_of_range, field_of_range, without_numbers};
+use crate::resolve::inference::ranges::{end_of_range, field_of_library, without_numbers};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated, First};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -956,7 +956,8 @@ impl<'a> Inference<'a> {
                     | NamedItem::Constant(_)
                     | NamedItem::ConstantOfBlock(_)
                     | NamedItem::LibraryFunction(_)
-                    | NamedItem::LibraryConstant(..) => {
+                    | NamedItem::LibraryConstant(..)
+                    | NamedItem::IntErrorKind(_) => {
                         return Ok(None);
                     }
                 };
@@ -1716,6 +1717,13 @@ impl<'a> Inference<'a> {
         if let Some(constant) = self.constant_of_float(path) {
             return Ok(Some(constant));
         }
+        if let NamedItem::IntErrorKind(kind) =
+            self.types().named(Namespace::Values, &path.segments())
+        {
+            let ty = Inferred::Value(Value::IntErrorKind);
+            let kind = Kind::Unit(kind.constant());
+            return Ok(Some(Expr { ty, kind }));
+        }
         if let PathTarget::Inside(NamedItem::Library(library), _) =
             self.types().target(Namespace::Values, path)
             && library == "char"
@@ -2198,6 +2206,8 @@ impl<'a> Inference<'a> {
                     | Value::OpenFloat(_)
                     | Value::Char
                     | Value::ExitCode
+                    | Value::ParseError(_)
+                    | Value::IntErrorKind
                     | Value::Str
                     | Value::String
                     | Value::Defined(..)
@@ -2397,6 +2407,8 @@ impl<'a> Inference<'a> {
                     Value::Float(_) | Value::OpenFloat(_) => "field of a float",
                     Value::Char => "field of a char",
                     Value::ExitCode => "field of an ExitCode",
+                    Value::ParseError(_) => "field of an error of `parse`",
+                    Value::IntErrorKind => "field of an enum",
                     Value::Str | Value::String => "field of a string",
                     Value::Option(_) => "field of an Option",
                     Value::Result(..) => "field of a Result",
@@ -2409,7 +2421,7 @@ impl<'a> Inference<'a> {
                     Value::Range(kind, end) => {
                         if let Some(field) = end_of_range(kind, &field.text) {
                             let ty = Inferred::Value(Value::Open(end));
-                            return Ok(field_of_range(receiver, field, ty));
+                            return Ok(field_of_library(receiver, field, ty));
                         }
                         "field of a range"
                     }

@@ -8,6 +8,7 @@ use crate::lower::matching::{impossible, joined};
 use crate::lower::messages::without_references;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
+use crate::parsed::ParseError;
 use crate::primitive::{Derived, Equality, Integer, Logical, Operator, RangeKind};
 use crate::program::{
     ByHand, Content, Debugged, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions,
@@ -42,6 +43,8 @@ impl Support<'_> {
                 | Type::Float(_)
                 | Type::Char
                 | Type::ExitCode
+                | Type::ParseError(_)
+                | Type::IntErrorKind
                 | Type::Str
                 | Type::String
                 | Type::Object(_)
@@ -221,6 +224,15 @@ impl Support<'_> {
             (Derived::Debug, Type::Float(_)) => (HelperName::DebugFloat, argument()),
             (Derived::Debug, Type::Char) => (HelperName::DebugChar, None),
             (Derived::Debug, Type::ExitCode) => (HelperName::DebugExitCode, None),
+            (Derived::Debug, Type::ParseError(error)) => {
+                let helper = match error {
+                    ParseError::Integer => HelperName::DebugParseIntError,
+                    ParseError::Float => HelperName::DebugParseFloatError,
+                    ParseError::Bool => HelperName::DebugParseBoolError,
+                };
+                (helper, None)
+            }
+            (Derived::Debug, Type::IntErrorKind) => (HelperName::DebugIntErrorKind, None),
             (Derived::Debug, Type::Str | Type::String) => (HelperName::DebugString, None),
             (Derived::Debug, Type::Reference(to)) => return self.plain(derived, to),
             (
@@ -1098,6 +1110,10 @@ mod tests {
             ("u8", "debugInteger[uint8]"),
             ("f32", "debugFloat[float32]"),
             ("char", "debugChar"),
+            ("std::num::ParseIntError", "debugParseIntError"),
+            ("std::num::ParseFloatError", "debugParseFloatError"),
+            ("std::str::ParseBoolError", "debugParseBoolError"),
+            ("std::num::IntErrorKind", "debugIntErrorKind"),
             ("&'static str", "debugString"),
             ("&'static String", "debugString"),
             ("()", "debugUnit"),
