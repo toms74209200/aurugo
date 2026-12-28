@@ -14,7 +14,7 @@ use crate::program::{
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
-use crate::resolve::inference::ranges::is_of_value;
+use crate::resolve::inference::ranges::MethodOfRange;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -157,8 +157,8 @@ impl<'a> Inference<'a> {
         let line = method.name.line;
         let name = method.name.text.as_str();
         let read_before = self.reads.len();
-        let receiver = match &receiver.kind {
-            syntax::Kind::Range(_) if !is_of_value(name) => self.source(receiver)?.into(),
+        let receiver = match (&receiver.kind, MethodOfRange::named(name)) {
+            (syntax::Kind::Range(_), None) => self.source(receiver)?.into(),
             _ => self.receiver(receiver)?,
         };
         let steps = self.unknowns.steps(receiver.expr().ty);
@@ -258,13 +258,10 @@ impl<'a> Inference<'a> {
             Error { line, reason }
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
-        let is_of_items = match value {
-            Value::Iterator(..) => true,
-            Value::Range(..) => !is_of_value(&method.name.text),
-            _ => false,
-        };
-        if !method.arguments.is_empty() && !is_of_items {
-            return Err(unsupported("type arguments of the method"));
+        let of_range = MethodOfRange::named(&method.name.text);
+        match (method.arguments.as_slice(), value, of_range) {
+            ([], _, _) | (_, Value::Iterator(..), _) | (_, Value::Range(..), None) => {}
+            _ => return Err(unsupported("type arguments of the method")),
         }
         let changed = |inference: &mut Self, receiver| {
             let place = inference.changed_inside(receiver);
@@ -447,15 +444,15 @@ impl<'a> Inference<'a> {
                 });
             }
             (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
-            (Value::Range(kind, end), name, _) if is_of_value(name) => {
-                let range = (receiver, (kind, end));
-                return self.method_of_range(&method.name, range, arguments);
-            }
             (Value::Range(kind, end), name, _) => {
-                let range = (receiver, layers.as_slice());
-                let numbers = self.numbers_asked((line, name), range, (kind, end))?;
-                let receiver = (numbers, Vec::new(), read_before);
-                return self.method_of(receiver, method, arguments, expected);
+                let Some(of_range) = of_range else {
+                    let range = (receiver, layers.as_slice());
+                    let numbers = self.numbers_asked((line, name), range, (kind, end))?;
+                    let receiver = (numbers, Vec::new(), read_before);
+                    return self.method_of(receiver, method, arguments, expected);
+                };
+                let range = (receiver, (kind, end));
+                return self.method_of_range((line, of_range), range, arguments);
             }
             (Value::Function(..), _, _) => return Err(unsupported("method of a closure")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),

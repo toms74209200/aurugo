@@ -71,7 +71,7 @@ impl From<ParameterId> for WrittenParameter {
 
 trait Omittable: From<ParameterId> {
     fn omitted(line: usize) -> Result<Self, Error>;
-    fn is_omitted(&self) -> bool;
+    fn named(&self) -> Option<ParameterId>;
 }
 
 impl Omittable for ParameterId {
@@ -82,8 +82,8 @@ impl Omittable for ParameterId {
         Err(Error { line, reason })
     }
 
-    fn is_omitted(&self) -> bool {
-        false
+    fn named(&self) -> Option<ParameterId> {
+        Some(*self)
     }
 }
 
@@ -92,8 +92,11 @@ impl Omittable for WrittenParameter {
         Ok(WrittenParameter::Omitted)
     }
 
-    fn is_omitted(&self) -> bool {
-        matches!(self, WrittenParameter::Omitted)
+    fn named(&self) -> Option<ParameterId> {
+        match self {
+            WrittenParameter::Named(id) => Some(*id),
+            WrittenParameter::Omitted => None,
+        }
     }
 }
 
@@ -1908,11 +1911,8 @@ fn type_of_item<P: Omittable>(
             }
         }
         (_, _, [end]) if let Some(kind) = RangeKind::named(library) => {
-            let end = argument(end)?;
-            match is_end_of_range(&end) {
-                true => Type::Range(kind, end),
-                false => return Err(unsupported("type argument of")),
-            }
+            let range = range_to(kind, argument(end)?);
+            range.ok_or_else(|| unsupported("type argument of"))?
         }
         ("bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap", _, _)
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
@@ -1921,12 +1921,13 @@ fn type_of_item<P: Omittable>(
     Ok(Some(found))
 }
 
-fn is_end_of_range<P: Omittable>(ty: &Type<P>) -> bool {
-    match ty {
-        Type::Integer(_) | Type::Float(_) | Type::Char => true,
-        Type::Parameter(parameter) => parameter.is_omitted(),
-        _ => false,
+fn range_to<P: Omittable>(kind: RangeKind, end: Rc<Type<P>>) -> Option<Type<P>> {
+    match &*end {
+        Type::Integer(_) | Type::Float(_) | Type::Char => {}
+        Type::Parameter(parameter) if parameter.named().is_none() => {}
+        _ => return None,
     }
+    Some(Type::Range(kind, end))
 }
 
 fn integer(name: &str) -> Option<Integer> {

@@ -33,11 +33,44 @@ pub(super) fn field_of_range(range: OpenExpr, field: &str, ty: Inferred) -> Open
     Expr { ty, kind }
 }
 
-pub(super) fn is_of_value(method: &str) -> bool {
-    matches!(
-        method,
-        "clone" | "to_owned" | "contains" | "is_empty" | "len" | "start" | "end"
-    )
+#[derive(Clone, Copy)]
+pub(super) enum MethodOfRange {
+    Clone,
+    ToOwned,
+    Contains,
+    IsEmpty,
+    Len,
+    Start,
+    End,
+}
+
+impl MethodOfRange {
+    const ALL: [Self; 7] = [
+        MethodOfRange::Clone,
+        MethodOfRange::ToOwned,
+        MethodOfRange::Contains,
+        MethodOfRange::IsEmpty,
+        MethodOfRange::Len,
+        MethodOfRange::Start,
+        MethodOfRange::End,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            MethodOfRange::Clone => "clone",
+            MethodOfRange::ToOwned => "to_owned",
+            MethodOfRange::Contains => "contains",
+            MethodOfRange::IsEmpty => "is_empty",
+            MethodOfRange::Len => "len",
+            MethodOfRange::Start => "start",
+            MethodOfRange::End => "end",
+        }
+    }
+
+    pub(super) fn named(name: &str) -> Option<Self> {
+        let mut methods = MethodOfRange::ALL.into_iter();
+        methods.find(|method| method.name() == name)
+    }
 }
 
 pub(super) fn again(place: &OpenExpr) -> Option<OpenExpr> {
@@ -212,12 +245,10 @@ impl Inference<'_> {
 
     pub(super) fn method_of_range(
         &mut self,
-        method: &syntax::Name,
+        (line, method): (usize, MethodOfRange),
         (range, (kind, end)): (OpenExpr, (RangeKind, Slot)),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
-        let line = method.line;
-        let name = method.text.as_str();
         let bool = Inferred::Value(Value::Bool);
         let open = Inferred::Value(Value::Open(end));
         let mut empty = |range, ordering| {
@@ -230,33 +261,43 @@ impl Inference<'_> {
             let kind = Kind::Not(Box::new(Expr { ty: bool, kind }));
             (before, Expr { ty: bool, kind })
         };
-        let (before, value) = match (name, arguments, kind) {
-            ("contains", [value], _) => {
+        let (before, value) = match (method, arguments, kind) {
+            (MethodOfRange::Contains, [value], _) => {
                 let (before, cut) = self.ends_of(range, (kind, end));
                 let sought = self.unknowns.reference(value.line, open);
                 let value = Box::new(self.typed(value, sought)?);
                 let kind = Kind::Within { cut, value };
                 (before, Expr { ty: bool, kind })
             }
-            ("is_empty", [], RangeKind::Excluded) => empty(range, Ordering::Less),
-            ("is_empty", [], RangeKind::Included) => empty(range, Ordering::LessEqual),
-            ("len", [], RangeKind::Excluded | RangeKind::Included) => {
+            (MethodOfRange::IsEmpty, [], RangeKind::Excluded) => empty(range, Ordering::Less),
+            (MethodOfRange::IsEmpty, [], RangeKind::Included) => empty(range, Ordering::LessEqual),
+            (MethodOfRange::Len, [], RangeKind::Excluded | RangeKind::Included) => {
                 let numbers = self.numbers_of(line, range, (kind, end))?;
                 let kind = consumed(numbers, Method::Alone(ConsumerAlone::Len));
                 let ty = Inferred::Value(Value::USIZE);
                 (None, Expr { ty, kind })
             }
-            ("start", [], RangeKind::Included) => {
+            (MethodOfRange::Start, [], RangeKind::Included) => {
                 let start = field_of_range(range, START, open);
                 (None, self.shared(line, start))
             }
-            ("end", [], RangeKind::Included) => {
+            (MethodOfRange::End, [], RangeKind::Included) => {
                 let end = field_of_range(range, END, open);
                 (None, self.shared(line, end))
             }
-            _ => {
+            (
+                MethodOfRange::Clone
+                | MethodOfRange::ToOwned
+                | MethodOfRange::Contains
+                | MethodOfRange::IsEmpty
+                | MethodOfRange::Len
+                | MethodOfRange::Start
+                | MethodOfRange::End,
+                _,
+                _,
+            ) => {
                 let construct = "method of a range";
-                let name = name.to_string();
+                let name = method.name().to_string();
                 let reason = Reason::Meaning { construct, name };
                 return Err(Error { line, reason });
             }
@@ -416,6 +457,10 @@ mod tests {
                     of_value,
                 ),
                 (format!("fn f<T>(a:\nRange<{ty}>) {{}}"), of_type),
+                (
+                    format!("fn f<T>() {{ let a: Option<\nRange<{ty}>> = None; }}"),
+                    of_type,
+                ),
             ] {
                 let source = format!("use std::ops::Range; {source}");
                 let expected = is_refused.then(|| {
@@ -470,6 +515,7 @@ mod tests {
             ("(\n0.5..=a).count();", of_others, "..="),
             ("|c, d| { for i in\nc..d {} };", without_a_type, ".."),
             ("|c, d| { (\nc..=d).count(); };", without_a_type, "..="),
+            ("|c, d| { (\nc..=d)\n.count(); };", without_a_type, "..="),
             ("(\n0.5..).next();", of_others, ".."),
             ("for i in\nb.. {}", "range without numbers or chars", ".."),
             ("|c| { (\nc..).next(); };", without_a_type, ".."),

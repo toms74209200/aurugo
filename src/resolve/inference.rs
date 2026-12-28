@@ -21,6 +21,7 @@ mod unsettled;
 mod vectors;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::{CharOrByte, constant_of_char};
@@ -62,7 +63,7 @@ use crate::resolve::unknowns::{
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
     Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Types, Variant,
-    WrittenParameter, float, integer, is_end_of_range, ty, type_of_item,
+    WrittenParameter, float, integer, range_to, ty, type_of_item,
 };
 use crate::syntax;
 use crate::texts::Alone;
@@ -567,12 +568,10 @@ pub(super) fn function<'a>(
         Some(misfit.at(demand.line))
     });
     let mut ranges = inference.unknowns.ranges.iter();
-    let refused = ranges.find_map(|RangeEnds { line, kind, ty }| {
-        (!is_end_of_range(&solution.ty(*ty))).then(|| without_numbers(*line, *kind))
-    });
-    if let Some(refused) = refused {
-        return Err(refused);
-    }
+    ranges.try_for_each(|RangeEnds { line, kind, ty }| {
+        let range = range_to(*kind, Rc::new(solution.ty(*ty)));
+        range.map(drop).ok_or_else(|| without_numbers(*line, *kind))
+    })?;
     let mentions = inference.unknowns.mentions.iter();
     let misfit = misfit.or_else(|| {
         mentions.clone().find_map(|mention| {
