@@ -143,6 +143,14 @@ pub(crate) enum Range<End> {
 }
 
 impl<A> Range<A> {
+    pub(crate) fn ends(&self) -> impl Iterator<Item = &A> {
+        let (first, last) = match self {
+            Range::From(start) => (Some(start), None),
+            Range::To { start, end, .. } => (start.as_ref(), Some(end)),
+        };
+        first.into_iter().chain(last)
+    }
+
     pub(crate) fn borrowed(&self) -> Range<&A> {
         match self {
             Range::From(start) => Range::From(start),
@@ -254,6 +262,18 @@ impl<A> Cut<A> {
         match self {
             Cut::From(_) => RangeKind::From,
             Cut::Between(_, limit) => RangeKind::from(*limit),
+        }
+    }
+}
+
+impl<A> From<Cut<A>> for Range<A> {
+    fn from(cut: Cut<A>) -> Self {
+        match cut {
+            Cut::From(start) => Range::From(start),
+            Cut::Between([start, end], limit) => {
+                let start = Some(start);
+                Range::To { start, limit, end }
+            }
         }
     }
 }

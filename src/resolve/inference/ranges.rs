@@ -13,7 +13,7 @@ use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unending::{Start, Unending};
-use crate::resolve::unknowns::{Asking, Inferred, Slot, Unknown, Value, Way};
+use crate::resolve::unknowns::{Asking, Inferred, RangeEnds, Slot, Unknown, Value, Way};
 use crate::syntax;
 
 pub(super) fn end_of_range(kind: RangeKind, field: &str) -> Option<&'static str> {
@@ -193,19 +193,7 @@ impl Inference<'_> {
         let cut = with_start(line, extent)?;
         let kind = cut.kind();
         let (Cut::From(start) | Cut::Between([start, _], _)) = cut;
-        let start = self.expr(start, None)?;
-        let (
-            0,
-            Value::Integer(_)
-            | Value::OpenInteger(_)
-            | Value::Float(_)
-            | Value::OpenFloat(_)
-            | Value::Char
-            | Value::Open(_),
-        ) = self.unknowns.behind(start.ty)
-        else {
-            return Err(without_numbers(line, kind));
-        };
+        let start = self.first_end((line, kind), start)?;
         let ty = self.unknowns.range(line, kind, start.ty);
         let cut = match cut {
             Cut::From(_) => Cut::From(start),
@@ -216,6 +204,76 @@ impl Inference<'_> {
         };
         let kind = Kind::Range(cut.map(Box::new));
         Ok(Expr { ty, kind })
+    }
+
+    fn first_end(
+        &mut self,
+        (line, kind): (usize, RangeKind),
+        source: &syntax::Expr,
+    ) -> Result<OpenExpr, Error> {
+        let end = self.expr(source, None)?;
+        let (
+            0,
+            Value::Integer(_)
+            | Value::OpenInteger(_)
+            | Value::Float(_)
+            | Value::OpenFloat(_)
+            | Value::Char
+            | Value::Open(_),
+        ) = self.unknowns.behind(end.ty)
+        else {
+            return Err(without_numbers(line, kind));
+        };
+        Ok(end)
+    }
+
+    pub(super) fn contained_before_an_end(
+        &mut self,
+        receiver: &syntax::Expr,
+        method: &syntax::Segment,
+        arguments: &[syntax::Expr],
+    ) -> Result<Option<OpenExpr>, Error> {
+        let asked = MethodOfRange::named(&method.name.text);
+        let (
+            syntax::Kind::Range(Extent::Within(Range::To {
+                start: None,
+                limit,
+                end,
+            })),
+            Some(MethodOfRange::Contains),
+            [value],
+        ) = (&receiver.kind, asked, arguments)
+        else {
+            return Ok(None);
+        };
+        if !method.arguments.is_empty() {
+            let line = method.name.line;
+            let construct = "type arguments of the method";
+            let name = method.name.text.clone();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
+        let (line, limit) = (receiver.line, *limit);
+        let kind = RangeKind::from(limit);
+        let end = self.first_end((line, kind), end)?;
+        let ty = end.ty;
+        self.unknowns.ranges.push(RangeEnds { line, kind, ty });
+        let (start, end) = (None, Box::new(end));
+        let range = Range::To { start, limit, end };
+        self.within((range, ty), value).map(Some)
+    }
+
+    fn within(
+        &mut self,
+        (range, end): (Range<Box<OpenExpr>>, Inferred),
+        value: &syntax::Expr,
+    ) -> Result<OpenExpr, Error> {
+        let sought = self.unknowns.reference(value.line, end);
+        let value = Box::new(self.typed(value, sought)?);
+        Ok(Expr {
+            ty: Inferred::Value(Value::Bool),
+            kind: Kind::Within { range, value },
+        })
     }
 
     pub(super) fn counted(
@@ -296,10 +354,7 @@ impl Inference<'_> {
         let (before, value) = match (method, arguments, kind) {
             (MethodOfRange::Contains, [value], _) => {
                 let (before, cut) = self.ends_of(range, (kind, end));
-                let sought = self.unknowns.reference(value.line, open);
-                let value = Box::new(self.typed(value, sought)?);
-                let kind = Kind::Within { cut, value };
-                (before, Expr { ty: bool, kind })
+                (before, self.within((cut.into(), open), value)?)
             }
             (MethodOfRange::IsEmpty, [], RangeKind::Excluded) => empty(range, Ordering::Less),
             (MethodOfRange::IsEmpty, [], RangeKind::Included) => empty(range, Ordering::LessEqual),
@@ -600,7 +655,6 @@ mod tests {
             for body in [
                 "let b =\n@;",
                 "g(\n@);",
-                "(\n@).contains(&a);",
                 "(\n@).clone();",
                 "(\n@).next();",
                 "for b in (\n@) {}",
@@ -619,6 +673,22 @@ mod tests {
                 let found = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(found.err(), Some(Error { line: 3, reason }), "{body}");
             }
+        }
+    }
+
+    #[test]
+    fn when_with_start_with_contains_that_is_not_of_an_end_in_place_then_returns_its_line() {
+        for (value, name) in [
+            ("(&(\n..a)).contains(&a)", ".."),
+            ("(\n..=a).clone().contains(&a)", "..="),
+            ("{ let b =\n..=a; b.contains(&a) }", "..="),
+        ] {
+            let source = format!("fn f(a: usize) -> bool {{ {value} }}");
+            let construct = "range without a start";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{value}");
         }
     }
 
@@ -661,6 +731,15 @@ mod tests {
             ("(1..5).contains(&{ let b = 3; b })", Integer::I32),
             ("(n..).contains(&{ let b = 3; b })", Integer::U64),
             ("({ let b = 3; b }..).contains(&a)", Integer::U8),
+            ("(..5).contains(&{ let b = 3; g(b); b })", Integer::U64),
+            ("(..n).contains(&{ let b = 3; b })", Integer::U64),
+            ("(..{ let b = 3; b }).contains(&a)", Integer::U8),
+            ("(..={ let b = 3; b }).contains(v)", Integer::I16),
+            ("(..=5).contains(&{ let b = 3; b })", Integer::I32),
+            (
+                "{ let h = |b, x| (..b).contains(x); h(1, &n) }",
+                Integer::U64,
+            ),
             (
                 "{ let h = |b, x| (b..5).contains(x); h(1, &n) }",
                 Integer::U64,
@@ -692,6 +771,12 @@ mod tests {
             ("(\n(1, 2)..(3, 4)).contains(&(2, 2))", ".."),
             ("(\nt..=t).contains(&t)", "..="),
             ("{ let g = |x| (\nx..x).contains(&x); g(c) }", ".."),
+            ("(\n..c)\n.contains(&c)", ".."),
+            ("(\n..=s).contains(&s)", "..="),
+            ("(\n..&5).contains(&b)", ".."),
+            ("(\n..=t).contains(&t)", "..="),
+            ("{ let g = |x| (\n..x)\n.contains(&x); g(c) }", ".."),
+            ("{ let g = |x| (\n..=x).contains(&x); g(c) }", "..="),
         ] {
             let source = format!(
                 "fn f<T: Copy + PartialOrd>(c: bool, s: &str, b: &u8, t: T) -> bool {{ {value} }}"
@@ -705,12 +790,14 @@ mod tests {
 
     #[test]
     fn when_within_with_written_type_then_returns_error_with_the_line_of_the_method() {
-        let source = "fn f(a: u8) -> bool { (1..5)\n.contains::<u8>(&a) }";
-        let construct = "type arguments of the method";
-        let name = "contains".to_string();
-        let reason = Reason::Meaning { construct, name };
-        let found = resolve(&parse(0, source).unwrap().items.into());
-        assert_eq!(found.err(), Some(Error { line: 2, reason }));
+        for range in ["1..5", "..5", "..=5"] {
+            let source = format!("fn f(a: u8) -> bool {{ ({range})\n.contains::<u8>(&a) }}");
+            let construct = "type arguments of the method";
+            let name = "contains".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{range}");
+        }
     }
 
     #[test]
@@ -1239,6 +1326,7 @@ mod tests {
             ("d.is_empty()", &bool),
             ("i.contains(&0)", &bool),
             ("(a..).contains(&0)", &bool),
+            ("(..a).contains(&0)", &bool),
             ("i.start()", &byte),
             ("i.end()", &byte),
             ("(a..=4).end()", &byte),
