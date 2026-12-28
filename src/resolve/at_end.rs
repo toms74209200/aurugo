@@ -66,7 +66,11 @@ impl AtEnd {
     }
 
     pub(crate) fn searched(self) -> Self {
-        self.stepped(self.after.searched())
+        AtEnd {
+            after: self.after.searched(),
+            one_by_one: self.one_by_one.searched(),
+            ..self
+        }
     }
 
     fn stepped(self, after: AfterEnd) -> Self {
