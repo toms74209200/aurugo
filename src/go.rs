@@ -305,13 +305,23 @@ pub(crate) enum Clause {
         counting: Counting,
         counter: LocalName,
         start: Expr,
-        end: CountEnd,
+        end: CountOperand,
         limit: CountLimit,
     },
+    Steps(Box<Steps>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum CountEnd {
+pub(crate) struct Steps {
+    pub(crate) counter: LocalName,
+    pub(crate) start: Expr,
+    pub(crate) end: CountOperand,
+    pub(crate) step: CountOperand,
+    pub(crate) limit: StepLimit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CountOperand {
     InPlace(Expr),
     Saved(LocalName, Expr),
 }
@@ -319,6 +329,14 @@ pub(crate) enum CountEnd {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CountLimit {
     Excluded,
+    Included,
+    IncludedExtreme { more: LocalName },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StepLimit {
+    Excluded,
+    ExcludedExtreme,
     Included,
     IncludedExtreme { more: LocalName },
 }
@@ -5197,16 +5215,7 @@ impl Clause {
                 end,
                 limit,
             } => {
-                let (saved, end) = match end {
-                    CountEnd::InPlace(end) => {
-                        let depth = Depth::OUTSIDE.inside();
-                        let end = std::fmt::from_fn(|f| {
-                            end.write(f, Precedence::Sum, depth, Place::BeforeBlock)
-                        });
-                        (None, end.to_string())
-                    }
-                    CountEnd::Saved(name, value) => (Some((name, value)), name.to_string()),
-                };
+                let (saved, end) = end.read();
                 let more = match limit {
                     CountLimit::Excluded | CountLimit::Included => None,
                     CountLimit::IncludedExtreme { more } => Some((more, &Expr::Bool(true))),
@@ -5217,20 +5226,7 @@ impl Clause {
                     Counting::Down => [saved, from],
                 };
                 let variables = in_order_of_rust.into_iter().chain([more]).flatten();
-                let (names, values): (Vec<_>, Vec<_>) = variables.unzip();
-                let depth = match values.as_slice() {
-                    [_] => Depth::OUTSIDE,
-                    _ => Depth::OUTSIDE.inside(),
-                };
-                let names: Vec<String> = names.into_iter().map(LocalName::to_string).collect();
-                let values = values.into_iter().map(|value| {
-                    let value = std::fmt::from_fn(|f| {
-                        value.write(f, Precedence::Lowest, depth, Place::BeforeBlock)
-                    });
-                    value.to_string()
-                });
-                let values: Vec<String> = values.collect();
-                write!(f, "{} := {}; ", names.join(", "), values.join(", "))?;
+                write_variables(f, variables)?;
                 let (before, sign) = match counting {
                     Counting::Up => ("<", "+"),
                     Counting::Down => (">", "-"),
@@ -5249,8 +5245,76 @@ impl Clause {
                     ),
                 }
             }
+            Clause::Steps(steps) => steps.write(f),
         }
     }
+}
+
+impl Steps {
+    fn write(&self, f: &mut Formatter<'_>) -> Result {
+        let Steps {
+            counter,
+            start,
+            end,
+            step,
+            limit,
+        } = self;
+        let (saved_end, end) = end.read();
+        let (saved_step, step) = step.read();
+        let more = match limit {
+            StepLimit::Excluded | StepLimit::ExcludedExtreme | StepLimit::Included => None,
+            StepLimit::IncludedExtreme { more } => Some((more, &Expr::Bool(true))),
+        };
+        let variables = [Some((counter, start)), saved_end, saved_step, more];
+        write_variables(f, variables.into_iter().flatten())?;
+        match limit {
+            StepLimit::Excluded => write!(f, "{counter} < {end}; {counter} += {step} "),
+            StepLimit::ExcludedExtreme => write!(
+                f,
+                "{counter} < {end}; {counter} += {}({step}, {end}-{counter}) ",
+                Predeclared::Min
+            ),
+            StepLimit::Included => write!(f, "{counter} <= {end}; {counter} += {step} "),
+            StepLimit::IncludedExtreme { more } => write!(
+                f,
+                "{more} && {counter} <= {end}; {counter}, {more} = {counter}+{step}, {end}-{counter} >= {step} "
+            ),
+        }
+    }
+}
+
+impl CountOperand {
+    fn read(&self) -> (Option<(&LocalName, &Expr)>, String) {
+        match self {
+            CountOperand::InPlace(value) => {
+                let depth = Depth::OUTSIDE.inside();
+                let value = std::fmt::from_fn(|f| {
+                    value.write(f, Precedence::Sum, depth, Place::BeforeBlock)
+                });
+                (None, value.to_string())
+            }
+            CountOperand::Saved(name, value) => (Some((name, value)), name.to_string()),
+        }
+    }
+}
+
+fn write_variables<'a>(
+    f: &mut Formatter<'_>,
+    variables: impl Iterator<Item = (&'a LocalName, &'a Expr)>,
+) -> Result {
+    let (names, values): (Vec<_>, Vec<_>) = variables.unzip();
+    let depth = match values.as_slice() {
+        [_] => Depth::OUTSIDE,
+        _ => Depth::OUTSIDE.inside(),
+    };
+    let names: Vec<String> = names.into_iter().map(LocalName::to_string).collect();
+    let values = values.into_iter().map(|value| {
+        let value =
+            std::fmt::from_fn(|f| value.write(f, Precedence::Lowest, depth, Place::BeforeBlock));
+        value.to_string()
+    });
+    let values: Vec<String> = values.collect();
+    write!(f, "{} := {}; ", names.join(", "), values.join(", "))
 }
 
 fn write_cases<T: Display>(
@@ -8891,10 +8955,39 @@ func F() {
             left: Box::new(Expr::Local(i.clone())),
             right: Box::new(Expr::Local(i.clone())),
         };
-        let in_place = || CountEnd::InPlace(Expr::Local(end.clone()));
-        let saved = || CountEnd::Saved(end.clone(), half());
+        let in_place = || CountOperand::InPlace(Expr::Local(end.clone()));
+        let saved = || CountOperand::Saved(end.clone(), half());
         let extreme = || CountLimit::IncludedExtreme { more: more.clone() };
+        let steps = |end, step, limit| {
+            Clause::Steps(Box::new(Steps {
+                counter: i.clone(),
+                start: half(),
+                end,
+                step,
+                limit,
+            }))
+        };
         let cases = [
+            (
+                steps(in_place(), in_place(), StepLimit::Excluded),
+                "for i := i / 2; i < end; i += end {",
+            ),
+            (
+                steps(saved(), in_place(), StepLimit::ExcludedExtreme),
+                "for i, end := i/2, i/2; i < end; i += min(end, end-i) {",
+            ),
+            (
+                steps(in_place(), in_place(), StepLimit::Included),
+                "for i := i / 2; i <= end; i += end {",
+            ),
+            (
+                steps(
+                    in_place(),
+                    CountOperand::Saved(more.clone(), half()),
+                    StepLimit::IncludedExtreme { more: more.clone() },
+                ),
+                "for i, more, more := i/2, i/2, true; more && i <= end; i, more = i+more, end-i >= more {",
+            ),
             (Clause::Endless, "for {"),
             (Clause::While(half()), "for i / 2 {"),
             (range(None), "for range i / 2 {"),
@@ -8908,15 +9001,15 @@ func F() {
                 "for i := i / 2; i <= end; i++ {",
             ),
             (
-                count(CountEnd::InPlace(half()), CountLimit::Excluded),
+                count(CountOperand::InPlace(half()), CountLimit::Excluded),
                 "for i := i / 2; i < i/2; i++ {",
             ),
             (
-                count(CountEnd::InPlace(empty), CountLimit::Excluded),
+                count(CountOperand::InPlace(empty), CountLimit::Excluded),
                 "for i := i / 2; i < (S{}); i++ {",
             ),
             (
-                count(CountEnd::InPlace(equal), CountLimit::Excluded),
+                count(CountOperand::InPlace(equal), CountLimit::Excluded),
                 "for i := i / 2; i < (i == i); i++ {",
             ),
             (

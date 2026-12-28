@@ -1,16 +1,49 @@
+use crate::collections::{Reading, reading};
 use crate::go;
+use crate::lower::changes::Moment;
 use crate::lower::statements::Destination;
 use crate::lower::{Lifted, Lowering, converted, ty};
 use crate::names::{HelperName, LocalName, Package};
-use crate::primitive::{Counting, Integer, Limit};
+use crate::primitive::{Counting, Cut, Integer, Limit, Sign};
 use crate::program::{
-    Expr, Listed, Local, LocalId, LoopForm, LoopId, Parts, Statement, Type, Usage,
+    Adapter, AdapterWith, Counted, Expr, Kind, Listed, Local, LocalId, LoopForm, LoopId, Parts,
+    Statement, Type, Usage,
 };
 
 pub(super) struct Enclosing {
     label: String,
     used_label: Option<LocalName>,
     destination: Destination,
+}
+
+struct CountedBody {
+    name: LocalName,
+    started: Moment,
+    is_read: bool,
+    is_changed: bool,
+    discard: Option<go::Statement>,
+    body: Vec<go::Statement>,
+}
+
+struct Steps<'e> {
+    of: Integer,
+    ends: [&'e Expr<Type>; 2],
+    limit: Limit,
+    step: &'e Expr<Type>,
+    size: StepSize,
+    last: LastStep,
+}
+
+#[derive(Clone, Copy)]
+enum StepSize {
+    Literal,
+    MayBeZero,
+}
+
+#[derive(Clone, Copy)]
+enum LastStep {
+    Fits,
+    MayOverflow,
 }
 
 pub(super) enum Innermost {
@@ -22,6 +55,71 @@ pub(super) fn may_reach_surrogates(start: &go::Expr, end: &go::Expr) -> bool {
     let starts_after = matches!(start, go::Expr::Character('\u{e000}'..));
     let ends_before = matches!(end, go::Expr::Character(..'\u{e000}'));
     !starts_after && !ends_before
+}
+
+fn literal(value: &Expr<Type>) -> Option<i128> {
+    let Kind::Integer {
+        sign, magnitude, ..
+    } = value.kind
+    else {
+        return None;
+    };
+    let magnitude = i128::try_from(magnitude).ok()?;
+    Some(match sign {
+        Sign::Positive => magnitude,
+        Sign::Negative => -magnitude,
+    })
+}
+
+fn largest(of: Integer) -> Option<i128> {
+    of.largest_on_every_platform().try_into().ok()
+}
+
+fn steps(iterator: &Expr<Type>) -> Option<Steps<'_>> {
+    let Kind::Adapted {
+        iterator,
+        adapter: Adapter::With(AdapterWith::StepBy, step),
+    } = &iterator.kind
+    else {
+        return None;
+    };
+    let Kind::Counted {
+        of: Counted::Integers(of),
+        cut: Cut::Between([start, end], limit),
+    } = &iterator.kind
+    else {
+        return None;
+    };
+    let left_out = match limit {
+        Limit::Excluded => 1,
+        Limit::Included => 0,
+    };
+    let largest_end = match &end.kind {
+        Kind::Read {
+            method: Reading::Alone(reading::Alone::Len),
+            ..
+        } => largest(Integer::Isize),
+        _ => literal(end),
+    };
+    let by = literal(step).filter(|by| *by > 0 && Some(*by) <= largest(*of));
+    let after_last = by.zip(largest_end).map(|(by, end)| end - left_out + by);
+    let has_distances = !of.is_signed() || literal(start) >= Some(0);
+    let (size, last) = match (by, after_last) {
+        (Some(_), Some(after)) if Some(after) <= largest(*of) => {
+            (StepSize::Literal, LastStep::Fits)
+        }
+        (Some(_), _) if has_distances => (StepSize::Literal, LastStep::MayOverflow),
+        (None, _) if *of == Integer::Usize => (StepSize::MayBeZero, LastStep::MayOverflow),
+        _ => return None,
+    };
+    Some(Steps {
+        of: *of,
+        ends: [start, end],
+        limit: *limit,
+        step,
+        size,
+        last,
+    })
 }
 
 impl Lowering<'_, '_> {
@@ -84,6 +182,21 @@ impl Lowering<'_, '_> {
                 let (label, ([key, value], body)) =
                     self.turns(enclosing, |lowering| lowering.listed(*parts, body));
                 let clause = go::Clause::Each { key, value, items };
+                let turns = go::Statement::For {
+                    label,
+                    clause,
+                    body,
+                };
+                before.into_iter().chain([turns]).collect()
+            }
+            LoopForm::Values { variable, iterator } if let Some(steps) = steps(iterator) => {
+                let [start, end] = steps.ends;
+                let (before, mut values) = self.operands([start, end, steps.step]);
+                let step = values.remove(2);
+                let ends = [values.remove(0), values.remove(0)];
+                let (label, (clause, body)) = self.turns(enclosing, |lowering| {
+                    lowering.stepped(*variable, &steps, (ends, step), body)
+                });
                 let turns = go::Statement::For {
                     label,
                     clause,
@@ -211,21 +324,14 @@ impl Lowering<'_, '_> {
         (start, limit, end): (go::Expr, Limit, go::Expr),
         body: &[Statement<Type>],
     ) -> (go::Clause, Vec<go::Statement>) {
-        let locals = self.locals;
-        let source = variable.map(|local| &locals[local.0]);
-        let name = source.map_or("i", |Local { name, .. }| name);
-        let name = self.scope.introduce(name);
-        self.names
-            .extend(variable.map(|local| (local, name.clone())));
-        let started = self.changes.now();
-        let inside = self.scope.enter();
-        let body = self.statements(body);
-        self.scope.leave(inside);
-
-        let is_read = source.is_some_and(|Local { usage, .. }| *usage == Usage::Read);
-        let is_changed = self.changes.reach(started, &go::Expr::Local(name.clone()));
-        let discard =
-            (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
+        let CountedBody {
+            name,
+            started,
+            is_read,
+            is_changed,
+            discard,
+            body,
+        } = self.counted_body(variable, body);
         let ty = ty(self.support.named, counted);
         let from_zero = matches!(start.number(), Some((_, 0)));
         if let (Counting::Up, Limit::Excluded, true) = (counting, limit, from_zero) {
@@ -236,15 +342,7 @@ impl Lowering<'_, '_> {
             return (clause, discard.into_iter().chain(body).collect());
         }
 
-        let (counter, copied) = match is_changed {
-            false => (name, None),
-            true => {
-                let counter = self.scope.introduce("next");
-                let init = go::Expr::Local(counter.clone());
-                let ty = ty.clone();
-                (counter, Some(go::Statement::Var { name, ty, init }))
-            }
-        };
+        let (counter, copied) = self.counter(name, is_changed, &ty);
         let only_characters = (*counted == Type::Char && may_reach_surrogates(&start, &end))
             .then(|| self.without_surrogates(&counter));
         let (start, end, saved) = match counting {
@@ -263,11 +361,7 @@ impl Lowering<'_, '_> {
                 more: self.scope.introduce("more"),
             },
         };
-        let end = if end.is_path() && !self.changes.reach(started, &end) {
-            go::CountEnd::InPlace(end)
-        } else {
-            go::CountEnd::Saved(self.scope.introduce(saved), end)
-        };
+        let end = self.count_end(started, saved, end);
         let clause = go::Clause::Count {
             counting,
             counter,
@@ -277,6 +371,99 @@ impl Lowering<'_, '_> {
         };
         let before = only_characters.into_iter().chain(copied).chain(discard);
         (clause, before.chain(body).collect())
+    }
+
+    fn stepped(
+        &mut self,
+        variable: Option<LocalId>,
+        steps: &Steps<'_>,
+        ([start, end], step): ([go::Expr; 2], go::Expr),
+        body: &[Statement<Type>],
+    ) -> (go::Clause, Vec<go::Statement>) {
+        let CountedBody {
+            name,
+            started,
+            is_changed,
+            discard,
+            body,
+            ..
+        } = self.counted_body(variable, body);
+        let ty = go::Type::Integer(steps.of);
+        let (counter, copied) = self.counter(name, is_changed, &ty);
+        let end = self.count_end(started, "end", end);
+        let step = match steps.size {
+            StepSize::Literal => go::CountOperand::InPlace(step),
+            StepSize::MayBeZero => {
+                let step = self.helped(HelperName::StepOf, None, vec![step]);
+                go::CountOperand::Saved(self.scope.introduce("step"), step)
+            }
+        };
+        let limit = match (steps.limit, steps.last) {
+            (Limit::Excluded, LastStep::Fits) => go::StepLimit::Excluded,
+            (Limit::Excluded, LastStep::MayOverflow) => go::StepLimit::ExcludedExtreme,
+            (Limit::Included, LastStep::Fits) => go::StepLimit::Included,
+            (Limit::Included, LastStep::MayOverflow) => go::StepLimit::IncludedExtreme {
+                more: self.scope.introduce("more"),
+            },
+        };
+        let clause = go::Clause::Steps(Box::new(go::Steps {
+            counter,
+            start: converted(start, ty),
+            end,
+            step,
+            limit,
+        }));
+        let before = copied.into_iter().chain(discard);
+        (clause, before.chain(body).collect())
+    }
+
+    fn counted_body(&mut self, variable: Option<LocalId>, body: &[Statement<Type>]) -> CountedBody {
+        let locals = self.locals;
+        let source = variable.map(|local| &locals[local.0]);
+        let name = source.map_or("i", |Local { name, .. }| name);
+        let name = self.scope.introduce(name);
+        self.names
+            .extend(variable.map(|local| (local, name.clone())));
+        let started = self.changes.now();
+        let inside = self.scope.enter();
+        let body = self.statements(body);
+        self.scope.leave(inside);
+        let is_read = source.is_some_and(|Local { usage, .. }| *usage == Usage::Read);
+        let is_changed = self.changes.reach(started, &go::Expr::Local(name.clone()));
+        let discard =
+            (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
+        CountedBody {
+            name,
+            started,
+            is_read,
+            is_changed,
+            discard,
+            body,
+        }
+    }
+
+    fn counter(
+        &mut self,
+        name: LocalName,
+        is_changed: bool,
+        ty: &go::Type,
+    ) -> (LocalName, Option<go::Statement>) {
+        match is_changed {
+            false => (name, None),
+            true => {
+                let counter = self.scope.introduce("next");
+                let init = go::Expr::Local(counter.clone());
+                let ty = ty.clone();
+                (counter, Some(go::Statement::Var { name, ty, init }))
+            }
+        }
+    }
+
+    fn count_end(&mut self, started: Moment, name: &str, end: go::Expr) -> go::CountOperand {
+        match end.is_path() && !self.changes.reach(started, &end) {
+            true => go::CountOperand::InPlace(end),
+            false => go::CountOperand::Saved(self.scope.introduce(name), end),
+        }
     }
 
     fn without_surrogates(&mut self, counter: &LocalName) -> go::Statement {
@@ -1062,6 +1249,150 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8, mut b: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_stepped_with_range_then_returns_a_step_that_never_overflows() {
+        let cases = [
+            ("(0..252u8).step_by(4)", "i := uint8(0); i < 252; i += 4"),
+            (
+                "(0..253u8).step_by(4)",
+                "i := uint8(0); i < 253; i += min(4, 253-i)",
+            ),
+            ("(0..=251u8).step_by(4)", "i := uint8(0); i <= 251; i += 4"),
+            (
+                "(0..=252u8).step_by(4)",
+                "i, more := uint8(0), true; more && i <= 252; i, more = i+4, 252-i >= 4",
+            ),
+            ("(-9..-1i8).step_by(127)", "i := int8(-9); i < -1; i += 127"),
+            ("(b..9).step_by(2)", "i := b; i < 9; i += 2"),
+            (
+                "(0..v.len()).step_by(2147483648)",
+                "i, end := uint(0), uint(len(v)); i < end; i += 2147483648",
+            ),
+            (
+                "(0..=v.len()).step_by(2)",
+                "i, end := uint(0), uint(len(v)); i <= end; i += 2",
+            ),
+            (
+                "(0..v.len()).step_by(2147483650)",
+                "i, end := uint(0), uint(len(v)); i < end; i += min(2147483650, end-i)",
+            ),
+            ("(a..n).step_by(2)", "i := a; i < n; i += min(2, n-i)"),
+            ("(0..b).step_by(2)", "i := int8(0); i < b; i += min(2, b-i)"),
+            (
+                "(0..=b).step_by(2)",
+                "i, more := int8(0), true; more && i <= b; i, more = i+2, b-i >= 2",
+            ),
+            (
+                "(a..n).step_by(k)",
+                "i, step := a, stepOf(k); i < n; i += min(step, n-i)",
+            ),
+            (
+                "(a..=n).step_by(k)",
+                "i, step, more := a, stepOf(k), true; more && i <= n; i, more = i+step, n-i >= step",
+            ),
+            (
+                "(a..n).step_by(0)",
+                "i, step := a, stepOf(0); i < n; i += min(step, n-i)",
+            ),
+            (
+                "(g(0)..g(1)).step_by(g(2))",
+                "i, end, step := G(0), G(1), stepOf(G(2)); i < end; i += min(step, end-i)",
+            ),
+        ];
+        for (over, expected) in cases {
+            let source = format!(
+                "fn g(a: usize) -> usize {{ a }}
+                fn f(a: usize, n: usize, k: usize, b: i8, v: &[u8]) {{ for i in {over} {{}} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let found = file.lines().find(|line| line.starts_with("\tfor "));
+            assert_eq!(found, Some(&*format!("\tfor {expected} {{")), "{over}");
+        }
+    }
+
+    #[test]
+    fn when_stepped_with_range_whose_distances_may_overflow_then_returns_its_iterator() {
+        let cases = [
+            ("(b..c).step_by(2)", "iterRangeBy(b, c, 2)"),
+            ("(-1..c).step_by(2)", "iterRangeBy(-1, c, 2)"),
+            ("(b..=c).step_by(2)", "iterInclusiveBy(b, c, 2)"),
+            ("(0..c).step_by(k)", "iterRangeBy(0, c, k)"),
+            ("(0..c).step_by(0)", "iterRangeBy(0, c, 0)"),
+            ("(0..c).step_by(128)", "iterRangeBy(0, c, 128)"),
+            ("(b..).step_by(2)", "iterFromBy(b, 2)"),
+            ("(0..c).step_by(k).rev()", "revIter(iterRangeBy(0, c, k))"),
+            (
+                "(0..c).rev().step_by(k)",
+                "stepByIter(revIter(iterRange(0, c)), k)",
+            ),
+        ];
+        for (over, expected) in cases {
+            let source = format!("fn f(k: usize, b: i8, c: i8) {{ for i in {over} {{}} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let found = file.lines().find(|line| line.starts_with("\tfor "));
+            let expected = format!("\tfor range valuesOf({expected}) {{");
+            assert_eq!(found, Some(&*expected), "{over}");
+        }
+    }
+
+    #[test]
+    fn when_stepped_with_changes_in_the_body_then_returns_the_range_as_it_was() {
+        let cases = [
+            (
+                "for mut i in (0..n).step_by(2) { i += 1; g(i); }",
+                "for next := uint(0); next < n; next += min(2, n-next) {
+                var i uint = next
+                i = add(i, 1)
+                G(i)
+                }",
+            ),
+            (
+                "for mut i in (0..=n).step_by(2) { i = 1; }",
+                "for next, more := uint(0), true; more && next <= n; next, more = next+2, n-next >= 2 {
+                var i uint = next
+                _ = i
+                i = 1
+                }",
+            ),
+            (
+                "for i in (0..n).step_by(2) { n = i; }",
+                "for i, end := uint(0), n; i < end; i += min(2, end-i) {
+                n = i
+                }",
+            ),
+            (
+                "for i in (0..n).step_by(n) { n = i; }",
+                "for i, end, step := uint(0), n, stepOf(n); i < end; i += min(step, end-i) {
+                n = i
+                }",
+            ),
+            (
+                "for step in (0..n).step_by(n) { g(step); }",
+                "for step, step2 := uint(0), stepOf(n); step < n; step += min(step2, n-step) {
+                G(step)
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: usize) {{}} fn f(mut n: usize) {{ {body} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
