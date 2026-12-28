@@ -5297,6 +5297,166 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_index_that_changes_an_element_it_goes_through_then_returns_when_it_is_read()
+    {
+        let cases = [
+            (
+                "m[0].s[m[0].next()]",
+                "{
+                var value *T = &m[0]
+                var value2 uint = m[0].Next()
+                return value.S[value2]
+                }",
+            ),
+            (
+                "(*m)[0].s[cut(m)]",
+                "{
+                var value *T = &m[0]
+                var value2 uint = Cut(m)
+                return value.S[value2]
+                }",
+            ),
+            (
+                "m[0].s[{ m[0].s = o; 0 }]",
+                "{
+                var value *T = &m[0]
+                var value2 uint
+                {
+                m[0].S = o
+                value2 = 0
+                }
+                return value.S[value2]
+                }",
+            ),
+            (
+                "m[0].b.s[m[0].next()]",
+                "{
+                var value *T = &m[0]
+                var value2 uint = m[0].Next()
+                return value.B.S[value2]
+                }",
+            ),
+            (
+                "m[0].r.s[m[0].next()]",
+                "{
+                var value *T = &m[0]
+                var value2 uint = m[0].Next()
+                return value.R.S[value2]
+                }",
+            ),
+            (
+                "(*m[0].r).s[m[0].next()]",
+                "{
+                var value *T = &m[0]
+                var value2 uint = m[0].Next()
+                return value.R.S[value2]
+                }",
+            ),
+            (
+                "m[{ i += 1; i }].s[{ i = 0; m[0].next() }]",
+                "{
+                var value uint
+                {
+                i = add(i, 1)
+                value = i
+                }
+                var value2 *T = &m[value]
+                var value3 uint
+                {
+                i = 0
+                value3 = m[0].Next()
+                }
+                return value2.S[value3]
+                }",
+            ),
+            (
+                "k[0][{ k[0] = o; 0 }]",
+                "{
+                var value *[]uint8 = &k[0]
+                var value2 uint
+                {
+                k[0] = o
+                value2 = 0
+                }
+                return (*value)[value2]
+                }",
+            ),
+            (
+                "(&*m[0].s)[m[0].next()]",
+                "var value []uint8 = m[0].S
+                var value2 uint = m[0].Next()
+                return value[value2]",
+            ),
+            (
+                "m[0].s[1..][m[0].next()]",
+                "var value []uint8 = m[0].S[1:]
+                var value2 uint = m[0].Next()
+                return value[value2]",
+            ),
+            (
+                "m[0].w[1][{ m[0].n = 1; 0 }]",
+                "var value []uint8 = m[0].W[1]
+                var value2 uint
+                {
+                m[0].N = 1
+                value2 = 0
+                }
+                return value[value2]",
+            ),
+            (
+                "m[0].v[m[0].next()]",
+                "var value []uint8 = m[0].V
+                var value2 uint = m[0].Next()
+                return value[value2]",
+            ),
+            (
+                "m[0].c[0].s[{ m[0].n = 1; 0 }]",
+                "var value []uint8 = m[0].C[0].S
+                var value2 uint
+                {
+                m[0].N = 1
+                value2 = 0
+                }
+                return value[value2]",
+            ),
+            (
+                "x.l[0].s[{ x.n = 1; 0 }]",
+                "var value []uint8 = x.L[0].S
+                var value2 uint
+                {
+                x.N = 1
+                value2 = 0
+                }
+                return value[value2]",
+            ),
+            (
+                "m[0].s[l[0].next()]",
+                "var value []uint8 = m[0].S
+                var value2 uint = l[0].Next()
+                return value[value2]",
+            ),
+            ("m[0].s[m[0].n]", "return m[0].S[m[0].N]"),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "struct J<'a> {{ s: &'a [u8] }} struct X<'a> {{ l: Vec<J<'a>>, n: usize }}
+                struct T<'a> {{ s: &'a [u8], b: Box<J<'a>>, r: &'a J<'a>, w: &'a [&'a [u8]], v: &'a Vec<u8>, c: Vec<J<'a>>, n: usize }}
+                impl T<'_> {{ fn next(&mut self) -> usize {{ 0 }} }} fn cut(m: &mut [T]) -> usize {{ 0 }}
+                fn f<'a>(m: &mut [T<'a>], l: &mut [T<'a>], k: &mut [&'a [u8]], x: &mut X<'a>, o: &'a [u8], mut i: usize) -> u8 {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{value}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_lookup_then_returns_the_helper_for_it() {
         let cases = [
             (
