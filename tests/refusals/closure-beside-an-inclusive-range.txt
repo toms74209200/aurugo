@@ -1,0 +1,1 @@
+line 3: unsupported: closure on the left side of a zip over `range`

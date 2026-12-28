@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::asks::{Ask, Use, held, next, once, resumed, uses};
 use crate::chains::{
-    Adapter, BASES, Elements, Ends, OF_STEP, OverSource, OverVariable, frequent, rare,
+    Adapter, BASES, Elements, Ends, OF_STEP, OVER_RANGES, OverSource, OverVariable, frequent, rare,
 };
 use crate::listing::{Listing, Set};
 use crate::program::{Chain, OverLent, Program, Until};
@@ -129,7 +129,12 @@ impl Checker {
     }
 
     pub fn units(&self) -> Vec<Node> {
-        let bases = BASES.iter().enumerate().map(|(index, base)| Node {
+        let over_ranges: &[_] = match self.listing.set {
+            Set::Few => &[],
+            Set::All => &OVER_RANGES,
+        };
+        let bases = BASES.iter().chain(over_ranges).enumerate();
+        let bases = bases.map(|(index, base)| Node {
             added: Part::Base(index),
             depth: 0,
             chain: Listed::Alone(Rc::new(base(0))),

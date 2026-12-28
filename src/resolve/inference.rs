@@ -13,6 +13,7 @@ mod methods;
 mod options;
 mod parts;
 mod postponed;
+mod ranges;
 mod references;
 mod statements;
 mod texts;
@@ -29,7 +30,7 @@ use crate::integers::{Declared, IntegerConstant};
 use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Bitwise, Derived, Direction, Division, Integer, Limit, Operator, Sign,
+    Ability, Arithmetic, Bitwise, Derived, Direction, Division, Integer, Operator, Sign,
 };
 use crate::program::{
     Base, Block, Call, Callee, ChangedBy, Constructed, Control, Expr, Failure, Function,
@@ -2268,11 +2269,7 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty: bool, kind })
             }
             syntax::Kind::Range { limit, .. } => {
-                let written = match limit {
-                    Limit::Excluded => "..",
-                    Limit::Included => "..=",
-                };
-                unsupported("range as a value", written)
+                unsupported("range as a value", &limit.to_string())
             }
             syntax::Kind::Path { path, fields }
                 if self.called_local(path, fields).is_none()

@@ -778,6 +778,11 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Repeated {
             value: left,
             count: right,
+        }
+        | Kind::Counted {
+            start: left,
+            end: right,
+            ..
         } => form(left).max(form(right)),
         Kind::Unwrapped {
             receiver, message, ..
@@ -1547,6 +1552,12 @@ impl Lowering<'_, '_> {
                 });
                 Lifted { before, value }
             }
+            Kind::Counted {
+                of,
+                start,
+                limit,
+                end,
+            } => self.numbers(*of, *limit, [start, end]),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
             Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, consumer),
             Kind::Call(call) => {

@@ -1,15 +1,47 @@
 use crate::go;
 use crate::library::LastBy;
+use crate::lower::integers::typed;
+use crate::lower::loops::may_reach_surrogates;
 use crate::lower::{Lifted, Lowering};
 use crate::method::Method;
 use crate::names::{ExportedName, HelperName};
-use crate::primitive::{Derived, Extreme};
+use crate::primitive::{Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Expr, InTurn, Seeking, Total, Type,
+    Counted, Expr, InTurn, Seeking, Total, Type,
 };
 
 impl Lowering<'_, '_> {
+    pub(super) fn numbers(
+        &mut self,
+        of: Counted<Integer>,
+        limit: Limit,
+        [start, end]: [&Expr<Type>; 2],
+    ) -> Lifted {
+        let helper = match limit {
+            Limit::Excluded => HelperName::IterRange,
+            Limit::Included => HelperName::IterInclusive,
+        };
+        let (before, ends) = self.pair(start, end);
+        let value = match of {
+            Counted::Integers(of) => self.helped(helper, None, typed(of, ends).into()),
+            Counted::Chars => {
+                let has_surrogates = may_reach_surrogates(&ends[0], &ends[1]);
+                let numbers = self.helped(helper, None, ends.into());
+                match has_surrogates {
+                    true => {
+                        let is_char = go::UnicodeFunction::IsValid;
+                        self.support.packages.insert(is_char.package());
+                        let arguments = vec![numbers, go::Expr::Unicode(is_char)];
+                        self.helped(HelperName::FilterIter, None, arguments)
+                    }
+                    false => numbers,
+                }
+            }
+        };
+        Lifted { before, value }
+    }
+
     pub(super) fn adapted(
         &mut self,
         into: &Type,
@@ -467,6 +499,78 @@ mod tests {
             let expected: Vec<&str> = expected.collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_numbers_with_ends_then_returns_a_type_only_where_go_has_none() {
+        let cases = [
+            ("(0..n).count()", "countIter(iterRange(0, n))"),
+            ("(n..9).count()", "countIter(iterRange(n, 9))"),
+            ("(0..9u8).count()", "countIter(iterRange(uint8(0), 9))"),
+            ("(-3..=3).count()", "countIter(iterInclusive(int32(-3), 3))"),
+            (
+                "(n..=n).rev().count()",
+                "countIter(revIter(iterInclusive(n, n)))",
+            ),
+            ("('a'..='z').count()", "countIter(iterInclusive('a', 'z'))"),
+            ("(c..'z').count()", "countIter(iterRange(c, 'z'))"),
+            (
+                "(c..=char::MAX).count()",
+                "countIter(filterIter(iterInclusive(c, '\\U0010ffff'), utf8.ValidRune))",
+            ),
+            (
+                "('a'..c).rev().count()",
+                "countIter(revIter(filterIter(iterRange('a', c), utf8.ValidRune)))",
+            ),
+            (
+                "v.iter().zip(0..n).count()",
+                "countIter(zipIndexed(iterSlice(v), iterRange(0, n)))",
+            ),
+            (
+                "v.iter().zip(0..=n).count()",
+                "countIter(zipIter(iterSlice(v), iterInclusive(0, n)))",
+            ),
+            (
+                "v.iter().copied().chain(0..3).count()",
+                "countIter(chainIter(iterSlice(v), iterRange(uint8(0), 3)))",
+            ),
+            (
+                "(0..n).flat_map(|a| (0..a).map(|b| b)).count()",
+                "countIter(flattenIter(mapIter(iterRange(0, n), func(a uint8) Iterator[uint8] { return mapIter(iterRange(0, a), func(b uint8) uint8 { return b }) })))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(v: &[u8], n: u8, c: char) -> usize {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            assert_eq!(found.join(" "), format!("return {expected}"), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_with_ends_that_change_values_then_returns_the_start_before_the_end() {
+        let source = "fn f(mut n: u8) -> usize { (n..{ n += 1; n }).count() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+        let lines = lines.skip(1).take_while(|line| *line != "}");
+        let found: Vec<&str> = lines.map(str::trim).collect();
+        let expected = "var value2 uint8 = n
+            var value uint8
+            {
+            n = add(n, 1)
+            value = n
+            }
+            return countIter(iterRange(value2, value))";
+        let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+        assert_eq!(found, expected);
     }
 
     #[test]

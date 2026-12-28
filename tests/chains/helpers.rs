@@ -22,13 +22,16 @@ impl<F: FnMut() -> Option<Value>> Iterate for F {
     }
 }
 
-pub const MIRRORED: [(&str, u64); 55] = [
+pub const MIRRORED: [(&str, u64); 62] = [
     ("Option", 0xd0dc_994b_4d44_7db7),
     ("Iterator", 0x9df7_23f3_2257_bf08),
     ("Tuple2", 0x3941_781a_3c5e_d9d0),
+    ("integer", 0xa60c_022c_4827_0bc0),
     ("mapIter", 0x2b16_f58e_5546_8320),
     ("foldIter", 0x8fcf_96c9_dba2_9d70),
     ("iterSlice", 0xca33_789a_6fb4_2c35),
+    ("iterRange", 0x3e53_61e6_b53c_23d9),
+    ("iterInclusive", 0x4885_5fc7_7ae5_b055),
     ("iterOption", 0x0900_0deb_1436_d64a),
     ("inspectIter", 0x77ae_0414_7705_1671),
     ("filterIter", 0xbefb_d56a_39bc_3c54),
@@ -46,6 +49,8 @@ pub const MIRRORED: [(&str, u64); 55] = [
     ("revIter", 0x321a_81f5_cecc_bb2d),
     ("nextBack", 0xbc22_057d_9830_c086),
     ("nextBackOfSliceIter", 0x390b_e8db_fe54_9b97),
+    ("nextBackOfRangeIter", 0xec91_3117_bf93_579d),
+    ("nextBackOfInclusiveIter", 0xeb17_8561_1faa_2767),
     ("nextBackOfOptionIter", 0x0311_279f_f639_1786),
     ("nextBackOfMappedIter", 0x3a53_93c3_7f85_b1b0),
     ("nextBackOfInspectedIter", 0xe951_439f_b39c_8707),
@@ -56,6 +61,8 @@ pub const MIRRORED: [(&str, u64); 55] = [
     ("programArgs", 0xf686_340b_c620_95f5),
     ("lenOf", 0xf664_d853_c59e_cf26),
     ("lenOfSliceIter", 0xfeeb_81fc_754a_28b6),
+    ("lenOfRangeIter", 0xdcb4_684d_de0b_1312),
+    ("lenOfInclusiveIter", 0xad52_d744_6c75_dfbc),
     ("lenOfMappedIter", 0x1aea_244f_e80c_380b),
     ("lenOfInspectedIter", 0xc8c4_1f24_4cd6_dec8),
     ("lenOfReversedIter", 0x9a11_ffe6_2bd6_c0d1),
@@ -108,6 +115,81 @@ impl Iterate for SliceIter {
 pub fn iter_slice(values: Vec<Value>) -> Next {
     let rest = values.into_iter();
     Box::new(SliceIter { rest })
+}
+
+struct RangeIter {
+    start: Value,
+    end: Value,
+}
+
+impl Iterate for RangeIter {
+    fn next(&mut self) -> Option<Value> {
+        if self.start >= self.end {
+            return None;
+        }
+        self.start += 1;
+        Some(self.start - 1)
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        if self.start >= self.end {
+            return None;
+        }
+        self.end -= 1;
+        Some(self.end)
+    }
+
+    fn len(&self) -> usize {
+        self.end.saturating_sub(self.start) as usize
+    }
+}
+
+pub fn iter_range(start: Value, end: Value) -> Next {
+    Box::new(RangeIter { start, end })
+}
+
+struct InclusiveIter {
+    start: Value,
+    end: Value,
+    is_done: bool,
+}
+
+impl Iterate for InclusiveIter {
+    fn next(&mut self) -> Option<Value> {
+        if self.is_done {
+            return None;
+        }
+        let next = self.start;
+        self.is_done = self.start == self.end;
+        self.start = self.start.wrapping_add(1);
+        Some(next)
+    }
+
+    fn next_back(&mut self) -> Option<Value> {
+        if self.is_done {
+            return None;
+        }
+        let last = self.end;
+        self.is_done = self.start == self.end;
+        self.end = self.end.wrapping_sub(1);
+        Some(last)
+    }
+
+    fn len(&self) -> usize {
+        match self.is_done {
+            true => 0,
+            false => (self.end - self.start) as usize + 1,
+        }
+    }
+}
+
+pub fn iter_inclusive(start: Value, end: Value) -> Next {
+    let is_done = start > end;
+    Box::new(InclusiveIter {
+        start,
+        end,
+        is_done,
+    })
 }
 
 struct OptionIter {

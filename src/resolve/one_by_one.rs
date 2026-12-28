@@ -133,6 +133,13 @@ impl OneByOne {
         }
     }
 
+    pub(crate) fn searched(self) -> Self {
+        OneByOne {
+            next: self.next.max(self.fold),
+            ..self.stepped()
+        }
+    }
+
     pub(crate) fn skipped(self, after: AfterEnd, passed: Passed) -> Self {
         let ByNumber {
             advance_by,

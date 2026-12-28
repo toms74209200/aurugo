@@ -4280,7 +4280,10 @@ impl Generator {
             13 => format!("{place}.retain(|value| *value != {value});"),
             14 => format!("{place}.extend({other}.clone());"),
             15 => format!("{place}.extend({other}.iter().cloned());"),
-            16 => format!("{place}.extend(vec![{value}, {more}]);"),
+            16 => match element {
+                Element::Byte => format!("{place}.extend(start / 100..=trace_u8({call}, 3));"),
+                _ => format!("{place}.extend(vec![{value}, {more}]);"),
+            },
             17 => format!("{place}.extend_from_slice(&{other}); {other}.push({value});"),
             18 | 19 => {
                 format!(
@@ -4569,7 +4572,8 @@ impl Generator {
         self.calls += 1;
         let call = self.calls;
         let vector = self.one_of(&["first", "second", "third"]);
-        let source = match self.below(8) {
+        let source = match self.below(11) {
+            8..=10 => self.range_of_bytes().with(".into_iter()"),
             0 => Joined::new(format!("{vector}.iter()"), Asked::ByIndex)
                 .mapped(".map(|item| *item / 2)"),
             1 | 2 => Joined::new(
@@ -4630,6 +4634,29 @@ impl Generator {
         }
     }
 
+    fn range_of_bytes(&mut self) -> Joined {
+        let [start, end] = self.one_of(&[
+            ["0", "start / 50"],
+            ["start / 60", "4"],
+            ["start / 2", "start / 2 + 3"],
+            ["start / 9 + 2", "2"],
+            ["252", "u8::MAX"],
+            ["start / 128", "start / 128"],
+        ]);
+        let ends = [start, end].map(|end| match self.below(3) {
+            0 => {
+                self.calls += 1;
+                format!("trace_u8({}, {end})", self.calls)
+            }
+            _ => end.to_string(),
+        });
+        match self.below(8) {
+            0 => Joined::new("(0..3)", Asked::ByIndex),
+            1..=4 => Joined::new(format!("({})", ends.join("..")), Asked::ByIndex),
+            _ => Joined::new(format!("({})", ends.join("..=")), Asked::ByLength),
+        }
+    }
+
     fn limited(&mut self, joined: Joined) -> Joined {
         let count = self.below(5).to_string();
         let count = self.traced_usize(&count);
@@ -4640,7 +4667,21 @@ impl Generator {
     }
 
     fn joined_iterator(&mut self, depth: usize) -> Joined {
-        let source = match self.below(7) {
+        let source = match self.below(8) {
+            7 => {
+                let range = self.one_of(&[
+                    "('a'..='d')",
+                    "('b'..'e')",
+                    "('\\u{d7fe}'..='\\u{e001}')",
+                    "('\\u{d7ff}'..'\\u{e001}')",
+                    "('\\u{10fffd}'..=char::MAX)",
+                ]);
+                let characters = Joined::new(range, Asked::ByLength).with(".into_iter()");
+                Joined {
+                    ends: Ends::Uncounted,
+                    ..characters
+                }
+            }
             0 => Joined::new("text.char_indices()", Asked::InSteps),
             1 => Joined::new("text.chars()", Asked::InSteps),
             2 => Joined::new("second.iter()", Asked::ByIndex),
@@ -4699,7 +4740,8 @@ impl Generator {
                     source.flattened(&method.replace("MAKE", &make), ends)
                 }
                 _ => {
-                    let vector = match self.below(5) {
+                    let vector = match self.below(6) {
+                        5 => self.range_of_bytes(),
                         0 => Joined::new("&second", Asked::ByIndex),
                         1 => Joined::new("third.clone()", Asked::ByIndexOfOwned),
                         _ => {
@@ -4721,6 +4763,14 @@ impl Generator {
 
     fn traced_vector(&mut self) -> Joined {
         self.calls += 1;
+        if self.below(4) == 0 {
+            let call = self.calls;
+            let source = self.range_of_bytes();
+            return match self.below(2) {
+                0 => source.mapped(&format!(".map(|item| trace_u8({call}, item))")),
+                _ => source.filtered(&format!(".inspect(|item| {{ trace_u8({call}, *item); }})")),
+            };
+        }
         let vector = self.one_of(&["first", "second", "third"]);
         let source = Joined::new(format!("{vector}.iter()"), Asked::ByIndex);
         let traced = format!(".inspect(|item| {{ trace_u8({}, **item); }})", self.calls);
@@ -4779,7 +4829,11 @@ impl Generator {
     }
 
     fn iterator_of_branches(&mut self) -> Joined {
-        let source = Joined::new("ITEMS.iter().copied()", Asked::ByIndex);
+        let source = match self.below(3) {
+            0 => Joined::new("(RANGE).into_iter()", Asked::ByIndex),
+            1 => Joined::new("(RANGE_THROUGH).into_iter()", Asked::ByLength),
+            _ => Joined::new("ITEMS.iter().copied()", Asked::ByIndex),
+        };
         let (alike, closures) =
             (0..2 + self.below(4)).fold((source, String::new()), |(source, closures), _| {
                 self.calls += 1;
@@ -4837,6 +4891,14 @@ impl Generator {
             let chosen = pieces.fold(start, |chosen, piece| {
                 chosen + self.one_of(&["first", "second", "third"]) + piece
             });
+            let (range, through) = self.one_of(&[
+                ("0..3", "0..=3u8"),
+                ("start / 50..4", "start / 50..=4"),
+                ("253..u8::MAX", "253..=u8::MAX"),
+                ("3..start / 90", "3..=start / 90"),
+            ]);
+            let chosen = chosen.replace("RANGE_THROUGH", through);
+            let chosen = chosen.replace("RANGE", range);
             let mut pieces = chosen.split("COUNT");
             let start = pieces.next().unwrap_or_default().to_string();
             pieces.fold(start, |chosen, piece| {
@@ -4888,6 +4950,8 @@ impl Generator {
             ("text.chars().rev()", Ends::Uncounted),
             ("if more % 3 == 0 { None } else { Some(item) }", Ends::Uncounted),
             ("third.first()", Ends::Uncounted),
+            ("(0..more % 4).map(move |inner| trace_u8(FIRST, inner as u8) as usize + more)", Ends::Counted),
+            ("(more % 3..=2).rev().zip(third.iter().map(move |inner| trace_u8(SECOND, *inner)))", Ends::Front),
             ("third.iter().take(3).map(move |inner| trace_u8(FIRST, *inner / 2) as usize + more)", Ends::Counted),
             ("third.iter().zip(&second).rev().map(move |(inner, _)| trace_u8(FIRST, *inner / 2) as usize + more)", Ends::Counted),
             ("third.iter().map(move |inner| trace_u8(FIRST, *inner)).skip(more % 2).zip(second.iter().inspect(move |inner| { trace_u8(SECOND, **inner); })).rev()", Ends::Front),
@@ -5028,6 +5092,13 @@ impl Generator {
                     ("third.iter().copied()", "item", "places += item as usize;"),
                     ("text.chars()", "mut item", "if item == 'a' { item = 'b'; }"),
                     ("text.chars()", "item", ""),
+                    ("(start / 60..5)", "mut item", "item /= 2;"),
+                    (
+                        "(start / 60..=5).map(|item| item / 2)",
+                        "mut item",
+                        "item /= 2;",
+                    ),
+                    ("('b'..='e').filter(|item| *item != 'd')", "item", ""),
                     ("text.char_indices()", "(place, item)", "places += place;"),
                     ("text.lines()", "item", "places += item.len();"),
                     (
@@ -5095,6 +5166,9 @@ impl Generator {
                     "third.clone().into_iter()",
                     "text.bytes()",
                     "text.lines()",
+                    "(start / 60..5)",
+                    "(start / 60..=5)",
+                    "('b'..='e')",
                 ]);
                 let (pattern, body) = match self.below(5) {
                     0 => ("(mut place, item)", "place += turns; places += place;"),

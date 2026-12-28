@@ -557,15 +557,7 @@ impl<'a> Inference<'a> {
                     limit,
                     end,
                 } = counted;
-                let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
-                self.coerce(end.line, last.ty, first.ty)?;
-                let (0, Value::Integer(_) | Value::OpenInteger(_) | Value::Char) =
-                    self.unknowns.behind(first.ty)
-                else {
-                    let line = start.line;
-                    let reason = Reason::Types;
-                    return Err(Error { line, reason });
-                };
+                let (_, [first, last]) = self.counted((start, limit, end))?;
                 self.loops.push(enclosing(End::Unit));
                 let pattern = self.pattern(pattern, Matched::new(first.ty), outside)?;
                 let (variable, taken_apart) = self.introduced(pattern, first.ty);
@@ -1912,12 +1904,9 @@ mod tests {
             ("let b =\n0..3;", ".."),
             ("let b =\n0..=a;", "..="),
             ("g(\n0..a);", ".."),
-            ("(\n0..a).map(|b| b);", ".."),
+            ("{\n0..a}.map(|b| b);", ".."),
+            ("Some(\n0..a);", ".."),
             ("for b in &(\n0..a) {}", ".."),
-            ("for b in (\n0..a).step_by(2) {}", ".."),
-            ("for b in (\n0..a).rev().map(|b| b) {}", ".."),
-            ("for b in (\n0..a).rev().rev() {}", ".."),
-            ("for b in (\n0..a).rev().step_by(2) {}", ".."),
         ];
         for (body, name) in cases {
             let source = format!("fn g(a: u8) {{}} fn f(a: u8) {{ {body} }}");
@@ -1931,15 +1920,12 @@ mod tests {
     }
 
     #[test]
-    fn when_looping_with_other_types_in_a_range_then_returns_the_line_of_the_bound() {
+    fn when_looping_with_two_types_in_a_range_then_returns_the_line_of_the_bound() {
         let cases = [
             ("1u8..\n2u16", 2),
-            ("\ntrue..true", 2),
-            ("\nb..b", 2),
             ("a..\ntrue", 2),
             ("'a'..\n1", 2),
             ("'a'..\nb'b'", 2),
-            ("\n&'a'..&'b'", 2),
         ];
         for (range, line) in cases {
             let source = format!(

@@ -18,7 +18,7 @@ pub(super) enum Innermost {
     Switch,
 }
 
-fn may_reach_surrogates(start: &go::Expr, end: &go::Expr) -> bool {
+pub(super) fn may_reach_surrogates(start: &go::Expr, end: &go::Expr) -> bool {
     let starts_after = matches!(start, go::Expr::Character('\u{e000}'..));
     let ends_before = matches!(end, go::Expr::Character(..'\u{e000}'));
     !starts_after && !ends_before

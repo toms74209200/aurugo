@@ -134,6 +134,7 @@ pub(crate) enum Way {
     Reversed,
     Taken,
     Chained,
+    Ranged,
     Owned,
     ByIndex,
 }
@@ -237,7 +238,7 @@ impl From<Way> for Asking {
             for_skipped: Ran::Nothing,
             at_end: AtEnd::UNHEARD.into(),
             from_end: FromEnd::Asked(Back::new(match way {
-                Way::Owned | Way::ByIndex => Size::Exact,
+                Way::Ranged | Way::Owned | Way::ByIndex => Size::Exact,
                 Way::Stepped | Way::Borrowed | Way::Reversed | Way::Taken | Way::Chained => {
                     Size::Unknown
                 }
@@ -315,6 +316,7 @@ impl Asking {
                 | Way::Reversed
                 | Way::Taken
                 | Way::Chained
+                | Way::Ranged
                 | Way::Owned => back.left_out,
             },
             at_end: back.follows.at_end.clone(),
