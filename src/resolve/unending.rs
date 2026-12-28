@@ -224,10 +224,26 @@ mod tests {
             ("Z.zip(R)", &["count", "collect"]),
             ("v.iter().zip(R.zip(R))", &[]),
             ("R.zip(v.iter().zip(R))", &["count", "collect"]),
+            ("R.zip(v.iter().rev())", &["count", "collect"]),
+            ("R.zip(v.iter().by_ref())", &["count", "collect"]),
             ("R.take(5).zip(v)", &["count", "collect"]),
             ("v.iter().copied().chain(R).zip(v)", &["count", "collect"]),
             ("Z.take(9).zip(v)", &["count", "collect"]),
             ("v.iter().zip(Z.take(9))", &["count", "collect"]),
+            ("v.iter().zip(R).zip(v)", &["count", "collect"]),
+            (
+                "v.iter().zip(v.iter().copied().chain(Z.map(|x| x.0)))",
+                &["count", "collect"],
+            ),
+            ("v.iter().zip(Z.map(|x| x.0).chain(R))", &[]),
+            (
+                "v.iter().zip(Z.map(|x| x.0).chain(v.iter().copied()))",
+                &["count", "collect"],
+            ),
+            (
+                "R.take(2).chain(v.iter().copied()).zip(v)",
+                &["count", "collect"],
+            ),
         ] {
             let chain = chain.replace('Z', "R.zip(v)").replace('R', "(a..)");
             for consumer in ["count", "collect"] {
@@ -352,6 +368,7 @@ mod tests {
         for (chain, is_refused) in [
             ("R", true),
             ("R.map(|x| x)", true),
+            ("R.map(|x| x).by_ref().map(|x| x)", true),
             ("R.enumerate()", true),
             ("R.inspect(|x| {})", true),
             ("R.skip(1)", true),
