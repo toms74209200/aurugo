@@ -4,12 +4,11 @@ use crate::method::Method;
 use crate::names::ExportedName;
 use crate::primitive::{Cut, Limit, Operator, Ordering, RangeKind};
 use crate::program::{
-    ConsumerAlone, Counted, Expr, Kind, Leaves, LentRange, Let, Seeking, Statement, Storage,
-    StoredField,
+    ConsumerAlone, Counted, Expr, Kind, LentRange, Let, Statement, Storage, StoredField,
 };
 use crate::resolve::at_end::AtEnd;
 use crate::resolve::from_end::FromEnd;
-use crate::resolve::inference::iterators::{OpenConsumer, consumed};
+use crate::resolve::inference::iterators::consumed;
 use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
 use crate::resolve::inference::{Inference, OpenExpr};
@@ -99,11 +98,13 @@ enum Takes {
 
 impl Takes {
     fn of(method: &str) -> Self {
-        match (method, Seeking::named(method)) {
-            ("by_ref", _) => Takes::Reference,
-            ("next" | "next_back" | "nth" | "nth_back" | "rfind" | "rposition", _)
-            | (_, Some(_)) => Takes::Some,
-            (_, None) => Takes::All,
+        match method {
+            "by_ref" => Takes::Reference,
+            "into_iter" | "rev" | "map" | "flat_map" | "filter" | "filter_map" | "skip_while"
+            | "take_while" | "map_while" | "inspect" | "enumerate" | "skip" | "take" | "zip"
+            | "chain" | "count" | "last" | "min" | "max" | "sum" | "product" | "collect"
+            | "min_by_key" | "max_by_key" | "fold" | "rfold" | "for_each" => Takes::All,
+            _ => Takes::Some,
         }
     }
 }
@@ -129,49 +130,12 @@ fn reached((line, name): (usize, &str), layers: &[Inferred]) -> Result<Reached, 
     }
 }
 
-fn consumer(evaluated: &Evaluated) -> Option<&OpenConsumer> {
-    match (evaluated.statements.as_slice(), &evaluated.end) {
-        (
-            [],
-            End::Value(Expr {
-                kind: Kind::Consumed { consumer, .. },
-                ..
-            }),
-        )
-        | (
-            [
-                Statement::Evaluate(Expr {
-                    kind: Kind::Consumed { consumer, .. },
-                    ..
-                }),
-            ],
-            _,
-        ) => Some(consumer),
-        _ => None,
-    }
-}
-
-fn taken_whole((line, name): (usize, &str), evaluated: Evaluated) -> Result<Evaluated, Error> {
-    let leaves = match (consumer(&evaluated), &evaluated.end) {
-        (Some(consumer), _) => consumer.leaves(),
-        (
-            None,
-            End::Value(Expr {
-                kind: Kind::Adapted { .. } | Kind::Counted { .. } | Kind::Ranged(..),
-                ..
-            }),
-        ) => Leaves::Nothing,
-        (None, _) => Leaves::Rest,
-    };
-    match leaves {
-        Leaves::Nothing => Ok(evaluated),
-        Leaves::Rest => {
-            let construct = "range asked in place by";
-            let name = name.to_string();
-            let reason = Reason::Meaning { construct, name };
-            Err(Error { line, reason })
-        }
-    }
+fn is_consumed(evaluated: &Evaluated) -> bool {
+    matches!(
+        (evaluated.statements.as_slice(), &evaluated.end),
+        ([], End::Value(Expr { kind, .. })) | ([Statement::Evaluate(Expr { kind, .. })], _)
+            if matches!(kind, Kind::Consumed { .. })
+    )
 }
 
 pub(super) fn without_numbers(line: usize, kind: RangeKind) -> Error {
@@ -462,28 +426,31 @@ impl Inference<'_> {
         layers: &[Inferred],
         ask: impl FnOnce(&mut Self, OpenExpr) -> Result<Evaluated, Error>,
     ) -> Result<Evaluated, Error> {
-        match (Takes::of(name), reached((line, name), layers)?) {
+        let is_copied = match (Takes::of(name), reached((line, name), layers)?) {
             (Takes::Reference, _) => return Ok(self.borrow((line, name), range)?.into()),
-            (Takes::Some, Reached::Itself) if is_temporary(&range) => {
-                let numbers = self.numbers_of(line, range, of)?;
-                return ask(self, numbers);
-            }
-            (Takes::All, Reached::Itself) => {
-                let numbers = self.numbers_of(line, range, of)?;
-                return taken_whole((line, name), ask(self, numbers)?);
-            }
-            (Takes::Some, Reached::Itself) | (Takes::Some | Takes::All, Reached::ByReference) => {}
+            (Takes::Some, Reached::Itself) => is_temporary(&range),
+            (Takes::All, Reached::Itself) => true,
+            (Takes::Some | Takes::All, Reached::ByReference) => false,
+        };
+        if is_copied {
+            let numbers = self.numbers_of(line, range, of)?;
+            return ask(self, numbers);
         }
         let (_, end) = of;
-        let lent = self.lent_by((line, name), of)?;
+        let lent = match self.lent_by((line, name), of) {
+            Ok(lent) => lent,
+            Err(refused) => {
+                let numbers = self.numbers_of(line, range, of)?;
+                return ask(self, numbers).and(Err(refused));
+            }
+        };
         let range = self.behind(range.into());
         let reference = self.borrow((line, name), range)?;
         let leaving = self.leaving(line, &reference);
         let numbers = self.numbers_lent(line, reference, (lent, end));
         let evaluated = ask(self, numbers)?;
-        match consumer(&evaluated) {
-            Some(_) => {}
-            None => leaving?,
+        if !is_consumed(&evaluated) {
+            leaving?;
         }
         Ok(evaluated)
     }
@@ -491,19 +458,12 @@ impl Inference<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::hash::{BuildHasher, RandomState};
     use std::rc::Rc;
 
     use crate::error::{Error, Reason};
-    use crate::library::LastBy;
-    use crate::method::Method;
     use crate::parse::parse;
-    use crate::primitive::{Cut, RangeKind};
-    use crate::program::{
-        ConsumerAlone, Counted, Effect, Expr, Kind, LentRange, Let, Statement, Type,
-    };
-    use crate::resolve::inference::ranges::taken_whole;
-    use crate::resolve::unknowns::Unknowns;
+    use crate::primitive::RangeKind;
+    use crate::program::{Effect, Expr, Kind, LentRange, Let, Statement, Type};
     use crate::resolve::{Integer, resolve};
 
     #[test]
@@ -961,6 +921,8 @@ mod tests {
             ("(&mut i)\n.map(|x| x);", inclusive, "map"),
             ("for x in\n&mut i {}", inclusive, "&mut"),
             ("(0..a).zip(\n&mut i);", inclusive, "&mut"),
+            ("i\n.step_by(2);", "method of a range", "step_by"),
+            ("c\n.step_by(2);", "method of a range", "step_by"),
             ("c\n.next();", of_chars, "next"),
             ("c.by_ref()\n.count();", of_chars, "count"),
             ("for x in\n&mut c {}", of_chars, "&mut"),
@@ -1109,42 +1071,6 @@ mod tests {
     }
 
     #[test]
-    fn when_taken_whole_with_what_leaves_a_rest_then_returns_its_method_with_its_line() {
-        let line = RandomState::new().hash_one("line") as usize;
-        let mut unknowns = Unknowns::default();
-        let ty = unknowns.open(line);
-        let of_kind = |kind| Expr { ty, kind };
-        let numbers = || {
-            let cut = Cut::From(Box::new(of_kind(Kind::Arguments)));
-            of_kind(Kind::Counted {
-                of: Counted::Chars,
-                cut,
-            })
-        };
-        let consumed = |alone| {
-            let (iterator, consumer) = (Box::new(numbers()), Method::Alone(alone));
-            of_kind(Kind::Consumed { iterator, consumer })
-        };
-        let cases = [
-            (numbers(), false),
-            (consumed(ConsumerAlone::Count), false),
-            (consumed(ConsumerAlone::Next), true),
-            (consumed(ConsumerAlone::NextBack(LastBy::Asking)), true),
-            (of_kind(Kind::Arguments), true),
-        ];
-        for (value, is_refused) in cases {
-            let expected = is_refused.then(|| {
-                let construct = "range asked in place by";
-                let name = "m".to_string();
-                let reason = Reason::Meaning { construct, name };
-                Error { line, reason }
-            });
-            let found = taken_whole((line, "m"), value.into());
-            assert_eq!(found.err(), expected);
-        }
-    }
-
-    #[test]
     fn when_numbers_asked_with_a_range_that_nothing_keeps_then_returns_program() {
         for value in ["g(r)", "r.clone()", "(0..a)", "Some(r).unwrap()"] {
             for method in [
@@ -1163,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn when_taken_whole_with_each_method_that_takes_a_range_then_returns_program() {
+    fn when_numbers_asked_with_each_method_that_takes_a_range_then_returns_program() {
         let methods = [
             "into_iter()",
             "rev()",
@@ -1193,14 +1119,17 @@ mod tests {
             "rfold(0, |x, y| x + y)",
             "for_each(|x| {})",
         ];
-        let calls = methods.map(|method| format!("r.{method}; s.r.{method};"));
-        for call in calls.into_iter().chain(["t.into_iter();".to_string()]) {
+        for (range, method) in ["Range", "RangeInclusive"]
+            .into_iter()
+            .flat_map(|range| methods.map(|method| (range, method)))
+            .chain([("RangeFrom", "into_iter()")])
+        {
             let source = format!(
-                "use std::ops::{{Range, RangeFrom}}; struct S {{ r: Range<u8> }}
-                fn f(r: Range<u8>, s: S, t: RangeFrom<u8>) {{ {call} }}"
+                "use std::ops::{range}; struct S {{ r: {range}<u8> }}
+                fn f(r: {range}<u8>, s: S) {{ r.{method}; s.r.{method}; }}"
             );
             let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found.err(), None, "{call}");
+            assert_eq!(found.err(), None, "{method} of {range}");
         }
     }
 

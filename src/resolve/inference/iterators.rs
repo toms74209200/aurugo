@@ -22,7 +22,7 @@ use crate::resolve::unknowns::{
 use crate::syntax;
 use crate::texts;
 
-pub(super) type OpenConsumer = Consumer<Box<OpenExpr>>;
+type OpenConsumer = Consumer<Box<OpenExpr>>;
 
 pub(super) fn consumed(iterator: OpenExpr, consumer: OpenConsumer) -> OpenKind {
     match (consumer, iterator.kind) {

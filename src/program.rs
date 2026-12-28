@@ -1044,34 +1044,6 @@ impl<A> Adapter<A> {
 
 pub(crate) type Consumer<A> = Method<ConsumerAlone, ConsumerWith, ConsumerWithTwo, A>;
 
-pub(crate) enum Leaves {
-    Nothing,
-    Rest,
-}
-
-impl<A> Method<ConsumerAlone, ConsumerWith, ConsumerWithTwo, A> {
-    pub(crate) fn leaves(&self) -> Leaves {
-        match self {
-            Method::Alone(
-                ConsumerAlone::Next | ConsumerAlone::NextBack(_) | ConsumerAlone::Len,
-            )
-            | Method::With(
-                ConsumerWith::Nth | ConsumerWith::Seeking(_) | ConsumerWith::Rposition,
-                _,
-            ) => Leaves::Rest,
-            Method::Alone(
-                ConsumerAlone::Count
-                | ConsumerAlone::Last
-                | ConsumerAlone::Extreme(_)
-                | ConsumerAlone::Total(_)
-                | ConsumerAlone::Collect,
-            )
-            | Method::With(ConsumerWith::ForEach | ConsumerWith::ExtremeByKey(_), _)
-            | Method::WithTwo(ConsumerWithTwo::Fold, _) => Leaves::Nothing,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ConsumerAlone {
     Next,
