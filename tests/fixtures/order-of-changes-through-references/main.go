@@ -7,6 +7,7 @@ func main() {
 	sample.Options()
 	sample.Assignments()
 	sample.GenericAssignments()
+	sample.AssignmentsOfTypesKnownLater()
 	sample.Results()
 	sample.Borrows()
 	sample.Conditions()

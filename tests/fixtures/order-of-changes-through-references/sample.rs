@@ -127,6 +127,73 @@ pub fn generic_assignments() {
     println!("{} {bytes:?}", a.seen);
 }
 
+fn increased_by_a_value_known_later<T: AddAssign>(values: &mut Vec<T>, by: T, log: &mut Log) {
+    let mut later = vec![];
+    *start(values, log) += same(log, 4, later.pop()).unwrap_or(by);
+    if log.seen == 0 {
+        later.push(values.remove(0));
+    }
+}
+
+pub fn assignments_of_types_known_later() {
+    let mut a = empty();
+    let mut numbers = Vec::new();
+    let mut references = Vec::new();
+    let mut texts = Vec::new();
+    let mut b = empty();
+    for step in 1..3 {
+        if step == 2 {
+            *first(&mut a, 1) += same(&mut b, 2, numbers[0]);
+            *first(&mut a, 3) += same(&mut b, 4, references[0]);
+            *text(&mut a, 5) += same(&mut b, 6, texts[0]);
+        }
+        numbers.push(step * 10);
+        references.push(&7);
+        texts.push("t");
+    }
+    println!("{} {} {} {}", a.seen, b.seen, a.values[0], a.text);
+    let mut add = |x, mut y, z| {
+        *first(&mut a, 1) += {
+            y = z;
+            x
+        };
+        *first(&mut a, 2) += y;
+    };
+    add(3, &4, &5);
+    println!("{} {}", a.seen, a.values[0]);
+    let mut number = |mut x, y| {
+        *first(&mut a, {
+            x = y;
+            3
+        }) += x
+    };
+    number(10, 20);
+    let mut reference = |mut x, y| {
+        *first(&mut a, {
+            x = y;
+            4
+        }) += x
+    };
+    reference(&100, &200);
+    println!("{} {}", a.seen, a.values[0]);
+    let mut bytes = vec![1u8, 2];
+    increased_by_a_value_known_later(&mut bytes, 5, &mut a);
+    println!("{} {bytes:?}", a.seen);
+    let mut replaced = &mut a;
+    let mut later = Vec::new();
+    for step in 1..3 {
+        if step == 2 {
+            replaced.seen += {
+                replaced = &mut b;
+                later[0]
+            };
+        }
+        later.push(step);
+    }
+    println!("{}", replaced.seen);
+    println!("{}", a.seen);
+}
+
 pub fn results() {
     let mut a = empty();
     let all = joined(*first(&mut a, 1), next(first(&mut a, 2)), *first(&mut a, 3));
