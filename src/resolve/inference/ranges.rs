@@ -3,7 +3,9 @@ use crate::library::{END, START};
 use crate::method::Method;
 use crate::names::ExportedName;
 use crate::primitive::{Cut, Limit, Operator, Ordering, RangeKind};
-use crate::program::{ConsumerAlone, Counted, Expr, Kind, Let, Statement, Storage, StoredField};
+use crate::program::{
+    ConsumerAlone, Counted, Expr, Kind, Leaves, Let, Statement, Storage, StoredField,
+};
 use crate::resolve::at_end::AtEnd;
 use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::iterators::consumed;
@@ -88,22 +90,51 @@ pub(super) fn again(place: &OpenExpr) -> Option<OpenExpr> {
     Some(Expr { ty, kind })
 }
 
-fn asks_in_place(method: &str) -> bool {
-    matches!(
-        method,
-        "next"
-            | "next_back"
-            | "nth"
-            | "nth_back"
-            | "by_ref"
-            | "any"
-            | "all"
-            | "find"
-            | "find_map"
-            | "position"
-            | "rfind"
-            | "rposition"
-    )
+pub(super) enum Kept {
+    Nowhere,
+    InPlace,
+    Behind,
+}
+
+pub(super) fn taken_whole(
+    (line, name): (usize, &str),
+    kept: Kept,
+    evaluated: Evaluated,
+) -> Result<Evaluated, Error> {
+    let leaves = match (evaluated.statements.as_slice(), &evaluated.end) {
+        (
+            [],
+            End::Value(Expr {
+                kind: Kind::Adapted { .. } | Kind::Counted { .. } | Kind::Ranged(..),
+                ..
+            }),
+        ) => Leaves::Nothing,
+        (
+            [],
+            End::Value(Expr {
+                kind: Kind::Consumed { consumer, .. },
+                ..
+            }),
+        )
+        | (
+            [
+                Statement::Evaluate(Expr {
+                    kind: Kind::Consumed { consumer, .. },
+                    ..
+                }),
+            ],
+            _,
+        ) => consumer.leaves(),
+        _ => Leaves::Rest,
+    };
+    let construct = match (kept, leaves) {
+        (Kept::Nowhere, _) | (Kept::InPlace, Leaves::Nothing) => return Ok(evaluated),
+        (Kept::InPlace | Kept::Behind, Leaves::Rest) => return Err(asked_in_place(line, name)),
+        (Kept::Behind, Leaves::Nothing) => "method of a reference or a Box",
+    };
+    let name = name.to_string();
+    let reason = Reason::Meaning { construct, name };
+    Err(Error { line, reason })
 }
 
 pub(super) fn without_numbers(line: usize, kind: RangeKind) -> Error {
@@ -366,19 +397,17 @@ impl Inference<'_> {
         (line, name): (usize, &str),
         (range, layers): (OpenExpr, &[Inferred]),
         of: (RangeKind, Slot),
-    ) -> Result<OpenExpr, Error> {
+    ) -> Result<(Kept, OpenExpr), Error> {
         let mut references = layers.iter();
-        let is_lent = references.any(|layer| matches!(layer, Inferred::MutableReference(_)));
-        if is_lent || (asks_in_place(name) && !is_temporary(&range)) {
+        if references.any(|layer| matches!(layer, Inferred::MutableReference(_))) {
             return Err(asked_in_place(line, name));
         }
-        if !layers.is_empty() {
-            let construct = "method of a reference or a Box";
-            let name = name.to_string();
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
-        }
-        self.numbers_of(line, range, of)
+        let kept = match layers {
+            [] if is_temporary(&range) => Kept::Nowhere,
+            [] => Kept::InPlace,
+            [_, ..] => Kept::Behind,
+        };
+        Ok((kept, self.numbers_of(line, range, of)?))
     }
 }
 
@@ -823,13 +852,58 @@ mod tests {
     #[test]
     fn when_numbers_asked_with_a_range_that_nothing_keeps_then_returns_program() {
         for value in ["g(r)", "r.clone()", "(0..a)", "Some(r).unwrap()"] {
-            for method in ["next()", "any(|x| x == 1)", "sum::<u8>()"] {
+            for method in [
+                "next()",
+                "any(|x| x == 1)",
+                "sum::<u8>()",
+                "by_ref().next()",
+            ] {
                 let source = format!(
                     "use std::ops::Range; fn g(r: Range<u8>) -> Range<u8> {{ r }} fn f(a: u8, r: Range<u8>) {{ {value}.{method}; }}"
                 );
                 let found = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(found.err(), None, "{value}.{method}");
             }
+        }
+    }
+
+    #[test]
+    fn when_taken_whole_with_each_method_that_takes_a_range_then_returns_program() {
+        let methods = [
+            "into_iter()",
+            "rev()",
+            "map(|x| x)",
+            "flat_map(|x| 0..x)",
+            "filter(|x| true)",
+            "filter_map(|x| Some(x))",
+            "skip_while(|x| true)",
+            "take_while(|x| true)",
+            "map_while(|x| Some(x))",
+            "inspect(|x| {})",
+            "enumerate()",
+            "skip(1)",
+            "take(1)",
+            "zip(0..1)",
+            "chain(0..1)",
+            "count()",
+            "last()",
+            "min()",
+            "max()",
+            "sum::<u8>()",
+            "product::<u8>()",
+            "collect::<Vec<u8>>()",
+            "min_by_key(|x| *x)",
+            "max_by_key(|x| *x)",
+            "fold(0, |x, y| x + y)",
+            "rfold(0, |x, y| x + y)",
+            "for_each(|x| {})",
+        ];
+        for method in methods {
+            let source = format!(
+                "use std::ops::Range; struct S {{ r: Range<u8> }} fn f(r: Range<u8>, s: S) {{ r.{method}; s.r.{method}; }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), None, "{method}");
         }
     }
 
@@ -917,7 +991,6 @@ mod tests {
             ("(0..a)", "step_by(2)"),
             ("r", "step_by(2)"),
             ("r", "clone(2)"),
-            ("r.clone()", "by_ref()"),
         ] {
             let source = format!("fn f(a: u8, r: std::ops::Range<u8>) {{ {range}\n.{method}; }}");
             let construct = "method of a range";

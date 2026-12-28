@@ -14,7 +14,7 @@ use crate::program::{
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
-use crate::resolve::inference::ranges::MethodOfRange;
+use crate::resolve::inference::ranges::{MethodOfRange, taken_whole};
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -175,14 +175,6 @@ impl<'a> Inference<'a> {
                 Ok(borrowed.into())
             });
         }
-        if let (Value::Iterator(..), "by_ref", [], []) =
-            (steps.value, name, written_types, arguments)
-        {
-            let iterator = self.innermost(receiver.itself());
-            return self.on(line, iterator, |inference, iterator| {
-                Ok(inference.borrow((line, name), iterator)?.into())
-            });
-        }
         let written = self.method_by_name(line, &steps, name)?;
         let character = match self.unknowns.found(Inferred::Value(steps.value)) {
             Inferred::Value(Value::Char) => Some(CharOrByte::Char),
@@ -281,6 +273,9 @@ impl<'a> Inference<'a> {
         let (returned, kind) = match (value, method.name.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
+            }
+            (Value::Iterator(..), "by_ref", []) if method.arguments.is_empty() => {
+                return Ok(self.borrow((line, name), receiver)?.into());
             }
             (Value::Iterator(item, running), _, _) => {
                 let unasked = self.unasked(&layers, running);
@@ -446,10 +441,12 @@ impl<'a> Inference<'a> {
             (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
             (Value::Range(kind, end), name, _) => {
                 let Some(of_range) = of_range else {
+                    let by = (line, name);
                     let range = (receiver, layers.as_slice());
-                    let numbers = self.numbers_asked((line, name), range, (kind, end))?;
+                    let (stays, numbers) = self.numbers_asked(by, range, (kind, end))?;
                     let receiver = (numbers, Vec::new(), read_before);
-                    return self.method_of(receiver, method, arguments, expected);
+                    let evaluated = self.method_of(receiver, method, arguments, expected)?;
+                    return taken_whole(by, stays, evaluated);
                 };
                 let range = (receiver, (kind, end));
                 return self.method_of_range((line, of_range), range, arguments);
