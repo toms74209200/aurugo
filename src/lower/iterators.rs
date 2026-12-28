@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use crate::collections::{Reading, reading};
 use crate::go;
 use crate::library::LastBy;
 use crate::lower::integers::typed;
@@ -10,8 +11,9 @@ use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Effect, Expr, InTurn, Kind, LentRange, Seeking, Total, Type,
+    Counted, Effect, Expr, InTurn, Kind, LentRange, Seeking, Total, Type, Walk,
 };
+use crate::texts;
 
 fn numbers_between(limit: Limit) -> HelperName {
     match limit {
@@ -236,6 +238,27 @@ impl Lowering<'_, '_> {
         self.helped(until, None, arguments.collect())
     }
 
+    fn whole(&mut self, into: &Type, iterator: &Expr<Type>) -> Option<Lifted> {
+        match (&iterator.kind, into) {
+            (Kind::Iterated(Walk::Chars, text), Type::Vec(_)) => {
+                let Lifted { before, value } = self.value(text);
+                let value = self.read_text_alone(texts::Alone::Chars, value);
+                Some(Lifted { before, value })
+            }
+            (Kind::Iterated(Walk::Elements, parts), Type::Vec(_))
+                if let Kind::Read {
+                    method:
+                        Reading::Alone(reading::Alone::OfText(_))
+                        | Reading::With(reading::With::OfText(_), _),
+                    ..
+                } = parts.kind =>
+            {
+                Some(self.value(parts))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn consumed(
         &mut self,
         into: &Type,
@@ -271,6 +294,11 @@ impl Lowering<'_, '_> {
                 (Total::Product, Type::Float(_)) => HelperName::ProductFloats,
                 (Total::Product, _) => HelperName::ProductIter,
             },
+            Method::Alone(ConsumerAlone::Collect)
+                if let Some(whole) = self.whole(into, iterator) =>
+            {
+                return whole;
+            }
             Method::Alone(ConsumerAlone::Collect) => match without_stops(into) {
                 Type::Unit => HelperName::ExhaustIter,
                 _ => HelperName::CollectIter,

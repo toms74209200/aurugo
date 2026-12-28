@@ -4,7 +4,6 @@ use crate::method::Method;
 use crate::primitive::Derived;
 use crate::program::{Change, ConsumerAlone, Effect, Expr, Kind, Statement, Taking};
 use crate::resolve::at_end::Asks;
-use crate::resolve::inference::iterators::consumed;
 use crate::resolve::inference::postponed::{Extended, Postponed};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
@@ -214,7 +213,9 @@ impl Inference<'_> {
                 let unasked = self.unasked(&[], running);
                 let asking = unasked.by((line, "extend"), Asks::InSteps)?;
                 self.kept_in_memory((line, "extend"), &asking)?;
-                let kind = consumed(argument, Method::Alone(ConsumerAlone::Collect));
+                let iterator = Box::new(argument);
+                let consumer = Method::Alone(ConsumerAlone::Collect);
+                let kind = Kind::Consumed { iterator, consumer };
                 let ty = Inferred::Value(Value::Vec(item));
                 (open(item), Expr { ty, kind })
             }

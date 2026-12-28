@@ -6,13 +6,13 @@ use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::primitive::{Derived, Extreme, Limit, RangeKind};
 use crate::program::{
-    Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
+    Adapter, AdapterAlone, AdapterWith, ConsumerAlone, ConsumerWith, ConsumerWithTwo, Counted,
+    Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
 use crate::resolve::at_end::{Asks, AtEnd, Passed};
 use crate::resolve::from_end::{Follows, FromEnd, Order};
 use crate::resolve::inference::postponed::{Gathered, Gathering, Postponed};
-use crate::resolve::inference::references::{OpenKind, is_temporary};
+use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unending::{Ends, Start, Unending};
@@ -21,31 +21,6 @@ use crate::resolve::unknowns::{
 };
 use crate::syntax;
 use crate::texts;
-
-type OpenConsumer = Consumer<Box<OpenExpr>>;
-
-pub(super) fn consumed(iterator: OpenExpr, consumer: OpenConsumer) -> OpenKind {
-    match (consumer, iterator.kind) {
-        (Method::Alone(ConsumerAlone::Collect), Kind::Iterated(Walk::Elements, items))
-            if let Kind::Read {
-                method:
-                    Reading::Alone(reading::Alone::OfText(_))
-                    | Reading::With(reading::With::OfText(_), _),
-                ..
-            } = items.kind =>
-        {
-            items.kind
-        }
-        (Method::Alone(ConsumerAlone::Collect), Kind::Iterated(Walk::Chars, receiver)) => {
-            let method = Reading::Alone(reading::Alone::OfText(texts::Alone::Chars));
-            Kind::Read { receiver, method }
-        }
-        (consumer, kind) => Kind::Consumed {
-            iterator: Box::new(Expr { kind, ..iterator }),
-            consumer,
-        },
-    }
-}
 
 pub(super) enum Walked {
     Listed(Order, Walk, Box<OpenExpr>),
@@ -549,7 +524,8 @@ impl Inference<'_> {
                 let function = self.function(line, function, (vec![open(item)], None))?;
                 self.uses.push(itself);
                 let consumer = Method::With(ConsumerWith::ForEach, Box::new(function));
-                let (ty, kind) = (Inferred::UNIT, consumed(*iterator, consumer));
+                let kind = Kind::Consumed { iterator, consumer };
+                let ty = Inferred::UNIT;
                 return Ok(Statement::Evaluate(Expr { ty, kind }).into());
             }
             (_, [], [function]) if let Some(seeking) = Seeking::named(name) => {
@@ -591,7 +567,7 @@ impl Inference<'_> {
             }
         };
         self.uses.push(itself);
-        let kind = consumed(*iterator, consumer);
+        let kind = Kind::Consumed { iterator, consumer };
         Ok(Expr { ty, kind }.into())
     }
 
