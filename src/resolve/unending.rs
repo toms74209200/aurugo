@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn when_resolve_with_ranges_with_or_without_an_end_then_returns_error_for_two_types() {
+    fn when_resolve_with_branches_of_which_rust_asks_one_from_its_end_then_returns_error() {
         let source = "fn f(c: bool, a: u8) {
             let b = if c { (a..).filter(|x| true) } else { (a..=9).filter(|x| true) };
         }";

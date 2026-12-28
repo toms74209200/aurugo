@@ -672,7 +672,7 @@ impl<'a> Unknowns<'a> {
         let of_type = |asking: &Asking| {
             let from_end = asking.from_end.as_ref();
             let from_end = from_end.map(|back| (back.size, back.last_by));
-            (asking.way, from_end, asking.fused, asking.unending.ends())
+            (asking.way, from_end, asking.fused)
         };
         if of_type(asking) != of_type(other) {
             return Err(Mismatch);
