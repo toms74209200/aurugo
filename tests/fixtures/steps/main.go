@@ -45,4 +45,16 @@ func main() {
 			attempt("characters", step, func() { sample.Characters(end, step) })
 		}
 	}
+	for _, step := range []uint{1, 3_000_000_000, 4_294_967_295} {
+		for _, start := range []int64{math.MinInt64, -3_000_000_000, 0, math.MaxInt64 - 9_000_000_000} {
+			for _, end := range []int64{math.MinInt64, 6_000_000_000, 6_000_000_001, math.MaxInt64} {
+				attempt("far", step, func() { sample.Far(start, end, step) })
+			}
+		}
+		for _, start := range []uint64{0, 5, math.MaxUint64 - 9_000_000_000, math.MaxUint64} {
+			for _, end := range []uint64{0, 6_000_000_005, 6_000_000_006, math.MaxUint64} {
+				attempt("far_unsigned", step, func() { sample.FarUnsigned(start, end, step) })
+			}
+		}
+	}
 }

@@ -33,7 +33,7 @@ pub const MIRRORED: [(&str, u64); 72] = [
     ("iterRange", 0x3e53_61e6_b53c_23d9),
     ("iterInclusive", 0x4885_5fc7_7ae5_b055),
     ("iterInclusiveBy", 0x338d_e2ad_74a0_d794),
-    ("lastInSteps", 0x9cd1_281c_cd39_e0c8),
+    ("lastInSteps", 0xedfa_fea2_9243_44cc),
     ("iterFrom", 0x6f1c_b32c_a375_f9fc),
     ("add", 0x7efb_037c_e24e_9772),
     ("iterOption", 0x0900_0deb_1436_d64a),

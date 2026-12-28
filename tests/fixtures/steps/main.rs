@@ -42,4 +42,18 @@ fn main() {
             attempt("characters", step, || sample::characters(end, step));
         }
     }
+    for step in [1, 3_000_000_000, 4_294_967_295] {
+        for start in [i64::MIN, -3_000_000_000, 0, i64::MAX - 9_000_000_000] {
+            for end in [i64::MIN, 6_000_000_000, 6_000_000_001, i64::MAX] {
+                attempt("far", step, || sample::far(start, end, step));
+            }
+        }
+        for start in [0, 5, u64::MAX - 9_000_000_000, u64::MAX] {
+            for end in [0, 6_000_000_005, 6_000_000_006, u64::MAX] {
+                attempt("far_unsigned", step, || {
+                    sample::far_unsigned(start, end, step)
+                });
+            }
+        }
+    }
 }

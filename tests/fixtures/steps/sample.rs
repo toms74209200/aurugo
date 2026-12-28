@@ -97,6 +97,52 @@ pub fn signed(start: i8, end: i8, step: usize) {
     }
 }
 
+pub fn far(start: i64, end: i64, step: usize) {
+    let numbers = (start..end).step_by(step).take(5);
+    println!("{:?}", numbers.collect::<Vec<_>>());
+    let numbers = (start..=end).step_by(step).take(5);
+    println!("{:?}", numbers.collect::<Vec<_>>());
+    let mut turns = 0;
+    for number in (start..=end).step_by(4_000_000_000) {
+        println!("{number}");
+        turns += 1;
+        if turns == 5 {
+            break;
+        }
+    }
+    for number in (0..end).step_by(4_000_000_000) {
+        println!("{number}");
+        turns += 1;
+        if turns > 9 {
+            break;
+        }
+    }
+    println!("{:?}", (start..).step_by(step).take(3).collect::<Vec<_>>());
+}
+
+pub fn far_unsigned(start: u64, end: u64, step: usize) {
+    let numbers = (start..end).step_by(step).take(5);
+    println!("{:?}", numbers.collect::<Vec<_>>());
+    let numbers = (start..=end).step_by(step).take(5);
+    println!("{:?}", numbers.collect::<Vec<_>>());
+    let mut turns = 0;
+    for number in (start..end).step_by(4_000_000_000) {
+        println!("{number}");
+        turns += 1;
+        if turns == 5 {
+            break;
+        }
+    }
+    for number in (start..=end).step_by(4_000_000_000) {
+        println!("{number}");
+        turns += 1;
+        if turns > 9 {
+            break;
+        }
+    }
+    println!("{:?}", (start..).step_by(step).take(3).collect::<Vec<_>>());
+}
+
 pub fn places(mut end: usize, step: usize) {
     for place in (0..end).step_by(step) {
         end += 1;

@@ -3880,9 +3880,9 @@ func (it *rangeByIter[T]) Next() Option[T] {
 }"#,
             ),
             HelperName::LastInSteps => (
-                "returns the last number up to end that steps from start lead to.",
+                "returns the last number up to end that steps from start lead to. The distance between them may be too large for a uint of 32 bits.",
                 r#"[T integer](start, end T, step uint) T {
-	return end - T((uint(end)-uint(start))%stepOf(step))
+	return end - T((uint64(end)-uint64(start))%uint64(stepOf(step)))
 }"#,
             ),
             HelperName::IterFromBy => (
