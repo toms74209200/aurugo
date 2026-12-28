@@ -119,7 +119,7 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn read_alone(
+    pub(super) fn read_alone(
         &mut self,
         method: reading::Alone,
         (of, value): Argument<'_>,

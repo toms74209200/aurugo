@@ -153,7 +153,12 @@ impl Inference<'_> {
                 matches!(self.unknowns.steps(*ty).value, Value::Open(_))
             }
             Postponed::Total(_, Gathered { item, into, .. }) => is_open(*item) || is_open(*into),
-            Postponed::Collected(Gathered { into, .. }) => is_open(*into),
+            Postponed::Collected(Gathered { item, into, .. }) => {
+                match self.unknowns.behind(*into) {
+                    (_, Value::String) => is_open(*item),
+                    (_, into) => matches!(into, Value::Open(_)),
+                }
+            }
             Postponed::Extended(Extended { item, element, .. }) => {
                 match self.unknowns.behind(*item) {
                     (_, Value::Open(_)) => true,

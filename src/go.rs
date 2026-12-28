@@ -2101,7 +2101,8 @@ impl HelperName {
             | HelperName::LinesOf
             | HelperName::ReplaceFunc
             | HelperName::TrimStartMatches
-            | HelperName::TrimEndMatches => "\nimport \"strings\"\n",
+            | HelperName::TrimEndMatches
+            | HelperName::CollectText => "\nimport \"strings\"\n",
             HelperName::EscapeChar | HelperName::InsertElement | HelperName::RemoveElement => {
                 "\nimport (\n\t\"fmt\"\n\t\"slices\"\n)\n"
             }
@@ -4828,6 +4829,16 @@ func (it reversedIter[T]) NextBack() Option[T] {
 		values = append(values, next.value)
 	}
 	return values
+}"#,
+            ),
+            HelperName::CollectText => (
+                "returns the text of the characters or parts of text that are left.",
+                r#"[T rune | string](it Iterator[T]) string {
+	var text strings.Builder
+	for next := it.Next(); next.some; next = it.Next() {
+		text.WriteString(string(next.value))
+	}
+	return text.String()
 }"#,
             ),
             HelperName::ExhaustIter => (
@@ -8354,6 +8365,7 @@ func F() {
             (HelperName::ProductIter, "productIter"),
             (HelperName::ProductFloats, "productFloats"),
             (HelperName::CollectIter, "collectIter"),
+            (HelperName::CollectText, "collectText"),
             (HelperName::ExhaustIter, "exhaustIter"),
             (HelperName::UntilNone, "untilNone"),
             (HelperName::UntilErr, "untilErr"),
@@ -8426,6 +8438,7 @@ func F() {
             (HelperName::ReplaceFunc, "\nimport \"strings\"\n"),
             (HelperName::TrimStartMatches, "\nimport \"strings\"\n"),
             (HelperName::TrimEndMatches, "\nimport \"strings\"\n"),
+            (HelperName::CollectText, "\nimport \"strings\"\n"),
             (
                 HelperName::TrimFunc,
                 "\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n",
