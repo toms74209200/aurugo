@@ -11,7 +11,7 @@ use crate::program::{
 };
 use crate::resolve::at_end::{Asks, AtEnd, Passed};
 use crate::resolve::from_end::{Follows, FromEnd, Order};
-use crate::resolve::inference::postponed::{Gathered, Postponed};
+use crate::resolve::inference::postponed::{Gathered, Gathering, Postponed};
 use crate::resolve::inference::references::{OpenKind, is_temporary};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
@@ -464,21 +464,25 @@ impl Inference<'_> {
                 (last, Method::Alone(ConsumerAlone::NextBack(back.last_by)))
             }
             (_, written @ ([] | [_]), []) if let Some(total) = Total::named(name) => {
-                self.at_once((line, name), unasked, Asks::AtOnce)?;
                 let into = self.gathered_into(line, total.name(), written, expected)?;
-                let item = open(item);
-                self.asked(Postponed::Total(total, Gathered { line, item, into }))?;
+                let gathered = Gathered {
+                    line,
+                    item: open(item),
+                    into,
+                    by: Gathering::Chain(Box::new(unasked)),
+                };
+                self.asked(Postponed::Total(total, gathered))?;
                 (into, Method::Alone(ConsumerAlone::Total(total)))
             }
             ("collect", written @ ([] | [_]), []) => {
-                let asking = unasked.by((line, name), Asks::InSteps)?;
-                self.kept_in_memory((line, name), &asking)?;
-                if asking.way == Way::Owned {
-                    self.without(asking.for_skipped, Unequal::after_skip(line, "collect"))?;
-                }
                 let into = self.gathered_into(line, "collect", written, expected)?;
-                let item = open(item);
-                self.asked(Postponed::Collected(Gathered { line, item, into }))?;
+                let gathered = Gathered {
+                    line,
+                    item: open(item),
+                    into,
+                    by: Gathering::Chain(Box::new(unasked)),
+                };
+                self.asked(Postponed::Collected(gathered))?;
                 (into, Method::Alone(ConsumerAlone::Collect))
             }
             ("count", [], []) => {
@@ -1180,8 +1184,56 @@ impl Inference<'_> {
         }
     }
 
-    pub(super) fn total(&mut self, total: Total, gathered: &Gathered) -> Result<(), Error> {
-        let Gathered { line, item, into } = *gathered;
+    fn until_stopped(
+        &mut self,
+        name: &'static str,
+        gathered: Gathered,
+        again: impl FnOnce(Gathered) -> Postponed,
+    ) -> Result<Option<Gathered>, Error> {
+        let Gathered { line, into, .. } = gathered;
+        let into = self.unknowns.found(into);
+        let mut given = || self.unknowns.slot(Origin { line, of: name }, None);
+        let (values, given, inside) = match into {
+            Inferred::Value(Value::Option(inside)) => {
+                let given = given();
+                (Value::Option(given), given, inside)
+            }
+            Inferred::Value(Value::Result(inside, err)) => {
+                let given = given();
+                (Value::Result(given, err), given, inside)
+            }
+            _ => return Ok(Some(gathered)),
+        };
+        if let Gathering::Chain(unasked) = gathered.by {
+            unasked.by((line, name), Asks::AtOnce)?;
+        }
+        self.same(line, gathered.item, Inferred::Value(values))?;
+        let [item, into] = [given, inside].map(|slot| Inferred::Value(Value::Open(slot)));
+        let by = Gathering::UntilStopped;
+        let inside = Gathered {
+            line,
+            item,
+            into,
+            by,
+        };
+        self.asked(again(inside))?;
+        Ok(None)
+    }
+
+    pub(super) fn total(&mut self, total: Total, gathered: Gathered) -> Result<(), Error> {
+        let again = |inside| Postponed::Total(total, inside);
+        let Some(gathered) = self.until_stopped(total.name(), gathered, again)? else {
+            return Ok(());
+        };
+        let Gathered {
+            line,
+            item,
+            into,
+            by,
+        } = gathered;
+        if let Gathering::Chain(unasked) = by {
+            self.at_once((line, total.name()), *unasked, Asks::AtOnce)?;
+        }
         match (self.unknowns.behind(item), self.unknowns.found(into)) {
             (
                 (0 | 1, summed),
@@ -1192,23 +1244,40 @@ impl Inference<'_> {
                     | Value::OpenFloat(_),
                 ),
             ) => self.same(line, Inferred::Value(summed), into),
-            (_, into) => {
-                let construct = match total {
-                    Total::Sum => "sum into",
-                    Total::Product => "product into",
-                };
-                Err(not_into(line, construct, into))
+            _ => {
+                let reason = Reason::Types;
+                Err(Error { line, reason })
             }
         }
     }
 
-    pub(super) fn collected(&mut self, gathered: &Gathered) -> Result<(), Error> {
-        let Gathered { line, item, into } = *gathered;
-        match self.unknowns.found(into) {
-            Inferred::Value(Value::Vec(element)) => {
+    pub(super) fn collected(&mut self, gathered: Gathered) -> Result<(), Error> {
+        let name = "collect";
+        let gathered = self.until_stopped(name, gathered, Postponed::Collected)?;
+        let Some(Gathered {
+            line,
+            item,
+            into,
+            by,
+        }) = gathered
+        else {
+            return Ok(());
+        };
+        match (self.unknowns.found(into), by) {
+            (Inferred::Value(Value::Vec(element)), by) => {
+                if let Gathering::Chain(unasked) = by {
+                    let asking = unasked.by((line, name), Asks::InSteps)?;
+                    self.kept_in_memory((line, name), &asking)?;
+                    if asking.way == Way::Owned {
+                        self.without(asking.for_skipped, Unequal::after_skip(line, name))?;
+                    }
+                }
                 self.same(line, item, Inferred::Value(Value::Open(element)))
             }
-            into => Err(not_into(line, "collect into", into)),
+            (unit @ Inferred::Value(Value::Unit), Gathering::UntilStopped) => {
+                self.same(line, item, unit)
+            }
+            (into, _) => Err(not_into(line, into)),
         }
     }
 }
@@ -1222,11 +1291,9 @@ fn passed(count: &OpenExpr) -> Passed {
     }
 }
 
-fn not_into(line: usize, construct: &'static str, into: Inferred) -> Error {
+fn not_into(line: usize, into: Inferred) -> Error {
     let name = match into {
         Inferred::Value(Value::String) => "String",
-        Inferred::Value(Value::Option(_)) => "Option",
-        Inferred::Value(Value::Result(..)) => "Result",
         Inferred::Value(Value::HashMap(..)) => "HashMap",
         Inferred::Value(Value::Box(_)) => "Box",
         Inferred::Value(Value::Unit) => "()",
@@ -1235,6 +1302,7 @@ fn not_into(line: usize, construct: &'static str, into: Inferred) -> Error {
             return Error { line, reason };
         }
     };
+    let construct = "collect into";
     let name = name.to_string();
     let reason = Reason::Meaning { construct, name };
     Error { line, reason }
@@ -1332,6 +1400,38 @@ mod tests {
             ),
             (
                 "let c = v.iter().map(|a| 1).collect(); m(&c); let b = c[0];",
+                long,
+            ),
+            (
+                "let c = v.iter().map(|a| Some(1)).collect::<Option<Vec<_>>>(); let b = c.unwrap()[0];",
+                int,
+            ),
+            (
+                "let c: Option<Vec<u64>> = v.iter().map(|a| Some(1)).collect(); let b = c.unwrap()[0];",
+                long,
+            ),
+            (
+                "let c: Result<_, u8> = v.iter().map(|a| Ok(1)).collect(); let d: Vec<u64> = c.unwrap(); let b = d[0];",
+                long,
+            ),
+            (
+                "let c = v.iter().map(|a| Err(1)).collect(); let d: Result<Vec<u8>, u64> = c; let b = d.unwrap_err();",
+                long,
+            ),
+            (
+                "let c = v.iter().map(|a| Some(Ok(1))).collect(); let d: Option<Result<Vec<u64>, u8>> = c; let b = d.unwrap().unwrap()[0];",
+                long,
+            ),
+            (
+                "let b = v.iter().map(|a| Some(1)).sum::<Option<_>>().unwrap(); l(b);",
+                long,
+            ),
+            (
+                "let c = v.iter().map(|a| Ok(a)).product(); let d: Result<u8, bool> = c; let b = d.unwrap();",
+                byte,
+            ),
+            (
+                "let c: Option<Option<u64>> = v.iter().map(|a| Some(Some(1))).sum(); let b = c.unwrap().unwrap();",
                 long,
             ),
             (
@@ -1809,29 +1909,24 @@ mod tests {
             ("let a: u8 = v.iter().map(|a| 1.0)\n.product();", "", ""),
             ("let a: f64 = v.iter().map(|a| 1.0)\n.collect();", "", ""),
             (
-                "let a: Result<u8, u8> = v.iter().map(|a| Ok(1))\n.product();",
-                "product into",
-                "Result",
-            ),
-            (
-                "let a: Option<u8> = v.iter().map(|a| Some(1))\n.sum();",
-                "sum into",
-                "Option",
-            ),
-            (
                 "let a: String = v.iter().map(|a| 'a')\n.collect();",
                 "collect into",
                 "String",
             ),
             (
-                "let a: Option<Vec<u8>> = v.iter().map(|a| Some(1))\n.collect();",
+                "let a: Result<String, u8> = v.iter().map(|a| Ok('a'))\n.collect();",
                 "collect into",
-                "Option",
+                "String",
             ),
             (
-                "let a: Result<Vec<u8>, u8> = v.iter().map(|a| Ok(1))\n.collect();",
+                "let a: Option<Result<String, u8>> = v.iter().map(|a| Some(Ok('a')))\n.collect();",
                 "collect into",
-                "Result",
+                "String",
+            ),
+            (
+                "let a: Option<HashMap<u8, u8>> = v.iter().map(|a| Some((1, 2)))\n.collect();",
+                "collect into",
+                "HashMap",
             ),
             (
                 "let a: HashMap<_, _> = v.iter().map(|a| (1, 2))\n.collect();",
@@ -1849,6 +1944,11 @@ mod tests {
                 "()",
             ),
             ("let a = v.iter()\n.sum();", "type argument of", "sum"),
+            (
+                "let a = v.iter().map(|a| Some(*a))\n.sum::<Option<_>>();",
+                "type argument of",
+                "_",
+            ),
             (
                 "let a = v.iter()\n.collect();",
                 "type argument of",
@@ -2141,6 +2241,8 @@ mod tests {
             "q.iter().cloned().zip(p.iter().cloned()).zip(v)",
             "q.iter().cloned().skip(1).take(1)",
             "k.iter().cloned().zip(v)",
+            "v.into_iter().map(|x| Some(x)).skip(1).collect::<Option<Vec<_>>>()",
+            "v.into_iter().zip(a.iter().map(|x| x)).skip(1).map(|x| Ok(x)).collect::<Result<Vec<_>, u8>>()",
         ];
         for body in cases {
             let source = format!(
@@ -2201,6 +2303,18 @@ mod tests {
             "let a: Vec<u8> = v.iter()\n.collect();",
             "let a: Vec<u8> = v.iter().map(|a| true)\n.collect();",
             "let a: bool = v.iter()\n.collect();",
+            "let a: Option<bool> = v.iter().map(|a| Some(true))\n.collect();",
+            "let a: Option<()> = v.iter().map(|a| Some(*a))\n.collect();",
+            "let a: Option<Vec<u8>> = v.iter()\n.collect();",
+            "let a: Option<Vec<u8>> = v.iter().map(|a| Some(true))\n.collect();",
+            "let a: Option<Vec<u8>> = v.iter().map(|a| Ok(*a))\n.collect();",
+            "let a: Result<Vec<u8>, u8> = v.iter().map(|a| Some(*a))\n.collect();",
+            "let a: Result<Vec<u8>, bool> = v.iter().map(|a| Err(*a))\n.collect();",
+            "let a: Option<Vec<u8>> = vec![Some(1)].iter()\n.collect();",
+            "let a: Option<u8> = v.iter()\n.sum();",
+            "let a: Option<u8> = vec![Some(1)].iter()\n.sum();",
+            "let a: Result<u8, bool> = v.iter().map(|a| Err(*a))\n.product();",
+            "let a: Result<String, u8> = v.iter().map(|a| Ok(*a))\n.product();",
         ];
         for body in cases {
             let source = format!("fn f(v: Vec<u8>, w: Vec<&u8>) {{ {body} }}");

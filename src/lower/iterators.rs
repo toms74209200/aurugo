@@ -1,20 +1,29 @@
+use std::rc::Rc;
+
 use crate::go;
 use crate::library::LastBy;
 use crate::lower::integers::typed;
 use crate::lower::loops::may_reach_surrogates;
-use crate::lower::{Lifted, Lowering, converted, type_argument};
+use crate::lower::{Lifted, Lowering, converted, ty, type_argument};
 use crate::method::Method;
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Expr, InTurn, Kind, LentRange, Seeking, Total, Type,
+    Counted, Effect, Expr, InTurn, Kind, LentRange, Seeking, Total, Type,
 };
 
 fn numbers_between(limit: Limit) -> HelperName {
     match limit {
         Limit::Excluded => HelperName::IterRangeOf,
         Limit::Included => HelperName::IterInclusiveOf,
+    }
+}
+
+fn without_stops(into: &Type) -> &Type {
+    match into {
+        Type::Option(inside) | Type::Result(inside, _) => without_stops(inside),
+        into => into,
     }
 }
 
@@ -186,6 +195,47 @@ impl Lowering<'_, '_> {
         Lifted { before, value }
     }
 
+    fn gathered(
+        &mut self,
+        all: HelperName,
+        (iterator, values): (&Type, Vec<go::Expr>),
+        into: &Type,
+    ) -> go::Expr {
+        let (until, item, inside) = match (iterator, into) {
+            (Type::Iterator(item, _), Type::Option(inside)) if let Type::Option(item) = &**item => {
+                (HelperName::UntilNone, item, inside)
+            }
+            (Type::Iterator(item, _), Type::Result(inside, _))
+                if let Type::Result(item, _) = &**item =>
+            {
+                (HelperName::UntilErr, item, inside)
+            }
+            _ => return self.helped(all, None, values),
+        };
+        let gather = match &**inside {
+            Type::Option(_) | Type::Result(..) => {
+                let outside = self.scope.enter();
+                let name = self.scope.introduce("it");
+                let iterator = Type::Iterator(Rc::clone(item), Effect::Nothing);
+                let values = vec![go::Expr::Local(name.clone())];
+                let gathered = self.gathered(all, (&iterator, values), inside);
+                self.scope.leave(outside);
+                let named = self.support.named;
+                go::Expr::Closure(go::Closure {
+                    parameters: vec![(name, ty(named, &iterator))],
+                    result: Some(ty(named, inside)),
+                    body: vec![go::Statement::Return(Some(gathered))],
+                })
+            }
+            _ => {
+                self.support.helpers.insert(all);
+                go::Expr::Helper(all)
+            }
+        };
+        let arguments = values.into_iter().chain([gather]);
+        self.helped(until, None, arguments.collect())
+    }
+
     pub(super) fn consumed(
         &mut self,
         into: &Type,
@@ -215,13 +265,16 @@ impl Lowering<'_, '_> {
             Method::Alone(ConsumerAlone::Last) => HelperName::LastIter,
             Method::Alone(ConsumerAlone::Extreme(Extreme::Min)) => HelperName::MinIter,
             Method::Alone(ConsumerAlone::Extreme(Extreme::Max)) => HelperName::MaxIter,
-            Method::Alone(ConsumerAlone::Total(total)) => match (total, into) {
+            Method::Alone(ConsumerAlone::Total(total)) => match (total, without_stops(into)) {
                 (Total::Sum, Type::Float(_)) => HelperName::SumFloats,
                 (Total::Sum, _) => HelperName::SumIter,
                 (Total::Product, Type::Float(_)) => HelperName::ProductFloats,
                 (Total::Product, _) => HelperName::ProductIter,
             },
-            Method::Alone(ConsumerAlone::Collect) => HelperName::CollectIter,
+            Method::Alone(ConsumerAlone::Collect) => match without_stops(into) {
+                Type::Unit => HelperName::ExhaustIter,
+                _ => HelperName::CollectIter,
+            },
             Method::With(ConsumerWith::Nth, _) => HelperName::NthIter,
             Method::With(ConsumerWith::ForEach, _) => HelperName::ForEachIter,
             Method::With(ConsumerWith::ExtremeByKey(Extreme::Min), _) => HelperName::MinByKeyIter,
@@ -245,7 +298,12 @@ impl Lowering<'_, '_> {
         let values = operands.iter().zip(values);
         let values = values.map(|(operand, value)| self.generic(&operand.ty, value));
         let values = values.collect();
-        let value = self.helped(helper, None, values);
+        let value = match consumer {
+            Method::Alone(ConsumerAlone::Total(_) | ConsumerAlone::Collect) => {
+                self.gathered(helper, (&iterator.ty, values), into)
+            }
+            _ => self.helped(helper, None, values),
+        };
         Lifted { before, value }
     }
 }
@@ -499,6 +557,97 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_gathered_with_option_or_result_then_returns_a_helper_that_stops_around_the_one_for_all()
+    {
+        let cases = [
+            (
+                "Vec<Option<u8>>",
+                "Option<Vec<u8>>",
+                "collect",
+                "untilNone(iterSlice(v), collectIter)",
+            ),
+            (
+                "Vec<Result<u8, bool>>",
+                "Result<Vec<u8>, bool>",
+                "collect",
+                "untilErr(iterSlice(v), collectIter)",
+            ),
+            (
+                "Vec<Option<()>>",
+                "Option<()>",
+                "collect",
+                "untilNone(iterSlice(v), exhaustIter)",
+            ),
+            (
+                "Vec<Option<()>>",
+                "Option<Vec<()>>",
+                "collect",
+                "untilNone(iterSlice(v), collectIter)",
+            ),
+            (
+                "Vec<Option<Vec<u8>>>",
+                "Option<Vec<Vec<u8>>>",
+                "collect",
+                "untilNone(iterSlice(v), collectIter)",
+            ),
+            (
+                "Vec<Option<u8>>",
+                "Option<u8>",
+                "sum",
+                "untilNone(iterSlice(v), sumIter)",
+            ),
+            (
+                "Vec<Result<u8, bool>>",
+                "Result<u8, bool>",
+                "product",
+                "untilErr(iterSlice(v), productIter)",
+            ),
+            (
+                "Vec<Option<f32>>",
+                "Option<f32>",
+                "sum",
+                "untilNone(iterSlice(v), sumFloats)",
+            ),
+            (
+                "Vec<Result<f64, u8>>",
+                "Result<f64, u8>",
+                "product",
+                "untilErr(iterSlice(v), productFloats)",
+            ),
+            (
+                "Vec<Result<Option<u8>, bool>>",
+                "Result<Option<Vec<u8>>, bool>",
+                "collect",
+                "untilErr(iterSlice(v), func(it2 Iterator[Option[uint8]]) Option[[]uint8] { return untilNone(it2, collectIter) })",
+            ),
+            (
+                "Vec<Option<Option<Result<(), u8>>>>",
+                "Option<Option<Result<(), u8>>>",
+                "collect",
+                "untilNone(iterSlice(v), func(it2 Iterator[Option[Result[struct{}, uint8]]]) Option[Result[struct{}, uint8]] { return untilNone(it2, func(it3 Iterator[Result[struct{}, uint8]]) Result[struct{}, uint8] { return untilErr(it3, exhaustIter) }) })",
+            ),
+            (
+                "Vec<Option<Result<f64, u8>>>",
+                "Option<Result<f64, u8>>",
+                "sum",
+                "untilNone(iterSlice(v), func(it2 Iterator[Result[float64, uint8]]) Result[float64, uint8] { return untilErr(it2, sumFloats) })",
+            ),
+        ];
+        for (values, into, consumer, expected) in cases {
+            let source =
+                format!("fn f(it: u8, v: {values}) -> {into} {{ v.into_iter().{consumer}() }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: String = lines.map(str::trim).collect::<Vec<_>>().join(" ");
+            assert_eq!(found, format!("return {expected}"), "{values}");
         }
     }
 

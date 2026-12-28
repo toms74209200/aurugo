@@ -166,6 +166,13 @@ mod tests {
             ("R.zip(v)\n.for_each(|x| {});", Some("for_each")),
             ("R.zip(v)\n.collect::<Vec<_>>();", Some("collect")),
             ("w.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
+            ("R.zip(v).map(|x| Some(x.0)).sum::<Option<u8>>();", None),
+            ("R.zip(v).map(|x| Some(x.0)).product::<Option<u8>>();", None),
+            (
+                "R.zip(v).map(|x| Some(x)).collect::<Option<Vec<_>>>();",
+                None,
+            ),
+            ("R.zip(v).map(|x| Some(())).collect::<Option<()>>();", None),
             ("for x in R.zip(v) {}", None),
             ("R.step_by(2).zip(v)\n.count();", None),
             ("R.zip(v).step_by(2)\n.count();", None),
@@ -392,6 +399,10 @@ mod tests {
             ("v.iter().zip(R)", false),
         ] {
             let chain = chain.replace('R', "(0u64..)");
+            let stopped = chain.clone() + ".map(|x| Some(x)).collect::<Option<Vec<_>>>();";
+            let source = format!("fn f(v: &[u64]) {{ {stopped} }}");
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), None, "{stopped}");
             for (body, name) in [
                 (format!("{chain}\n.collect::<Vec<_>>();"), "collect"),
                 (

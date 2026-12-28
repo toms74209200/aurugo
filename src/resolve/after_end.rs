@@ -563,6 +563,22 @@ mod tests {
                 "(&mut i)\n.collect::<Vec<_>>();",
                 Some((unequal, "collect")),
             ),
+            ("z.take(2)", "(&mut i)\n.collect::<Vec<_>>();", None),
+            (
+                "z.take(2)",
+                "i.by_ref().map(|x| Some(x))\n.collect::<Option<Vec<_>>>();",
+                Some((counting, "collect")),
+            ),
+            (
+                "z.take(2)",
+                "let a = i.by_ref().map(|x| Ok(()))\n.collect(); let b: Result<(), u8> = a;",
+                Some((counting, "collect")),
+            ),
+            (
+                "z.take(2)",
+                "i.by_ref().map(|x| Some(1))\n.sum::<Option<u8>>();",
+                Some((counting, "sum")),
+            ),
             (
                 "z.take(2).skip(1)",
                 "v.iter()\n.zip(&mut i);",

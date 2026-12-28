@@ -4830,6 +4830,62 @@ func (it reversedIter[T]) NextBack() Option[T] {
 	return values
 }"#,
             ),
+            HelperName::ExhaustIter => (
+                "asks for every value that is left, each of which is the empty one.",
+                r#"(it Iterator[struct{}]) struct{} {
+	for it.Next().some {
+	}
+	return struct{}{}
+}"#,
+            ),
+            HelperName::UntilNone => (
+                "returns what the function makes of the values before the first None, or None if there is one. It asks for none after that one.",
+                r#"[T, U any](it Iterator[Option[T]], gather func(Iterator[T]) U) Option[U] {
+	values := &untilNoneIter[T]{source: it}
+	if gathered := gather(values); !values.stopped {
+		return Some(gathered)
+	}
+	return None[U]()
+}
+
+type untilNoneIter[T any] struct {
+	source  Iterator[Option[T]]
+	stopped bool
+}
+
+func (it *untilNoneIter[T]) Next() Option[T] {
+	next := it.source.Next()
+	it.stopped = next.some && !next.value.some
+	return next.value
+}"#,
+            ),
+            HelperName::UntilErr => (
+                "returns what the function makes of the values before the first Err, or that error if there is one. It asks for none after that one.",
+                r#"[T, U, E any](it Iterator[Result[T, E]], gather func(Iterator[T]) U) Result[U, E] {
+	values := &untilErrIter[T, E]{source: it}
+	if gathered := gather(values); !values.failed.some {
+		return Ok[E](gathered)
+	}
+	return Err[U](values.failed.value)
+}
+
+type untilErrIter[T, E any] struct {
+	source Iterator[Result[T, E]]
+	failed Option[E]
+}
+
+func (it *untilErrIter[T, E]) Next() Option[T] {
+	next := it.source.Next()
+	if !next.some {
+		return None[T]()
+	}
+	if !next.value.ok {
+		it.failed = Some(next.value.err)
+		return None[T]()
+	}
+	return Some(next.value.value)
+}"#,
+            ),
             HelperName::Itself => (
                 "returns its argument.",
                 r#"[T any](value T) T {
@@ -8298,6 +8354,9 @@ func F() {
             (HelperName::ProductIter, "productIter"),
             (HelperName::ProductFloats, "productFloats"),
             (HelperName::CollectIter, "collectIter"),
+            (HelperName::ExhaustIter, "exhaustIter"),
+            (HelperName::UntilNone, "untilNone"),
+            (HelperName::UntilErr, "untilErr"),
             (HelperName::IsAlphabetic, "isAlphabetic"),
             (HelperName::IsNumeric, "isNumeric"),
             (HelperName::IsAlphanumeric, "isAlphanumeric"),
