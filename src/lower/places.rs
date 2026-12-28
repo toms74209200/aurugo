@@ -93,23 +93,28 @@ enum Origin {
     Unwrapped(Option<go::Expr>),
 }
 
-impl From<Access<go::Expr>> for Origin {
-    fn from(access: Access<go::Expr>) -> Self {
+impl Origin {
+    fn lifted(access: Access<Lifted>) -> (Vec<go::Statement>, Self) {
         match access {
-            Access::OrInserted(value) => Origin::Ready(value),
-            Access::OrInsertedBy(function) => match function.only_returned() {
-                Some(value) if value.is_silent() => Origin::Ready(value.clone()),
-                Some(value) if let Some(called) = value.called_alone() => {
-                    Origin::Made(go::Expr::Item(called.clone()))
-                }
-                Some(_) | None => Origin::Made(function),
-            },
-            Access::Unwrapped(message) => Origin::Unwrapped(message),
+            Access::OrInserted(Lifted { before, value }) => (before, Origin::Ready(value)),
+            Access::OrInsertedBy(Lifted { before, value }) => (before, Origin::made(value)),
+            Access::Unwrapped(Some(Lifted { before, value })) => {
+                (before, Origin::Unwrapped(Some(value)))
+            }
+            Access::Unwrapped(None) => (Vec::new(), Origin::Unwrapped(None)),
         }
     }
-}
 
-impl Origin {
+    fn made(function: go::Expr) -> Self {
+        match function.only_returned() {
+            Some(value) if value.is_silent() => Origin::Ready(value.clone()),
+            Some(value) if let Some(called) = value.called_alone() => {
+                Origin::Made(go::Expr::Item(called.clone()))
+            }
+            Some(_) | None => Origin::Made(function),
+        }
+    }
+
     fn unread(&self, used: Used, before_next: &[go::Statement]) -> Option<Vec<go::Statement>> {
         let Origin::Ready(value) = self else {
             return None;
@@ -664,12 +669,8 @@ impl Lowering<'_, '_> {
             Some(_) | None => Next::Reads,
         };
         let key = self.before_next(("key", of), key, next);
-        let mut before_origin = Vec::new();
-        let origin = Origin::from(access.map(|(ty, Read { lifted, read_at })| {
-            let Lifted { before, value } = self.kept(ty, lifted, read_at);
-            before_origin = before;
-            value
-        }));
+        let access = access.map(|(ty, Read { lifted, read_at })| self.kept(ty, lifted, read_at));
+        let (before_origin, origin) = Origin::lifted(access);
         let unread = origin.unread(used, before_next);
         let is_named_once = match used {
             Used::Read | Used::InPlace => true,
