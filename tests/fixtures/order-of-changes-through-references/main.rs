@@ -4,6 +4,8 @@ fn main() {
     sample::arguments();
     sample::options();
     sample::assignments();
+    sample::generic_assignments();
+    sample::assignments_of_types_known_later();
     sample::results();
     sample::borrows();
     sample::conditions();

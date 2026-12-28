@@ -208,17 +208,13 @@ impl Inference<'_> {
         receiver: &OpenExpr,
         changes_before: usize,
     ) -> Result<(), Error> {
-        let Some((root, local)) = root_of(receiver) else {
-            return Ok(());
-        };
-        let changes = &self.changes[changes_before..];
-        if !(self.is_mutable(root.ty) && changes.contains(&Root::Itself(local))) {
-            return Ok(());
+        match root_of(receiver) {
+            Some((root, local)) if self.is_mutable(root.ty) => {
+                let construct = "index that replaces the reference";
+                self.still_behind((line, construct), local, changes_before)
+            }
+            Some(_) | None => Ok(()),
         }
-        let construct = "index that replaces the reference";
-        let name = self.locals[local.0].0.clone();
-        let reason = Reason::Meaning { construct, name };
-        Err(Error { line, reason })
     }
 
     fn is_element_of_lent_slice(&self, place: &OpenExpr) -> bool {

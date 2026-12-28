@@ -52,7 +52,7 @@ use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::ranges::{end_of_range, field_of_range, without_numbers};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
-use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
+use crate::resolve::inference::statements::{Enclosing, End, Evaluated, First};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
@@ -301,6 +301,8 @@ struct Inference<'a> {
     reserved: Vec<(usize, Inferred)>,
     objects: Vec<IntoObject>,
     postponed: Vec<Postponed>,
+    foreseen_first: Vec<First>,
+    first: Vec<([Inferred; 2], First)>,
     assumed: Vec<Assumed>,
     due: Due,
     loops: Vec<Enclosing>,
@@ -360,6 +362,12 @@ pub(super) enum Body<'a> {
     Value(&'a syntax::Expr),
 }
 
+#[derive(Default)]
+struct Foreseen {
+    at_both_ends: Vec<AtBothEnds>,
+    first: Vec<First>,
+}
+
 struct InferredBody<'a> {
     inference: Inference<'a>,
     parameters: Vec<LocalId>,
@@ -371,7 +379,7 @@ fn inferred<'a>(
     itself: Itself<'a>,
     header: &'a Header,
     source: Written<'a>,
-    foreseen: Vec<AtBothEnds>,
+    foreseen: Foreseen,
 ) -> Result<InferredBody<'a>, Error> {
     let Header {
         name,
@@ -385,7 +393,7 @@ fn inferred<'a>(
         name: written,
         body,
     } = source;
-    let mut unknowns = Unknowns::foreseeing(foreseen);
+    let mut unknowns = Unknowns::foreseeing(foreseen.at_both_ends.clone());
     let owner = itself.owner();
     let received = itself.received().map(|(receiver, ty)| {
         let line = written.line;
@@ -469,6 +477,8 @@ fn inferred<'a>(
         reserved: Vec::new(),
         objects: Vec::new(),
         postponed: Vec::new(),
+        foreseen_first: foreseen.first.clone(),
+        first: Vec::new(),
         assumed: Vec::new(),
         due: result.map_or(Due::Nothing, Due::Value),
         loops: Vec::new(),
@@ -501,7 +511,13 @@ fn inferred<'a>(
         inference.confirmed(assumed)?;
     }
     inference.settled()?;
-    if let Some(foreseen) = inference.unknowns.joined_after_reads() {
+    let joined = inference.unknowns.joined_after_reads();
+    let first = inference.first_known_later();
+    if joined.is_some() || first.is_some() {
+        let foreseen = Foreseen {
+            at_both_ends: joined.unwrap_or(foreseen.at_both_ends),
+            first: first.unwrap_or(foreseen.first),
+        };
         return inferred(items, itself, header, source, foreseen);
     }
     if let Some(error) = inference.left_open() {
@@ -529,7 +545,7 @@ pub(super) fn function<'a>(
         mut inference,
         parameters,
         body,
-    } = inferred(items, itself, header, source, Vec::new())?;
+    } = inferred(items, itself, header, source, Foreseen::default())?;
     let Header {
         module,
         name,

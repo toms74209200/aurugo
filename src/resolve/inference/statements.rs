@@ -198,6 +198,23 @@ impl Evaluated {
         }
     }
 
+    pub(super) fn changed(&self) -> Option<&OpenPlace> {
+        match (self.statements.last(), &self.end) {
+            (
+                _,
+                End::Value(Expr {
+                    kind: Kind::Taking { place, .. },
+                    ..
+                }),
+            )
+            | (
+                Some(Statement::Change { place, .. } | Statement::Calculate { place, .. }),
+                End::Unit,
+            ) => Some(place),
+            (_, End::Value(_) | End::Unit | End::Never) => None,
+        }
+    }
+
     pub(super) fn ty(&self) -> End<Inferred> {
         match &self.end {
             End::Value(value) => End::Value(value.ty),
@@ -227,6 +244,12 @@ impl From<Evaluated> for Block<Inferred, Unknown> {
             value,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum First {
+    Target,
+    Value,
 }
 
 struct CountedRange<'a> {
@@ -886,6 +909,31 @@ impl<'a> Inference<'a> {
         Ok((before, place, ty))
     }
 
+    fn first_by(&self, types: [Inferred; 2]) -> First {
+        match types.map(|ty| self.unknowns.found(ty)) {
+            [Inferred::Value(Value::String), _]
+            | [
+                _,
+                Inferred::Reference(_) | Inferred::Value(Value::Parameter(_)),
+            ] => First::Target,
+            _ => First::Value,
+        }
+    }
+
+    fn first_of(&mut self, types: [Inferred; 2]) -> First {
+        let foreseen = self.foreseen_first.get(self.first.len()).copied();
+        let first = foreseen.unwrap_or_else(|| self.first_by(types));
+        self.first.push((types, first));
+        first
+    }
+
+    pub(super) fn first_known_later(&self) -> Option<Vec<First>> {
+        let by_types = self.first.iter().map(|(types, _)| self.first_by(*types));
+        let taken = self.first.iter().map(|(_, first)| *first);
+        let is_as_taken = by_types.clone().eq(taken);
+        (!is_as_taken).then(|| by_types.collect())
+    }
+
     fn value_first(
         &mut self,
         before: Vec<OpenStatement>,
@@ -1183,15 +1231,20 @@ impl<'a> Inference<'a> {
             } => {
                 let written = assigning(*operator);
                 let (before, place, ty) = self.place(place, written)?;
+                let line_of_value = value.line;
+                let changes_before = self.changes.len();
                 let (_, value) = self.calculated(line, written, (*operator, ty), value)?;
-                self.changes.push(place.root);
-                let types = [ty, value.ty].map(|ty| self.unknowns.found(ty));
-                let (statements, value) = match types {
-                    [Inferred::Value(Value::String), _] | [_, Inferred::Reference(_)] => {
+                let (statements, value) = match self.first_of([ty, value.ty]) {
+                    First::Target => {
+                        if let Root::Behind(local) = place.root {
+                            let construct = "value that replaces the reference";
+                            self.still_behind((line_of_value, construct), local, changes_before)?;
+                        }
                         (before, value)
                     }
-                    _ => self.value_first(before, value),
+                    First::Value => self.value_first(before, value),
                 };
+                self.changes.push(place.root);
                 let operator = *operator;
                 let calculate = Statement::Calculate {
                     place,
@@ -1531,6 +1584,87 @@ mod tests {
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program, expected, "{place}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_a_value_that_replaces_a_reference_then_returns_its_line_if_it_is_later()
+    {
+        let cases = [
+            ("*s +=\n{ s = t; \"a\" };", Some("s")),
+            ("*s +=\n&{ s = t; String::new() };", Some("s")),
+            (
+                "let mut p = String::new(); *s +=\n{ s = t; &mut p };",
+                Some("s"),
+            ),
+            ("*n +=\n&{ n = o; 1 };", Some("n")),
+            ("*n <<=\n&{ n = o; 1 };", Some("n")),
+            ("v[0] -=\n&{ v = w; 1 };", Some("v")),
+            (
+                "let mut q = Vec::new(); *n +=\n{ n = o; q[0] }; q.push(&1);",
+                Some("n"),
+            ),
+            ("*x +=\n{ x = y; z };", Some("x")),
+            ("*n +=\n{ n = o; 1 };", None),
+            ("v[0] -=\n{ v = w; 1 };", None),
+            (
+                "let mut q = Vec::new(); *n +=\n{ n = o; q[0] }; q.push(1);",
+                None,
+            ),
+            ("*n +=\n&{ s = t; 1 };", None),
+            ("let mut a = 1; a +=\n&{ n = o; 1 };", None),
+        ];
+        for (body, name) in cases {
+            let source = format!(
+                "fn f<'a, T: std::ops::AddAssign>(mut x: &'a mut T, y: &'a mut T, z: T, mut s: &'a mut String, t: &'a mut String, mut n: &'a mut u8, o: &'a mut u8, mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) {{ {body} }}"
+            );
+            let expected = name.map(|name| {
+                let construct = "value that replaces the reference";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_a_value_whose_type_is_known_later_then_returns_it_as_if_known_before() {
+        let cases = [
+            ("let mut q: Vec<u8>", "*g(a) += q[0]; q.push(1);"),
+            ("let mut q: Vec<&u8>", "*g(a) += q[0]; q.push(&1);"),
+            ("let mut q: Vec<&str>", "*h(s) += q[0]; q.push(\"a\");"),
+            ("let mut q: Vec<T>", "*k(x) += q[0]; q.push(z);"),
+            ("let mut q: Vec<&u8>", "a[0] += q[0]; q.push(&1);"),
+            (
+                "let mut q: Vec<&u8>",
+                "*g(a) += { n = o; q[0] }; q.push(&1);",
+            ),
+            (
+                "let mut q: Vec<&u8>",
+                "*g(a) += 1; *g(a) += q[0]; *g(a) += &1; *g(a) += 2; q.push(&1);",
+            ),
+            (
+                "let mut q: Vec<u8>",
+                "*g(a) += q[0]; let mut r = Vec::new(); *g(a) += r[0]; r.push(&2); q.push(1);",
+            ),
+            (
+                "let mut q: Vec<&u8>",
+                "let mut i = w.iter().flat_map(d).take(2); for _ in 0..2 { i.next(); } i = w.iter().flat_map(d).take(r); i.next(); *g(a) += q[0]; q.push(&1);",
+            ),
+        ];
+        for (written, rest) in cases {
+            let resolved = |declared: &str| {
+                let source = format!(
+                    "fn g(a: &mut Vec<u8>) -> &mut u8 {{ &mut a[0] }} fn h(s: &mut String) -> &mut String {{ s }} fn k<T>(x: &mut T) -> &mut T {{ x }} fn d(b: &u8) -> Vec<u8> {{ vec![*b] }}
+                    fn f<'a, T: Copy + std::ops::AddAssign>(a: &mut Vec<u8>, s: &mut String, x: &mut T, z: T, mut n: &'a mut u8, o: &'a mut u8, w: &[u8], r: usize) {{ {declared} = Vec::new(); {rest} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into())
+            };
+            let known_later = resolved("let mut q");
+            assert!(known_later.is_ok(), "{rest}: {known_later:?}");
+            assert_eq!(known_later, resolved(written), "{rest}");
         }
     }
 

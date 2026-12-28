@@ -378,11 +378,30 @@ impl Inference<'_> {
         call: impl FnOnce(&mut Self, OpenExpr) -> Result<Evaluated, Error>,
     ) -> Result<Evaluated, Error> {
         let (before, receiver) = self.rooted(line, receiver)?;
+        let changes_before = self.changes.len();
         let called = call(self, receiver)?;
+        if let Some(Root::Behind(local)) = called.changed().map(|place| place.root) {
+            let construct = "argument that replaces the reference";
+            self.still_behind((line, construct), local, changes_before)?;
+        }
         Ok(Evaluated {
             statements: before.into_iter().chain(called.statements).collect(),
             end: called.end,
         })
+    }
+
+    pub(super) fn still_behind(
+        &self,
+        (line, construct): (usize, &'static str),
+        reference: LocalId,
+        changes_before: usize,
+    ) -> Result<(), Error> {
+        if !self.changes[changes_before..].contains(&Root::Itself(reference)) {
+            return Ok(());
+        }
+        let name = self.locals[reference.0].0.clone();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
     }
 
     pub(super) fn stored(&mut self, value: OpenExpr) -> (OpenStatement, OpenKind) {
@@ -510,6 +529,55 @@ mod tests {
     use crate::parse::parse;
     use crate::program::Type;
     use crate::resolve::resolve;
+
+    #[test]
+    fn when_on_with_an_argument_that_replaces_a_reference_then_returns_its_line_if_it_is_changed() {
+        let cases = [
+            ("m\n.push({ m = o; 1 });", Some("m")),
+            ("m\n.swap({ m = o; 0 }, 1);", Some("m")),
+            ("m\n.remove({ m = o; 0 });", Some("m")),
+            ("(*m)\n.extend({ m = o; vec![1] });", Some("m")),
+            ("m[1..]\n.swap({ m = o; 0 }, 1);", Some("m")),
+            (
+                "m[0..]\n.swap(0, if o[0] == 1 { m = o; 1 } else { 0 });",
+                Some("m"),
+            ),
+            ("t.v\n.push({ t = p; 1 });", Some("t")),
+            ("t.b[0]\n.push({ t = p; 1 });", Some("t")),
+            ("t.s\n.push({ t = p; 'a' });", Some("t")),
+            ("t.s\n.push_str({ t = p; \"a\" });", Some("t")),
+            ("t.s\n.insert({ t = p; 0 }, 'a');", Some("t")),
+            ("t.s\n.remove({ t = p; 0 });", Some("t")),
+            ("t.m\n.insert({ t = p; 0 }, 1);", Some("t")),
+            ("t.m\n.remove(&{ t = p; 0 });", Some("t")),
+            ("t\n.grow({ t = p; 1 });", Some("t")),
+            ("t\n.shrink({ t = p; 1 });", Some("t")),
+            ("\nT::grow(t, { t = p; 1 });", Some("t")),
+            ("t\n.len({ t = p; 1 });", None),
+            ("m\n.contains(&{ m = o; 1 });", None),
+            ("t.n\n.pow({ t.n = 2; t = p; 1 });", None),
+            ("m\n.push({ t = p; 1 });", None),
+            ("t.v\n.push({ t.n = 2; 1 });", None),
+            ("m = o; m\n.push(1);", None),
+            ("m\n.push(1); m = o;", None),
+            ("let mut q = vec![0]; q\n.push({ m = o; 1 });", None),
+        ];
+        for (body, name) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct T {{ v: Vec<u8>, b: Vec<Vec<u8>>, s: String, m: HashMap<u8, u8>, n: u8 }}
+                impl T {{ fn grow(&mut self, a: u8) {{}} fn shrink(&mut self, a: u8) -> u8 {{ a }} fn len(&self, a: u8) -> u8 {{ a }} }}
+                fn f<'a>(mut m: &'a mut Vec<u8>, o: &'a mut Vec<u8>, mut t: &'a mut T, p: &'a mut T) {{ {body} }}"
+            );
+            let expected = name.map(|name| {
+                let construct = "argument that replaces the reference";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 4, reason }
+            });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), expected, "{body}");
+        }
+    }
 
     #[test]
     fn when_leaving_with_reference_into_an_open_enum_then_returns_it_with_its_line() {
