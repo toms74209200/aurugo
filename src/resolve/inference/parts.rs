@@ -1,8 +1,7 @@
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::{Cut, Extent, Integer, PartOf, Range, RangeKind, Sign};
-use crate::program::{Block, Constructed, Control, Expr, Kind, Lookup, Root};
-use crate::resolve::inference::ranges::again;
+use crate::program::{Block, Constructed, Control, Expr, Kind, LocalId, Lookup, Reached, Root};
 use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
@@ -14,6 +13,17 @@ type OpenCut = Cut<Box<OpenExpr>>;
 pub(super) enum Searched {
     Elements(Slot),
     Text,
+}
+
+fn inwards(place: &OpenExpr) -> impl Iterator<Item = &OpenExpr> {
+    std::iter::successors(Some(place), |part| part.reached().through())
+}
+
+fn root_of(place: &OpenExpr) -> Option<(&OpenExpr, LocalId)> {
+    inwards(place).find_map(|part| match part.reached() {
+        Reached::Local(local) => Some((part, local)),
+        Reached::Within(_) | Reached::InElement(_) | Reached::InPart(_) | Reached::Value => None,
+    })
 }
 
 pub(super) fn after(statements: Vec<OpenStatement>, value: OpenExpr) -> OpenExpr {
@@ -57,7 +67,7 @@ impl Inference<'_> {
         &mut self,
         line: usize,
         (receiver, value): (OpenExpr, Value),
-        (written, index): (&syntax::Kind, &syntax::Expr),
+        (written, index): (&syntax::Expr, &syntax::Expr),
     ) -> Result<OpenExpr, Error> {
         let Some((of, ty)) = self.unsized_in(Inferred::Value(value)) else {
             let reason = Reason::Types;
@@ -74,17 +84,14 @@ impl Inference<'_> {
                 return Err(Error { line, reason });
             };
             self.coerce(line, sought.ty, usize)?;
-            let is_a_place = matches!(
-                written,
-                syntax::Kind::Local(_) | syntax::Kind::Field { .. } | syntax::Kind::Dereference(_)
-            );
-            let (statements, receiver) = match (again(&receiver), &self.changes[changes_before..]) {
-                (Some(_), [_, ..]) if !is_a_place => {
+            let is_taken_first = receiver.is_inside_a_local() && !written.is_inside_a_local();
+            let (statements, receiver) = match self.changes[changes_before..] {
+                [_, ..] if is_taken_first => {
                     let ty = receiver.ty;
                     let (stored, kind) = self.stored(receiver);
                     (vec![stored], Expr { ty, kind })
                 }
-                (Some(_) | None, _) => (Vec::new(), receiver),
+                [..] => (Vec::new(), receiver),
             };
             let kind = Kind::Lookup {
                 lookup: Lookup::Element,
@@ -113,7 +120,10 @@ impl Inference<'_> {
         let Some(before) = before else {
             return Ok((Vec::new(), receiver, cut));
         };
-        if let (Some(_), []) = (again(&receiver), &self.changes[changes_before..]) {
+        if let (true, []) = (
+            receiver.is_inside_a_local(),
+            &self.changes[changes_before..],
+        ) {
             return Ok((vec![before], receiver, cut));
         }
         let ty = receiver.ty;
@@ -193,28 +203,17 @@ impl Inference<'_> {
         receiver: &OpenExpr,
         changes_before: usize,
     ) -> Result<(), Error> {
-        let mut inside = std::iter::successors(Some(receiver), |part| match &part.kind {
-            Kind::Field { receiver, .. }
-            | Kind::Lookup { receiver, .. }
-            | Kind::Part { receiver, .. }
-            | Kind::Dereference(receiver)
-            | Kind::Unboxed(receiver) => Some(receiver),
-            _ => None,
-        });
-        let replaced = inside.find_map(|part| match part.kind {
-            Kind::Local(local)
-                if self.is_mutable(part.ty)
-                    && self.changes[changes_before..].contains(&Root::Itself(local)) =>
-            {
-                Some(self.locals[local.0].0.clone())
-            }
-            _ => None,
-        });
-        replaced.map_or(Ok(()), |name| {
-            let construct = "index that replaces the reference";
-            let reason = Reason::Meaning { construct, name };
-            Err(Error { line, reason })
-        })
+        let Some((root, local)) = root_of(receiver) else {
+            return Ok(());
+        };
+        let changes = &self.changes[changes_before..];
+        if !(self.is_mutable(root.ty) && changes.contains(&Root::Itself(local))) {
+            return Ok(());
+        }
+        let construct = "index that replaces the reference";
+        let name = self.locals[local.0].0.clone();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
     }
 
     pub(super) fn unsized_in(&self, ty: Inferred) -> Option<(PartOf, Inferred)> {

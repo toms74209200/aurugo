@@ -876,14 +876,7 @@ fn is_read_after_index(receiver: &Expr<Type>, index: &Expr<Type>) -> bool {
     let Type::Reference(to) = &receiver.ty else {
         return false;
     };
-    let mut inside = std::iter::successors(Some(receiver), |part| match &part.kind {
-        Kind::Field { receiver, .. } => Some(receiver),
-        Kind::Dereference(operand) => Some(operand),
-        _ => None,
-    });
-    matches!(**to, Type::Slice(_))
-        && form(index) > Form::Expression
-        && inside.any(|part| matches!(part.kind, Kind::Local(_)))
+    matches!(**to, Type::Slice(_)) && form(index) > Form::Expression && receiver.is_inside_a_local()
 }
 
 fn set(field: &StoredField, value: go::Expr) -> (ExportedName, go::Expr) {
@@ -5271,6 +5264,35 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_index_that_replaces_a_slice_inside_a_value_then_returns_when_it_is_read() {
+        let cases = [
+            ("o.i.s[o.next()]", "o.I.S[value]"),
+            ("o.i.s[{ o.i.s = q; 0 }]", "o.I.S[value]"),
+            ("o.b[{ *o.b = q; 0 }]", "(*o.B)[value]"),
+            ("b[{ *b = q; 0 }]", "(*b)[value]"),
+            ("{ *o.i }.s[o.next()]", "value[value2]"),
+            ("{ j }.s[{ j.s = q; 0 }]", "value[value2]"),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "#[derive(Clone, Copy)] struct I<'a> {{ s: &'a [u8] }} struct O<'a> {{ i: Box<I<'a>>, b: Box<&'a [u8]> }}
+                impl O<'_> {{ fn next(&mut self) -> usize {{ 0 }} }}
+                fn f<'a>(o: &mut O<'a>, mut b: Box<&'a [u8]>, mut j: I<'a>, q: &'a [u8]) -> u8 {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let found = file
+                .lines()
+                .map(str::trim)
+                .rfind(|line| line.starts_with("return "));
+            let expected = format!("return {expected}");
+            assert_eq!(found, Some(expected.as_str()), "{value}: {file}");
         }
     }
 

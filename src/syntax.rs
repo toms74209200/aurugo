@@ -349,6 +349,50 @@ pub(crate) struct Expr {
     pub(crate) kind: Kind,
 }
 
+impl Expr {
+    pub(crate) fn is_inside_a_local(&self) -> bool {
+        match &self.kind {
+            Kind::Local(_) => true,
+            Kind::Field { receiver, .. }
+            | Kind::Index { receiver, .. }
+            | Kind::Part { receiver, .. }
+            | Kind::Dereference(receiver) => receiver.is_inside_a_local(),
+            Kind::Bool(..)
+            | Kind::Integer { .. }
+            | Kind::Float { .. }
+            | Kind::Character(..)
+            | Kind::Byte(..)
+            | Kind::Text(..)
+            | Kind::Unit
+            | Kind::Tuple(..)
+            | Kind::Borrow(..)
+            | Kind::MutableBorrow(..)
+            | Kind::Not(..)
+            | Kind::Negative(..)
+            | Kind::Cast { .. }
+            | Kind::Arithmetic { .. }
+            | Kind::Binary { .. }
+            | Kind::Range(..)
+            | Kind::Path { .. }
+            | Kind::Update { .. }
+            | Kind::Macro(..)
+            | Kind::Method { .. }
+            | Kind::Try { .. }
+            | Kind::If { .. }
+            | Kind::Match { .. }
+            | Kind::Block(..)
+            | Kind::Return(..)
+            | Kind::Assign { .. }
+            | Kind::Calculate { .. }
+            | Kind::Loop { .. }
+            | Kind::Break { .. }
+            | Kind::Continue { .. }
+            | Kind::Closure(..)
+            | Kind::Call { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Path {
     pub(crate) of: Option<PathOwner>,

@@ -870,18 +870,10 @@ impl<'a> Inference<'a> {
             construct: "target of the operator",
             name: operator.to_string(),
         };
-        let receivers = std::iter::successors(Some(source), |part| match &part.kind {
-            syntax::Kind::Field { receiver, .. }
-            | syntax::Kind::Index { receiver, .. }
-            | syntax::Kind::Part { receiver, .. }
-            | syntax::Kind::Dereference(receiver) => Some(receiver),
-            _ => None,
-        });
-        let root = receivers.last().map(|root| &root.kind);
         let read_before = self.reads.len();
         let place = self.unsettled(source, None)?.itself();
         let (before, place) = self.rooted(line, place)?;
-        if before.is_empty() && !matches!(root, Some(syntax::Kind::Local(_))) {
+        if before.is_empty() && !source.is_inside_a_local() {
             let reason = reason();
             return Err(Error { line, reason });
         }

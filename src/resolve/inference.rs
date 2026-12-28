@@ -2336,7 +2336,7 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Index { receiver, index } => {
-                let written = &receiver.kind;
+                let written = receiver;
                 let receiver = self.unsettled(receiver, None)?;
                 let receiver = self.innermost(receiver.itself());
                 let (_, value) = self.unknowns.behind(receiver.ty);

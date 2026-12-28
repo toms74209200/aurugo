@@ -75,7 +75,7 @@ impl MethodOfRange {
     }
 }
 
-pub(super) fn again(place: &OpenExpr) -> Option<OpenExpr> {
+fn again(place: &OpenExpr) -> Option<OpenExpr> {
     let kind = match &place.kind {
         Kind::Local(local) => Kind::Local(*local),
         Kind::Field { receiver, field } => Kind::Field {
