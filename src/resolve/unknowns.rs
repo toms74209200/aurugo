@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::library::LastBy;
-use crate::primitive::{Ability, Float, Integer};
+use crate::primitive::{Ability, Float, Integer, RangeKind};
 use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
 use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
@@ -48,6 +48,7 @@ pub(crate) enum Value {
     Tuple(TupleSlots),
     Function(FunctionSlots, Effect),
     Iterator(Slot, Running),
+    Range(RangeKind, Slot),
     Open(Slot),
 }
 
@@ -373,6 +374,13 @@ pub(crate) struct Unknowns<'a> {
     reads: Vec<(AskingId, AtBothEnds)>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
+    pub(crate) ranges: Vec<RangeEnds>,
+}
+
+pub(crate) struct RangeEnds {
+    pub(crate) line: usize,
+    pub(crate) kind: RangeKind,
+    pub(crate) ty: Inferred,
 }
 
 pub(crate) struct Mention {
@@ -518,6 +526,12 @@ impl<'a> Unknowns<'a> {
     pub(crate) fn reference(&mut self, line: usize, to: Inferred) -> Inferred {
         let origin = Origin { line, of: "&" };
         Inferred::Reference(self.slot(origin, Some(to)))
+    }
+
+    pub(crate) fn range(&mut self, line: usize, kind: RangeKind, ty: Inferred) -> Inferred {
+        self.ranges.push(RangeEnds { line, kind, ty });
+        let of = kind.name();
+        Inferred::Value(Value::Range(kind, self.slot(Origin { line, of }, Some(ty))))
     }
 
     pub(crate) fn mutable_reference(&mut self, line: usize, to: Inferred) -> Slot {
@@ -876,6 +890,10 @@ impl<'a> Unknowns<'a> {
                 };
                 Inferred::Value(Value::Iterator(item, running))
             }
+            Type::Range(kind, end) => {
+                let end = self.declared(line, end, within);
+                self.range(line, *kind, end)
+            }
         }
     }
 
@@ -950,7 +968,8 @@ impl<'a> Unknowns<'a> {
                 | Value::Option(inside)
                 | Value::Vec(inside)
                 | Value::Slice(inside)
-                | Value::Iterator(inside, _),
+                | Value::Iterator(inside, _)
+                | Value::Range(_, inside),
             ) => vec![inside],
             Inferred::Value(Value::Result(first, second) | Value::HashMap(first, second)) => {
                 vec![first, second]
@@ -1192,6 +1211,10 @@ impl Inferred {
                 Inferred::Value(Value::Defined(left, slots)),
                 Inferred::Value(Value::Defined(right, others)),
             ) if left == right => Some(slots.slots().zip(others.slots()).collect()),
+            (
+                Inferred::Value(Value::Range(left, end)),
+                Inferred::Value(Value::Range(right, other)),
+            ) if left == right => Some(vec![(end, other)]),
             (Inferred::Value(Value::Tuple(parts)), Inferred::Value(Value::Tuple(others)))
                 if parts.more.count == others.more.count =>
             {
@@ -1271,6 +1294,7 @@ impl Inferred {
             Inferred::Value(Value::Iterator(item, Running { effect, .. })) => {
                 Type::Iterator(slot(item)?, effect)
             }
+            Inferred::Value(Value::Range(kind, end)) => Type::Range(kind, slot(end)?),
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),
         })
     }
@@ -1721,7 +1745,8 @@ mod tests {
             option,
             result,
             tuple,
-            Type::Iterator(Rc::new(byte), Effect::Outside),
+            Type::Iterator(Rc::new(byte.clone()), Effect::Outside),
+            Type::Range(RangeKind::From, Rc::new(byte)),
         ] {
             let mut unknowns = Unknowns::default();
             let declared = unknowns.declared(line, &ty, Within::Function);
@@ -1798,6 +1823,21 @@ mod tests {
             (map(&byte, &bool), map(&byte, &bool), Ok(())),
             (map(&byte, &bool), map(&byte, &byte), Err(Mismatch)),
             (map(&byte, &bool), map(&bool, &bool), Err(Mismatch)),
+            (
+                Type::Range(RangeKind::Excluded, byte.clone()),
+                Type::Range(RangeKind::Excluded, byte.clone()),
+                Ok(()),
+            ),
+            (
+                Type::Range(RangeKind::Excluded, byte.clone()),
+                Type::Range(RangeKind::Excluded, bool.clone()),
+                Err(Mismatch),
+            ),
+            (
+                Type::Range(RangeKind::Excluded, byte.clone()),
+                Type::Range(RangeKind::Included, byte.clone()),
+                Err(Mismatch),
+            ),
         ];
         for (left, right, expected) in cases {
             let mut unknowns = Unknowns::default();

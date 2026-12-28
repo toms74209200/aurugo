@@ -385,6 +385,9 @@ names_of_go!(
         DebugSlices "debugSlices",
         DebugMaps "debugMaps",
         DebugBoxes "debugBoxes",
+        DebugRanges "debugRanges",
+        DebugInclusiveRanges "debugInclusiveRanges",
+        DebugRangesFrom "debugRangesFrom",
         EscapeChar "escapeChar",
         EscapedRunes "escapedRunes",
         Same "same",
@@ -412,6 +415,8 @@ names_of_go!(
         IterSlice "iterSlice",
         IterRange "iterRange",
         IterInclusive "iterInclusive",
+        IterRangeOf "iterRangeOf",
+        IterInclusiveOf "iterInclusiveOf",
         IterFrom "iterFrom",
         IterRunesFrom "iterRunesFrom",
         IterChars "iterChars",
@@ -481,6 +486,8 @@ impl HelperName {
             | HelperName::ProductIter
             | HelperName::IterRange
             | HelperName::IterInclusive
+            | HelperName::IterRangeOf
+            | HelperName::IterInclusiveOf
             | HelperName::IterFrom
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
@@ -624,6 +631,9 @@ impl HelperName {
             | HelperName::DebugSlices
             | HelperName::DebugMaps
             | HelperName::DebugBoxes
+            | HelperName::DebugRanges
+            | HelperName::DebugInclusiveRanges
+            | HelperName::DebugRangesFrom
             | HelperName::EscapeChar
             | HelperName::EscapedRunes
             | HelperName::Same
@@ -707,6 +717,9 @@ impl HelperName {
             | HelperName::DebugSlices
             | HelperName::DebugMaps
             | HelperName::DebugBoxes
+            | HelperName::DebugRanges
+            | HelperName::DebugInclusiveRanges
+            | HelperName::DebugRangesFrom
             | HelperName::UnwrapResult
             | HelperName::ExpectResult
             | HelperName::UnwrapErr
@@ -716,6 +729,8 @@ impl HelperName {
                 HelperName::FormatFloat,
                 HelperName::FormatDecimals,
             ],
+            HelperName::IterRangeOf => &[HelperName::IterRange],
+            HelperName::IterInclusiveOf => &[HelperName::IterInclusive],
             HelperName::ZipIndexed => &[HelperName::LenOf],
             HelperName::RevIter => &[HelperName::NextBack],
             HelperName::RpositionIter => &[HelperName::LenOf, HelperName::NextBack],

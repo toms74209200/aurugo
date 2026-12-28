@@ -110,7 +110,8 @@ impl Items<'_> {
             | Type::MutableReference(_)
             | Type::Result(..)
             | Type::Function { .. }
-            | Type::Iterator(..) => return Err(ty),
+            | Type::Iterator(..)
+            | Type::Range(..) => return Err(ty),
         };
         Ok(Expr { ty, kind })
     }
@@ -269,6 +270,11 @@ mod tests {
                 "Result",
             ),
             ("let a = Default::default();", "type argument of", "Default"),
+            (
+                "let a: std::ops::Range<u8> = Default::default();",
+                "default of",
+                "Range",
+            ),
             ("S::default();", "path", "S::default"),
             ("Rc::default();", "path", "Rc::default"),
         ];

@@ -134,11 +134,27 @@ mod tests {
             ("!(s.a..).contains(&x)", "!(x >= s.A)"),
             ("(LOW..).contains(m) == c", "*m >= Low == c"),
             ("c == (LOW..).contains(m)", "c == (*m >= Low)"),
+            ("a.contains(&x)", "(x >= a.Start && x < a.End)"),
+            ("a.clone().contains(&x)", "(x >= a.Start && x < a.End)"),
+            ("b.contains(&x)", "(x >= b.Start && x <= b.End)"),
+            ("d.contains(&x)", "x >= d.Start"),
+            ("s.r.contains(&x)", "(x >= s.R.Start && x < s.R.End)"),
+            ("a.is_empty()", "!(a.Start < a.End)"),
+            ("e.is_empty()", "!(e.Start < e.End)"),
+            ("b.is_empty()", "!(b.Start <= b.End)"),
+            ("(x..5).is_empty()", "!(x < 5)"),
+            ("(x..=5).is_empty()", "!(x <= 5)"),
+            ("a.len() == 1", "lenOf(iterRangeOf(a)) == 1"),
+            ("(y..9).len() == 1", "lenOf(iterRange(y, 9)) == 1"),
+            ("(y..=9).len() == 1", "lenOf(iterInclusive(y, 9)) == 1"),
+            ("*b.start() == 1", "b.Start == 1"),
+            ("*b.end() == 1", "b.End == 1"),
         ];
         for (value, expected) in cases {
             let source = format!(
-                "const LOW: i32 = 3; struct S {{ a: i32 }} enum U {{ A = 2, B = 5 }}
-                fn f(c: bool, x: i32, r: &i32, m: &mut i32, s: &S, y: u8, k: char, f: f64, n: usize, v: &[u8], t: &str) -> bool {{
+                "const LOW: i32 = 3; struct S {{ a: i32, r: std::ops::Range<i32> }} enum U {{ A = 2, B = 5 }}
+                fn f(c: bool, x: i32, r: &i32, m: &mut i32, s: &S, y: u8, k: char, f: f64, n: usize, v: &[u8], t: &str,
+                    a: &std::ops::Range<i32>, b: std::ops::RangeInclusive<i32>, d: std::ops::RangeFrom<i32>, e: &mut std::ops::Range<i32>) -> bool {{
                     c && {value}
                 }}"
             );
@@ -216,6 +232,39 @@ mod tests {
                 return value >= start",
             ),
             (
+                "return h(x).contains(&g(x));",
+                "{
+                var value Range[int32] = H(x)
+                var value2 int32 = G(x)
+                return value2 >= value.Start && value2 < value.End
+                }",
+            ),
+            (
+                "return h(x).is_empty();",
+                "{
+                var value Range[int32] = H(x)
+                return !(value.Start < value.End)
+                }",
+            ),
+            (
+                "return p.contains(&x);",
+                "var start int32 = p.Start
+                var end int32 = p.End
+                return x >= start && x < end",
+            ),
+            (
+                "let mut r = x..5; return r.clone().contains(&{ r.end = 9; 7 });",
+                "var r Range[int32] = Range[int32]{Start: x, End: 5}
+                var start int32 = r.Start
+                var end int32 = r.End
+                var value int32
+                {
+                r.End = 9
+                value = 7
+                }
+                return value >= start && value < end",
+            ),
+            (
                 "while (1..5).contains(&next(&mut x)) {} return c;",
                 "for {
                 var value int32 = Next(&x)
@@ -229,8 +278,8 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "use std::collections::HashMap;
-                fn g(a: i32) -> i32 {{ a }} fn next(a: &mut i32) -> i32 {{ *a += 1; *a }}
-                fn f(c: bool, mut x: i32, v: &[i32], m: &HashMap<u8, u8>) -> bool {{ {body} }}"
+                fn g(a: i32) -> i32 {{ a }} fn h(a: i32) -> std::ops::Range<i32> {{ a..5 }} fn next(a: &mut i32) -> i32 {{ *a += 1; *a }}
+                fn f(c: bool, mut x: i32, v: &[i32], m: &HashMap<u8, u8>, p: Box<std::ops::Range<i32>>) -> bool {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

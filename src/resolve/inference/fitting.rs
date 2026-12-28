@@ -105,6 +105,11 @@ impl Inference<'_> {
             | (Inferred::Value(Value::Option(found)), Type::Option(ty))
             | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
             | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => slot(found, ty),
+            (Inferred::Value(Value::Range(found, end)), Type::Range(kind, ty))
+                if found == *kind =>
+            {
+                slot(end, ty)
+            }
             (Inferred::Value(Value::Result(first, second)), Type::Result(left, right))
             | (Inferred::Value(Value::HashMap(first, second)), Type::HashMap(left, right)) => {
                 slot(first, left).min(slot(second, right))
@@ -163,7 +168,11 @@ impl Inference<'_> {
             (Inferred::Reference(_), Clone | Copy) => return Fit::Yes,
             (Inferred::MutableReference(_), Clone | Copy)
             | (_, Calculated)
-            | (Inferred::Value(Value::String | Value::Box(_) | Value::Vec(_)), Copy)
+            | (
+                Inferred::Value(Value::String | Value::Box(_) | Value::Vec(_) | Value::Range(..)),
+                Copy,
+            )
+            | (Inferred::Value(Value::Range(..)), Ord | PartialOrd)
             | (Inferred::Value(Value::HashMap(..)), Copy | Hash | Ord | PartialOrd)
             | (Inferred::Value(Value::ExitCode), Eq | Hash | Ord | PartialOrd)
             | (Inferred::Value(Value::Float(_) | Value::OpenFloat(_)), Eq | Hash | Ord) => {
@@ -244,6 +253,15 @@ mod tests {
             ("", "Copy", "String", of_trait),
             ("", "Copy", "Vec<u8>", of_trait),
             ("", "Copy", "HashMap<u8, u8>", of_trait),
+            ("", "Copy", "Range<u8>", of_trait),
+            ("", "Clone", "Range<u8>", own),
+            ("", "PartialEq", "Range<f64>", own),
+            ("", "Eq", "Range<u8>", own),
+            ("", "Eq", "Range<f64>", of_trait),
+            ("", "Hash", "Range<char>", own),
+            ("", "Hash", "Range<f32>", of_trait),
+            ("", "Ord", "Range<u8>", of_trait),
+            ("", "PartialOrd", "Range<u8>", of_trait),
             ("", "Copy", "D", of_trait),
             ("", "Copy", "G<C>", own),
             ("", "Copy", "G<D>", of_trait),
@@ -391,10 +409,13 @@ mod tests {
             ("HashMap<u8, bool>, Y", "HashMap<u8, bool>, u8", own),
             ("HashMap<u8, bool>, Y", "HashMap<u8, u8>, u8", of_trait),
             ("HashMap<u8, bool>, Y", "HashMap<bool, bool>, u8", of_trait),
+            ("Range<u8>, Y", "Range<u8>, u8", own),
+            ("Range<u8>, Y", "Range<u16>, u8", of_trait),
+            ("Range<u8>, Y", "RangeInclusive<u8>, u8", of_trait),
         ];
         for (implemented, arguments, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap;
+                "use std::collections::HashMap; use std::ops::{{Range, RangeInclusive}};
                 struct C<X> {{ c: X }} struct G<X> {{ g: X }} trait N {{ fn n(&self); }}
                 struct P<X, Y> {{ a: X, b: Y }} trait U {{ fn f(&self); }}
                 impl<Y> P<{implemented}> {{ fn f(&self) {{}} }}

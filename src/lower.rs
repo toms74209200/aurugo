@@ -22,7 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::identity;
 
 use crate::go;
-use crate::library::{Back, Constructor, LastBy, Length, LibraryType, Shared, TupleSize};
+use crate::library::{
+    Back, Constructor, END, LastBy, Length, LibraryType, START, Shared, TupleSize,
+};
 use crate::lower::changes::{Changes, Moment};
 use crate::lower::conditions::form_of_matches;
 use crate::lower::derived::Support;
@@ -408,6 +410,9 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
             }
         }
         Type::Iterator(..) => go::Type::Named(item(named, written, &LibraryType::Iterator.name())),
+        Type::Range(kind, _) => {
+            go::Type::Named(item(named, written, &LibraryType::Range(*kind).name()))
+        }
     }
 }
 
@@ -415,7 +420,7 @@ fn item(named: Named<'_>, of: &Type, name: &ExportedName) -> go::Instance {
     let arguments = match of {
         Type::Defined(_, arguments) => arguments.iter().collect(),
         Type::Tuple(parts) => parts.iter().collect(),
-        Type::Iterator(item, _) => vec![item],
+        Type::Iterator(inside, _) | Type::Range(_, inside) => vec![inside],
         _ => Vec::new(),
     };
     let arguments = arguments.into_iter();
@@ -448,7 +453,8 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::HashMap(..)
         | Type::Unit
         | Type::Tuple(_)
-        | Type::Function { .. } => "value",
+        | Type::Function { .. }
+        | Type::Range(..) => "value",
     }
 }
 
@@ -732,7 +738,8 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Field {
             receiver: operand, ..
         }
-        | Kind::Iterated(_, operand) => form(operand),
+        | Kind::Iterated(_, operand)
+        | Kind::Ranged(_, operand) => form(operand),
         Kind::Consumed { iterator, consumer } => {
             let forms = consumer.arguments().iter().map(|argument| form(argument));
             forms.fold(form(iterator), Form::max)
@@ -762,7 +769,7 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
-        Kind::Counted { cut, .. } => {
+        Kind::Range(cut) | Kind::Counted { cut, .. } => {
             let forms = cut.ends().iter().map(|end| form(end));
             forms.fold(Form::Expression, Form::max)
         }
@@ -1554,6 +1561,17 @@ impl Lowering<'_, '_> {
                 });
                 Lifted { before, value }
             }
+            Kind::Range(cut) => {
+                let ends = cut.ends().iter().map(|end| &**end);
+                let (before, values) = self.operands(ends);
+                let name = LibraryType::Range(cut.kind()).name();
+                let item = item(self.support.named, &source.ty, &name);
+                let names = [START, END].map(ExportedName::from);
+                let fields = names.into_iter().zip(values).collect();
+                let value = go::Expr::Struct { item, fields };
+                Lifted { before, value }
+            }
+            Kind::Ranged(limit, range) => self.numbers_of(*limit, range),
             Kind::Counted { of, cut } => self.numbers(*of, cut),
             Kind::Within { cut, value } => self.within(cut, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
@@ -1954,7 +1972,7 @@ mod tests {
     use crate::library::TupleFunction;
     use crate::modules::ModuleId;
     use crate::parse::parse;
-    use crate::primitive::{Logical, Sign};
+    use crate::primitive::{Logical, RangeKind, Sign};
     use crate::program::{
         Block, ChangedBy, Checked, Condition, Control, Invoked, Let, Statement, Usage,
     };
@@ -2461,6 +2479,8 @@ mod tests {
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
         let iterator = Shared::Library(LibraryType::Iterator);
+        let kinds = [RangeKind::Excluded, RangeKind::Included];
+        let [range, inclusive] = kinds.map(|kind| Shared::Library(LibraryType::Range(kind)));
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
         let helpers = [HelperName::IterSlice, HelperName::SumIter];
         let [iter_slice, sum_iter] = helpers.map(Shared::Helper);
@@ -2643,6 +2663,31 @@ mod tests {
                     shared.chain([option, iterator, pair]).collect()
                 },
             ),
+            ("fn f() { let a = 0..Some(1).unwrap(); }", {
+                let unwrap_option = Shared::Helper(HelperName::UnwrapOption);
+                vec![option, range, unwrap_option]
+            }),
+            ("fn f() { ((0..1), true).0.sum::<u8>(); }", {
+                let helpers = [HelperName::IterRangeOf, HelperName::IterRange];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, pair, range, Shared::Integer, sum_iter];
+                shared.chain(types).collect()
+            }),
+            ("fn f() { ((0..=1), true).0.sum::<u8>(); }", {
+                let helpers = [HelperName::IterInclusiveOf, HelperName::IterInclusive];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, pair, inclusive, Shared::Integer, sum_iter];
+                shared.chain(types).collect()
+            }),
+            ("fn f(a: u8) { (0..=a).len(); }", {
+                let helpers = [HelperName::IterInclusive, HelperName::LenOf];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, Shared::Integer];
+                shared
+                    .chain(types)
+                    .chain([Shared::Length(Length::Inclusive)])
+                    .collect()
+            }),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -2703,6 +2748,97 @@ mod tests {
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(&format!("\t_ = {expected}\n")), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_range_value_then_returns_a_struct_with_its_ends_in_order() {
+        let cases = [
+            (
+                "let b = 1..a;",
+                "\tvar b Range[uint8] = Range[uint8]{Start: 1, End: a}\n",
+            ),
+            (
+                "let b = 'a'..='c';",
+                "\tvar b RangeInclusive[rune] = RangeInclusive[rune]{Start: 'a', End: 'c'}\n",
+            ),
+            (
+                "let b = a..;",
+                "\tvar b RangeFrom[uint8] = RangeFrom[uint8]{Start: a}\n",
+            ),
+            (
+                "let b = g(1)..if a == 1 { 2 } else { 3 };",
+                "\tvar value uint8 = G(1)
+\tvar value2 uint8
+\tif a == 1 {
+\t\tvalue2 = 2
+\t} else {
+\t\tvalue2 = 3
+\t}
+\tvar b Range[uint8] = Range[uint8]{Start: value, End: value2}
+",
+            ),
+            (
+                "let mut b = 1..a; b.end = 5;",
+                "\tvar b Range[uint8] = Range[uint8]{Start: 1, End: a}\n\t_ = b\n\tb.End = 5\n",
+            ),
+            (
+                "if (1..a) == (2..3) {}",
+                "\tif (Range[uint8]{Start: 1, End: a}) == (Range[uint8]{Start: 2, End: 3}) {\n",
+            ),
+            (
+                "let b = Some(1..a).unwrap();",
+                "\tvar b Range[uint8] = unwrapOption(Some(Range[uint8]{Start: 1, End: a}))\n",
+            ),
+        ];
+        for (body, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_range_that_acts_after_a_condition_then_returns_it_inside_the_branch() {
+        let cases = [
+            (
+                "c && { let q = t(r); q }.count() == 1",
+                "\tif c {
+\t\tvar value Range[uint8]
+\t\t{
+\t\t\tvar q Range[uint8] = T(r)
+\t\t\tvalue = q
+\t\t}
+\t\treturn countIter(iterRangeOf(value)) == 1
+\t} else {
+",
+            ),
+            (
+                "c && ({ let q = u(n); q }..3) == (0..3)",
+                "\tif c {
+\t\tvar value uint8
+\t\t{
+\t\t\tvar q uint8 = U(n)
+\t\t\tvalue = q
+\t\t}
+\t\treturn Range[uint8]{Start: value, End: 3} == Range[uint8]{Start: 0, End: 3}
+\t} else {
+",
+            ),
+        ];
+        for (value, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let source = format!(
+                "use std::ops::Range; fn t(a: Range<u8>) -> Range<u8> {{ a }} fn u(a: u8) -> u8 {{ a }}
+                fn f(c: bool, n: u8, r: Range<u8>) -> bool {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{file}");
         }
     }
 

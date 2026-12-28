@@ -14,6 +14,7 @@ use crate::program::{
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
+use crate::resolve::inference::ranges::{MethodOfRange, taken_whole};
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -156,16 +157,10 @@ impl<'a> Inference<'a> {
         let line = method.name.line;
         let name = method.name.text.as_str();
         let read_before = self.reads.len();
-        if let (syntax::Kind::Range(cut), "contains", [value]) = (&receiver.kind, name, arguments) {
-            if !method.arguments.is_empty() {
-                let construct = "type arguments of the method";
-                let name = name.to_string();
-                let reason = Reason::Meaning { construct, name };
-                return Err(Error { line, reason });
-            }
-            return Ok(self.within(cut, value)?.into());
-        }
-        let receiver = self.receiver(receiver)?;
+        let receiver = match (&receiver.kind, MethodOfRange::named(name)) {
+            (syntax::Kind::Range(_), None) => self.source(receiver)?.into(),
+            _ => self.receiver(receiver)?,
+        };
         let steps = self.unknowns.steps(receiver.expr().ty);
         let written_types = method.arguments.as_slice();
         if let ("as_ref" | "as_mut", [], [], boxes @ 1..) =
@@ -178,14 +173,6 @@ impl<'a> Inference<'a> {
                     _ => inference.borrow((line, name), inside)?,
                 };
                 Ok(borrowed.into())
-            });
-        }
-        if let (Value::Iterator(..), "by_ref", [], []) =
-            (steps.value, name, written_types, arguments)
-        {
-            let iterator = self.innermost(receiver.itself());
-            return self.on(line, iterator, |inference, iterator| {
-                Ok(inference.borrow((line, name), iterator)?.into())
             });
         }
         let written = self.method_by_name(line, &steps, name)?;
@@ -263,8 +250,10 @@ impl<'a> Inference<'a> {
             Error { line, reason }
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
-        if !method.arguments.is_empty() && !matches!(value, Value::Iterator(..)) {
-            return Err(unsupported("type arguments of the method"));
+        let of_range = MethodOfRange::named(&method.name.text);
+        match (method.arguments.as_slice(), value, of_range) {
+            ([], _, _) | (_, Value::Iterator(..), _) | (_, Value::Range(..), None) => {}
+            _ => return Err(unsupported("type arguments of the method")),
         }
         let changed = |inference: &mut Self, receiver| {
             let place = inference.changed_inside(receiver);
@@ -284,6 +273,9 @@ impl<'a> Inference<'a> {
         let (returned, kind) = match (value, method.name.text.as_str(), arguments) {
             (Value::Open(_), _, _) => {
                 return Err(unsupported("method of a value without a known type"));
+            }
+            (Value::Iterator(..), "by_ref", []) if method.arguments.is_empty() => {
+                return Ok(self.borrow((line, name), receiver)?.into());
             }
             (Value::Iterator(item, running), _, _) => {
                 let unasked = self.unasked(&layers, running);
@@ -447,6 +439,18 @@ impl<'a> Inference<'a> {
                 });
             }
             (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
+            (Value::Range(kind, end), name, _) => {
+                let Some(of_range) = of_range else {
+                    let by = (line, name);
+                    let range = (receiver, layers.as_slice());
+                    let (stays, numbers) = self.numbers_asked(by, range, (kind, end))?;
+                    let receiver = (numbers, Vec::new(), read_before);
+                    let evaluated = self.method_of(receiver, method, arguments, expected)?;
+                    return taken_whole(by, stays, evaluated);
+                };
+                let range = (receiver, (kind, end));
+                return self.method_of_range((line, of_range), range, arguments);
+            }
             (Value::Function(..), _, _) => return Err(unsupported("method of a closure")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),
             (Value::Option(inside), _, arguments) => {
@@ -726,7 +730,6 @@ impl<'a> Inference<'a> {
     pub(super) fn receiver(&mut self, source: &syntax::Expr) -> Result<Unsettled, Error> {
         let operand = match &source.kind {
             syntax::Kind::Dereference(operand) => operand,
-            syntax::Kind::Range(_) => return self.source(source).map(Unsettled::from),
             _ => return self.unsettled(source, None),
         };
         let operand = self.unsettled(operand, None)?;

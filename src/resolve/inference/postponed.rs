@@ -10,7 +10,6 @@ pub(super) enum Postponed {
     Key(Sought),
     Comparison(Comparison),
     Ordering { line: usize, ty: Inferred },
-    Within(WithinEnds),
     Calculation(Calculation),
     Borrow { line: usize, operand: Inferred },
     Shown { line: usize, ty: Inferred },
@@ -18,12 +17,6 @@ pub(super) enum Postponed {
     Total(Total, Gathered),
     Collected(Gathered),
     Extended(Extended),
-}
-
-pub(super) struct WithinEnds {
-    pub(super) line: usize,
-    pub(super) operator: String,
-    pub(super) ty: Inferred,
 }
 
 pub(super) struct Extended {
@@ -80,24 +73,6 @@ impl Inference<'_> {
             Postponed::Key(sought) => self.found_by(&sought),
             Postponed::Comparison(comparison) => self.comparison(comparison),
             Postponed::Ordering { line, ty } => self.ordering(line, ty),
-            Postponed::Within(WithinEnds { line, operator, ty }) => {
-                match self.unknowns.behind(ty) {
-                    (
-                        0,
-                        Value::Integer(_)
-                        | Value::OpenInteger(_)
-                        | Value::Float(_)
-                        | Value::OpenFloat(_)
-                        | Value::Char,
-                    ) => Ok(()),
-                    _ => {
-                        let construct = "range without numbers or chars";
-                        let name = operator;
-                        let reason = Reason::Meaning { construct, name };
-                        Err(Error { line, reason })
-                    }
-                }
-            }
             Postponed::Calculation(calculation) => self.calculation(calculation),
             Postponed::Borrow { line, operand } => match self.unknowns.behind(operand) {
                 (0, _) => Ok(()),
@@ -164,9 +139,7 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
-            Postponed::Ordering { ty, .. } | Postponed::Within(WithinEnds { ty, .. }) => {
-                is_open(*ty)
-            }
+            Postponed::Ordering { ty, .. } => is_open(*ty),
             Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => {
                 matches!(self.unknowns.steps(*ty).value, Value::Open(_))
             }
@@ -205,7 +178,6 @@ impl Inference<'_> {
             Postponed::Key(_)
             | Postponed::Comparison(_)
             | Postponed::Ordering { .. }
-            | Postponed::Within(_)
             | Postponed::Borrow { .. }
             | Postponed::Shown { .. }
             | Postponed::Precise { .. }
@@ -338,7 +310,11 @@ impl Inference<'_> {
                 return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
             Value::Slice(_) => "[_]",
-            Value::HashMap(..) | Value::Object(_) | Value::Function(..) | Value::Iterator(..) => {
+            Value::HashMap(..)
+            | Value::Object(_)
+            | Value::Function(..)
+            | Value::Iterator(..)
+            | Value::Range(..) => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }
@@ -585,6 +561,7 @@ mod tests {
             ("(1, b) < (1, b)", "true", refused("ordering of", "bool")),
             ("((b,),) >= ((b,),)", "p", refused("ordering of", "T")),
             ("b < b", "()", refused("ordering of", "()")),
+            ("b < b", "(1..2)", Reason::Types),
             ("b < b", "Box::new(n)", refused("ordering of", "Box")),
             ("b == s", "true", Reason::Types),
             ("format!(\"{b}\")", "Box::new(p)", Reason::Types),

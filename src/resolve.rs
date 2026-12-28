@@ -21,7 +21,7 @@ use crate::error::{Error, Reason};
 use crate::library::LibraryType;
 use crate::modules::{ModuleId, Modules};
 use crate::names::ExportedName;
-use crate::primitive::{Ability, Derived, Float, Integer, Units};
+use crate::primitive::{Ability, Derived, Float, Integer, RangeKind, Units};
 use crate::program::{
     ByHand, Constant, Content, Debugged, Definition, DerivedMethod, Function, FunctionId, Held,
     Holder, Interface, InterfaceMethod, NamedConstant, Need, Needed, ParameterId, ParameterName,
@@ -71,6 +71,7 @@ impl From<ParameterId> for WrittenParameter {
 
 trait Omittable: From<ParameterId> {
     fn omitted(line: usize) -> Result<Self, Error>;
+    fn named(&self) -> Option<ParameterId>;
 }
 
 impl Omittable for ParameterId {
@@ -80,11 +81,22 @@ impl Omittable for ParameterId {
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
     }
+
+    fn named(&self) -> Option<ParameterId> {
+        Some(*self)
+    }
 }
 
 impl Omittable for WrittenParameter {
     fn omitted(_line: usize) -> Result<Self, Error> {
         Ok(WrittenParameter::Omitted)
+    }
+
+    fn named(&self) -> Option<ParameterId> {
+        match self {
+            WrittenParameter::Named(id) => Some(*id),
+            WrittenParameter::Omitted => None,
+        }
     }
 }
 
@@ -1665,7 +1677,8 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Slice(_)
         | Type::HashMap(..)
         | Type::Function { .. }
-        | Type::Iterator(..) => Vec::new(),
+        | Type::Iterator(..)
+        | Type::Range(..) => Vec::new(),
     }
 }
 
@@ -1692,7 +1705,8 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::Slice(_)
         | Type::HashMap(..)
         | Type::Function { .. }
-        | Type::Iterator(..) => Vec::new(),
+        | Type::Iterator(..)
+        | Type::Range(..) => Vec::new(),
     }
 }
 
@@ -1896,11 +1910,24 @@ fn type_of_item<P: Omittable>(
                 _ => Type::HashMap(first, second),
             }
         }
+        (_, _, [end]) if let Some(kind) = RangeKind::named(library) => {
+            let range = range_to(kind, argument(end)?);
+            range.ok_or_else(|| unsupported("type argument of"))?
+        }
         ("bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap", _, _)
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
         _ => return Ok(None),
     };
     Ok(Some(found))
+}
+
+fn range_to<P: Omittable>(kind: RangeKind, end: Rc<Type<P>>) -> Option<Type<P>> {
+    match &*end {
+        Type::Integer(_) | Type::Float(_) | Type::Char => {}
+        Type::Parameter(parameter) if parameter.named().is_none() => {}
+        _ => return None,
+    }
+    Some(Type::Range(kind, end))
 }
 
 fn integer(name: &str) -> Option<Integer> {
@@ -2687,6 +2714,7 @@ mod tests {
             "enum Result { Ok, Err } fn f(a: Result) -> bool { match a { Result::Ok => true, _ => false } }",
             "fn Some(a: u8) -> bool { true } fn f() -> bool { Some(1) }",
             "enum Option { Some, None } fn f() -> Result<u8, u8> { Ok(1) }",
+            "struct Range { a: u8 } fn f(a: Range) -> u8 { for b in 0..a.a {} a.a }",
         ] {
             let program = resolve(&parse(0, source).unwrap().items.into());
             assert!(program.is_ok(), "{source}: {program:?}");
@@ -4359,6 +4387,11 @@ mod tests {
                 "struct Option {} fn f() -> bool { None == Some(1u8) }",
                 "second item named in Go",
                 "Option",
+            ),
+            (
+                "struct Range {} fn f() -> bool { (1..2) == (2..3) }",
+                "second item named in Go",
+                "Range",
             ),
             (
                 "fn ok(a: Result<u8, u8>) -> bool { true }",

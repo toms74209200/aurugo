@@ -1899,27 +1899,6 @@ mod tests {
     }
 
     #[test]
-    fn when_evaluated_with_range_then_returns_error_with_its_line() {
-        let cases = [
-            ("let b =\n0..3;", ".."),
-            ("let b =\n0..=a;", "..="),
-            ("g(\n0..a);", ".."),
-            ("{\n0..a}.map(|b| b);", ".."),
-            ("Some(\n0..a);", ".."),
-            ("for b in &(\n0..a) {}", ".."),
-        ];
-        for (body, name) in cases {
-            let source = format!("fn g(a: u8) {{}} fn f(a: u8) {{ {body} }}");
-            let construct = "range as a value";
-            let name = name.to_string();
-            let reason = Reason::Meaning { construct, name };
-            let expected = Err(Error { line: 2, reason });
-            let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found, expected, "{body}");
-        }
-    }
-
-    #[test]
     fn when_looping_with_two_types_in_a_range_then_returns_the_line_of_the_bound() {
         let cases = [
             ("1u8..\n2u16", 2),

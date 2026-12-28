@@ -15,7 +15,7 @@ use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
     Ability, Arithmetic, Counting, Cut, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
-    Padding, Presentation, Range, Sign, Stream, Units, Width,
+    Padding, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -351,6 +351,7 @@ pub(crate) enum Type<P = ParameterId> {
         effect: Effect,
     },
     Iterator(Rc<Type<P>>, Effect),
+    Range(RangeKind, Rc<Type<P>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -403,7 +404,8 @@ impl<P> Type<P> {
             | Type::Option(inside)
             | Type::Vec(inside)
             | Type::Slice(inside)
-            | Type::Iterator(inside, _) => vec![inside],
+            | Type::Iterator(inside, _)
+            | Type::Range(_, inside) => vec![inside],
             Type::Result(first, second) | Type::HashMap(first, second) => vec![first, second],
         }
     }
@@ -441,6 +443,7 @@ impl<P> Type<P> {
             Type::Result(value, error) => Type::Result(given(value), given(error)),
             Type::HashMap(key, value) => Type::HashMap(given(key), given(value)),
             Type::Iterator(item, effect) => Type::Iterator(given(item), *effect),
+            Type::Range(kind, end) => Type::Range(*kind, given(end)),
         }
     }
 
@@ -471,6 +474,7 @@ impl Type {
             Type::Result(..) => vec![LibraryType::Result],
             Type::Tuple(parts) => vec![LibraryType::Tuple(TupleSize::of(parts))],
             Type::Iterator(..) => vec![LibraryType::Iterator, LibraryType::Option],
+            Type::Range(kind, _) => vec![LibraryType::Range(*kind)],
             _ => Vec::new(),
         });
         let inside = self.inside_of().into_iter();
@@ -941,6 +945,8 @@ pub(crate) enum Kind<T, I = Integer> {
     Closure(Closure<T, I>),
     Arguments,
     Iterated(Walk, Box<Expr<T, I>>),
+    Range(Cut<Box<Expr<T, I>>>),
+    Ranged(Limit, Box<Expr<T, I>>),
     Counted {
         of: Counted<I>,
         cut: Cut<Box<Expr<T, I>>>,
@@ -993,6 +999,7 @@ pub(crate) enum InTurn {
     Iterator,
     Elements,
     Option,
+    Range(Limit),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1029,11 +1036,40 @@ impl<A> Adapter<A> {
 
 pub(crate) type Consumer<A> = Method<ConsumerAlone, ConsumerWith, ConsumerWithTwo, A>;
 
+pub(crate) enum Leaves {
+    Nothing,
+    Rest,
+}
+
+impl<A> Method<ConsumerAlone, ConsumerWith, ConsumerWithTwo, A> {
+    pub(crate) fn leaves(&self) -> Leaves {
+        match self {
+            Method::Alone(
+                ConsumerAlone::Next | ConsumerAlone::NextBack(_) | ConsumerAlone::Len,
+            )
+            | Method::With(
+                ConsumerWith::Nth | ConsumerWith::Seeking(_) | ConsumerWith::Rposition,
+                _,
+            ) => Leaves::Rest,
+            Method::Alone(
+                ConsumerAlone::Count
+                | ConsumerAlone::Last
+                | ConsumerAlone::Extreme(_)
+                | ConsumerAlone::Total(_)
+                | ConsumerAlone::Collect,
+            )
+            | Method::With(ConsumerWith::ForEach | ConsumerWith::ExtremeByKey(_), _)
+            | Method::WithTwo(ConsumerWithTwo::Fold, _) => Leaves::Nothing,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ConsumerAlone {
     Next,
     NextBack(LastBy),
     Count,
+    Len,
     Last,
     Extreme(Extreme),
     Total(Total),
@@ -2151,7 +2187,8 @@ impl<T, I> Expr<T, I> {
                 receiver: operand, ..
             }
             | Kind::Try { operand, .. }
-            | Kind::Iterated(_, operand) => operand.fold(found, add),
+            | Kind::Iterated(_, operand)
+            | Kind::Ranged(_, operand) => operand.fold(found, add),
             Kind::Consumed { iterator, consumer } => {
                 let arguments = consumer.arguments().iter();
                 arguments.fold(iterator.fold(found, add), |found, argument| {
@@ -2180,7 +2217,7 @@ impl<T, I> Expr<T, I> {
                 value: left,
                 count: right,
             } => right.fold(left.fold(found, add), add),
-            Kind::Counted { cut, .. } => {
+            Kind::Range(cut) | Kind::Counted { cut, .. } => {
                 let ends = cut.ends().iter();
                 ends.fold(found, |found, end| end.fold(found, add))
             }
@@ -2458,6 +2495,10 @@ impl<T, I> Expr<T, I> {
             Kind::Iterated(walk, source) => {
                 Kind::Iterated(walk, Box::new(source.map(ty, integer, read)))
             }
+            Kind::Ranged(limit, range) => {
+                Kind::Ranged(limit, Box::new(range.map(ty, integer, read)))
+            }
+            Kind::Range(cut) => Kind::Range(cut.map(|end| Box::new(end.map(ty, integer, read)))),
             Kind::Counted { of, cut } => Kind::Counted {
                 of: match of {
                     Counted::Integers(of) => Counted::Integers(integer(of)),
@@ -2544,6 +2585,10 @@ mod tests {
             (Type::Option(second()), Type::Option(char())),
             (Type::Vec(first()), Type::Vec(bool())),
             (Type::Slice(second()), Type::Slice(char())),
+            (
+                Type::Range(RangeKind::Included, second()),
+                Type::Range(RangeKind::Included, char()),
+            ),
             (
                 Type::Iterator(first(), Effect::Outside),
                 Type::Iterator(bool(), Effect::Outside),

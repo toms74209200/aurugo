@@ -204,7 +204,7 @@ impl AtEnd {
             lender: self.lender,
             one_by_one: match in_turn {
                 InTurn::Option => self.one_by_one.flattened_options(),
-                InTurn::Iterator | InTurn::Elements => {
+                InTurn::Iterator | InTurn::Elements | InTurn::Range(_) => {
                     self.one_by_one.flattened(self.after, inner.one_by_one)
                 }
             },

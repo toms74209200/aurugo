@@ -720,6 +720,14 @@ mod tests {
                 "{a:?}: {a}",
                 r#"fmt.Sprintf("%s: %s", debugString(a, debugFormat{}), a)"#,
             ),
+            (
+                "{g:?}",
+                "debugRanges(debugInteger[uint8])(g, debugFormat{})",
+            ),
+            (
+                "{g:05?}",
+                "debugRanges(debugInteger[uint8])(g, debugFormat{hasZeros: true, width: 5})",
+            ),
             ("{e:?}", "(*e).debug(debugFormat{})"),
             ("{e:#?}", "(*e).debug(debugFormat{isIndented: true})"),
             ("{e:5?}", "(*e).debug(debugFormat{width: 5})"),
@@ -740,7 +748,7 @@ mod tests {
         for (text, expected) in cases {
             let source = format!(
                 "#[derive(Debug)] struct S {{}}
-                fn f(a: &str, b: u8, c: bool, d: usize, e: &Box<S>) -> String {{ format!(\"{text}\") }}"
+                fn f(a: &str, b: u8, c: bool, d: usize, e: &Box<S>, g: std::ops::Range<u8>) -> String {{ format!(\"{text}\") }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -796,6 +804,21 @@ mod tests {
                     HelperName::DebugValues,
                     HelperName::DebugUnit,
                 ],
+            ),
+            (
+                "std::ops::Range<u8>",
+                "?",
+                vec![HelperName::DebugRanges, HelperName::DebugInteger],
+            ),
+            (
+                "std::ops::RangeInclusive<u8>",
+                "?",
+                vec![HelperName::DebugInclusiveRanges, HelperName::DebugInteger],
+            ),
+            (
+                "std::ops::RangeFrom<u8>",
+                "?",
+                vec![HelperName::DebugRangesFrom, HelperName::DebugInteger],
             ),
         ];
         for (ty, form, expected) in cases {

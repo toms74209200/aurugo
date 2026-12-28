@@ -21,6 +21,7 @@ mod unsettled;
 mod vectors;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::{CharOrByte, constant_of_char};
@@ -48,6 +49,7 @@ use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::iterators::{AskedLess, CloneRun};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
+use crate::resolve::inference::ranges::{end_of_range, field_of_range, without_numbers};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -55,13 +57,13 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots,
-    Unknown, Unknowns, Unsolved, Value, Within,
+    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, Slots,
+    TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
     Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Types, Variant,
-    WrittenParameter, float, integer, ty, type_of_item,
+    WrittenParameter, float, integer, range_to, ty, type_of_item,
 };
 use crate::syntax;
 use crate::texts::Alone;
@@ -565,6 +567,11 @@ pub(super) fn function<'a>(
         let misfit = context.misfit(&demand.constraint, &ty)?;
         Some(misfit.at(demand.line))
     });
+    let mut ranges = inference.unknowns.ranges.iter();
+    ranges.try_for_each(|RangeEnds { line, kind, ty }| {
+        let range = range_to(*kind, Rc::new(solution.ty(*ty)));
+        range.map(drop).ok_or_else(|| without_numbers(*line, *kind))
+    })?;
     let mentions = inference.unknowns.mentions.iter();
     let misfit = misfit.or_else(|| {
         mentions.clone().find_map(|mention| {
@@ -2127,6 +2134,13 @@ impl<'a> Inference<'a> {
                         None => self.expr(operand, expected)?,
                     },
                 };
+                if let Inferred::Value(Value::Slice(_) | Value::Str) =
+                    self.unknowns.found(operand.ty)
+                {
+                    let Expr { ty, kind } = operand;
+                    let ty = self.unknowns.reference(line, ty);
+                    return Ok(Expr { ty, kind });
+                }
                 self.asked(Postponed::Borrow {
                     line,
                     operand: operand.ty,
@@ -2182,6 +2196,7 @@ impl<'a> Inference<'a> {
                     | Value::Tuple(_)
                     | Value::Function(..)
                     | Value::Iterator(..)
+                    | Value::Range(..)
                     | Value::Open(_) => mistyped(),
                 }
             }
@@ -2276,7 +2291,7 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty: bool, kind })
             }
-            syntax::Kind::Range(cut) => unsupported("range as a value", &cut.operator()),
+            syntax::Kind::Range(cut) => self.range_value(cut),
             syntax::Kind::Path { path, fields }
                 if self.called_local(path, fields).is_none()
                     && self.called_function(path, fields).is_none() =>
@@ -2321,23 +2336,17 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Index { receiver, index } => {
                 let receiver = self.unsettled(receiver, None)?;
-                let receiver = Box::new(self.innermost(receiver.itself()));
+                let receiver = self.innermost(receiver.itself());
                 let (_, value) = self.unknowns.behind(receiver.ty);
-                let (lookup, element, sought) = match value {
-                    Value::Vec(element) | Value::Slice(element) => {
-                        let sought = self.typed(index, Inferred::Value(Value::USIZE))?;
-                        (Lookup::Element, element, sought)
-                    }
-                    Value::HashMap(key, value) => (Lookup::Entry, value, self.key(index, key)?),
-                    _ => return mistyped(),
+                let Value::HashMap(key, value) = value else {
+                    return self.at(line, (receiver, value), index);
                 };
-                let sought = Box::new(sought);
                 let kind = Kind::Lookup {
-                    lookup,
-                    receiver,
-                    sought,
+                    lookup: Lookup::Entry,
+                    receiver: Box::new(receiver),
+                    sought: Box::new(self.key(index, key)?),
                 };
-                let ty = Inferred::Value(Value::Open(element));
+                let ty = Inferred::Value(Value::Open(value));
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Part { receiver, extent } => self.part(line, receiver, extent),
@@ -2379,6 +2388,13 @@ impl<'a> Inference<'a> {
                     Value::Unit => "field of a tuple",
                     Value::Function(..) => "field of a closure",
                     Value::Iterator(..) => "field of an iterator",
+                    Value::Range(kind, end) => {
+                        if let Some(field) = end_of_range(kind, &field.text) {
+                            let ty = Inferred::Value(Value::Open(end));
+                            return Ok(field_of_range(receiver, field, ty));
+                        }
+                        "field of a range"
+                    }
                     Value::Tuple(parts) => {
                         let found = positions(parts)
                             .into_iter()

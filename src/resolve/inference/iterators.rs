@@ -4,10 +4,10 @@ use crate::at_least_one::AtLeastOne;
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::method::Method;
-use crate::primitive::{Derived, Extreme};
+use crate::primitive::{Derived, Extreme, Limit, RangeKind};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
+    Counted, Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
 use crate::resolve::at_end::{Asks, AtEnd, Passed};
 use crate::resolve::from_end::{Follows, FromEnd, Order};
@@ -275,7 +275,9 @@ impl Inference<'_> {
                 .into());
             }
             ("rev", [], []) => return Ok((*iterator).into()),
-            ("into_iter", [], []) if let Kind::Counted { .. } = iterator.kind => {
+            ("into_iter", [], [])
+                if let Kind::Counted { .. } | Kind::Ranged(..) = iterator.kind =>
+            {
                 return Ok((*iterator).into());
             }
             ("enumerate", [], []) => {
@@ -540,7 +542,7 @@ impl Inference<'_> {
             }
             _ => {
                 let construct = match iterator.kind {
-                    Kind::Counted { .. } => "method of a range",
+                    Kind::Counted { .. } | Kind::Ranged(..) => "method of a range",
                     _ => "method of an iterator",
                 };
                 let name = name.to_string();
@@ -839,7 +841,10 @@ impl Inference<'_> {
             in_turn,
             item: inside,
             asking: inner,
-        } = self.given_in_turn(by, item)?;
+        } = match self.unknowns.behind(item) {
+            (0, Value::Range(kind, end)) => self.numbers_in_turn(by, (kind, end))?,
+            _ => self.given_in_turn(by, item)?,
+        };
         let made_of = [source.ty];
         let (source, asking) = match (asking.fused, asking.is_heard_after_end()) {
             (Fused::ByType, _) => (source, asking),
@@ -878,6 +883,31 @@ impl Inference<'_> {
                 iterator: Box::new(source),
                 adapter: Adapter::Alone(AdapterAlone::Flatten(in_turn)),
             },
+        })
+    }
+
+    fn numbers_in_turn(
+        &mut self,
+        (line, by): (usize, &str),
+        (kind, end): (RangeKind, Slot),
+    ) -> Result<GivenInTurn, Error> {
+        let item = Inferred::Value(Value::Open(end));
+        let of = self.counted_by(line, item, kind.operator())?;
+        let limit = match (of, kind) {
+            (Counted::Integers(_), RangeKind::Excluded) => Ok(Limit::Excluded),
+            (Counted::Integers(_), RangeKind::Included) => Ok(Limit::Included),
+            (Counted::Integers(_), RangeKind::From) => Err("ranges without an end in turn in"),
+            (Counted::Chars, _) => Err("ranges of chars in turn in"),
+        };
+        let limit = limit.map_err(|construct| {
+            let name = by.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })?;
+        Ok(GivenInTurn {
+            in_turn: InTurn::Range(limit),
+            item,
+            asking: Way::Ranged.into(),
         })
     }
 
