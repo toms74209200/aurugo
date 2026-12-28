@@ -797,6 +797,21 @@ mod tests {
                     HelperName::DebugUnit,
                 ],
             ),
+            (
+                "std::ops::Range<u8>",
+                "?",
+                vec![HelperName::DebugRanges, HelperName::DebugInteger],
+            ),
+            (
+                "std::ops::RangeInclusive<u8>",
+                "?",
+                vec![HelperName::DebugInclusiveRanges, HelperName::DebugInteger],
+            ),
+            (
+                "std::ops::RangeFrom<u8>",
+                "?",
+                vec![HelperName::DebugRangesFrom, HelperName::DebugInteger],
+            ),
         ];
         for (ty, form, expected) in cases {
             let source = format!("fn f(a: {ty}) -> String {{ format!(\"{{a:{form}}}\") }}");

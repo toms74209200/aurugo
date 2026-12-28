@@ -385,6 +385,9 @@ names_of_go!(
         DebugSlices "debugSlices",
         DebugMaps "debugMaps",
         DebugBoxes "debugBoxes",
+        DebugRanges "debugRanges",
+        DebugInclusiveRanges "debugInclusiveRanges",
+        DebugRangesFrom "debugRangesFrom",
         EscapeChar "escapeChar",
         EscapedRunes "escapedRunes",
         Same "same",
@@ -624,6 +627,9 @@ impl HelperName {
             | HelperName::DebugSlices
             | HelperName::DebugMaps
             | HelperName::DebugBoxes
+            | HelperName::DebugRanges
+            | HelperName::DebugInclusiveRanges
+            | HelperName::DebugRangesFrom
             | HelperName::EscapeChar
             | HelperName::EscapedRunes
             | HelperName::Same
@@ -707,6 +713,9 @@ impl HelperName {
             | HelperName::DebugSlices
             | HelperName::DebugMaps
             | HelperName::DebugBoxes
+            | HelperName::DebugRanges
+            | HelperName::DebugInclusiveRanges
+            | HelperName::DebugRangesFrom
             | HelperName::UnwrapResult
             | HelperName::ExpectResult
             | HelperName::UnwrapErr

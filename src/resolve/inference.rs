@@ -48,6 +48,7 @@ use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::iterators::{AskedLess, CloneRun};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
+use crate::resolve::inference::ranges::{end_of_range, field_of_range};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -55,13 +56,13 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, Slot, Slots, TupleSlots,
-    Unknown, Unknowns, Unsolved, Value, Within,
+    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, Slots,
+    TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
     Header, Implementor, Inside, Items, Method, Own, Owner, PathTarget, Signature, Types, Variant,
-    WrittenParameter, float, integer, ty, type_of_item,
+    WrittenParameter, float, integer, is_end_of_range, ty, type_of_item,
 };
 use crate::syntax;
 use crate::texts::Alone;
@@ -565,6 +566,17 @@ pub(super) fn function<'a>(
         let misfit = context.misfit(&demand.constraint, &ty)?;
         Some(misfit.at(demand.line))
     });
+    let mut ranges = inference.unknowns.ranges.iter();
+    let refused = ranges.find_map(|RangeEnds { line, kind, ty }| {
+        let construct = "type argument of";
+        let name = kind.name().to_string();
+        let reason = Reason::Meaning { construct, name };
+        let line = *line;
+        (!is_end_of_range(&solution.ty(*ty))).then_some(Error { line, reason })
+    });
+    if let Some(refused) = refused {
+        return Err(refused);
+    }
     let mentions = inference.unknowns.mentions.iter();
     let misfit = misfit.or_else(|| {
         mentions.clone().find_map(|mention| {
@@ -2182,6 +2194,7 @@ impl<'a> Inference<'a> {
                     | Value::Tuple(_)
                     | Value::Function(..)
                     | Value::Iterator(..)
+                    | Value::Range(..)
                     | Value::Open(_) => mistyped(),
                 }
             }
@@ -2276,7 +2289,7 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty: bool, kind })
             }
-            syntax::Kind::Range(cut) => unsupported("range as a value", &cut.operator()),
+            syntax::Kind::Range(cut) => self.range_value(line, cut, expected),
             syntax::Kind::Path { path, fields }
                 if self.called_local(path, fields).is_none()
                     && self.called_function(path, fields).is_none() =>
@@ -2379,6 +2392,13 @@ impl<'a> Inference<'a> {
                     Value::Unit => "field of a tuple",
                     Value::Function(..) => "field of a closure",
                     Value::Iterator(..) => "field of an iterator",
+                    Value::Range(kind, end) => {
+                        if let Some(field) = end_of_range(kind, &field.text) {
+                            let ty = Inferred::Value(Value::Open(end));
+                            return Ok(field_of_range(receiver, field, ty));
+                        }
+                        "field of a range"
+                    }
                     Value::Tuple(parts) => {
                         let found = positions(parts)
                             .into_iter()

@@ -62,7 +62,8 @@ fn in_rust(
         | Type::Slice(_)
         | Type::HashMap(..)
         | Type::Function { .. }
-        | Type::Iterator(..) => InRust::Some,
+        | Type::Iterator(..)
+        | Type::Range(..) => InRust::Some,
         Type::Unit => InRust::None,
         Type::Parameter(id) => parameters(*id),
         Type::Tuple(parts) => of_all(parts.iter().map(|part| size(part))),
@@ -104,7 +105,8 @@ fn in_go(definitions: &[Definition], of: &Type, parameters: &dyn Fn(ParameterId)
         | Type::Slice(_)
         | Type::HashMap(..)
         | Type::Function { .. }
-        | Type::Iterator(..) => InGo::Some,
+        | Type::Iterator(..)
+        | Type::Range(..) => InGo::Some,
         Type::Unit => InGo::None,
         Type::Parameter(id) => parameters(*id),
         Type::Reference(to) => size(to),
@@ -179,6 +181,7 @@ mod tests {
             ("Box<()>", made),
             ("Vec<()>", made),
             ("HashMap<u8, ()>", made),
+            ("std::ops::Range<u8>", made),
             ("()", without_limit),
             ("Unit", without_limit),
             ("((), Unit)", without_limit),

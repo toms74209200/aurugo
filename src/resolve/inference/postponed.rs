@@ -338,7 +338,11 @@ impl Inference<'_> {
                 return parts.try_for_each(|ty| self.asked(Postponed::Ordering { line, ty }));
             }
             Value::Slice(_) => "[_]",
-            Value::HashMap(..) | Value::Object(_) | Value::Function(..) | Value::Iterator(..) => {
+            Value::HashMap(..)
+            | Value::Object(_)
+            | Value::Function(..)
+            | Value::Iterator(..)
+            | Value::Range(..) => {
                 let reason = Reason::Types;
                 return Err(Error { line, reason });
             }
@@ -585,6 +589,7 @@ mod tests {
             ("(1, b) < (1, b)", "true", refused("ordering of", "bool")),
             ("((b,),) >= ((b,),)", "p", refused("ordering of", "T")),
             ("b < b", "()", refused("ordering of", "()")),
+            ("b < b", "(1..2)", Reason::Types),
             ("b < b", "Box::new(n)", refused("ordering of", "Box")),
             ("b == s", "true", Reason::Types),
             ("format!(\"{b}\")", "Box::new(p)", Reason::Types),

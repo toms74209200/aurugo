@@ -436,6 +436,7 @@ impl Context<'_> {
             Type::Tuple(parts) => written_tuple(parts.iter().count()),
             Type::Function { .. } => "closure".to_string(),
             Type::Iterator(..) => "Iterator".to_string(),
+            Type::Range(kind, _) => kind.name().to_string(),
         }
     }
 
@@ -549,7 +550,8 @@ impl Context<'_> {
             | Type::Option(_)
             | Type::Result(..)
             | Type::Unit
-            | Type::Tuple(_) => true,
+            | Type::Tuple(_)
+            | Type::Range(..) => true,
             Type::Defined(id, _) => {
                 !self.sharing.when_cloned.contains(id) && !self.sharing.when_compared.contains(id)
             }

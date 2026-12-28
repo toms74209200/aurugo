@@ -1,6 +1,8 @@
 use crate::error::{Error, Reason};
-use crate::primitive::{Cut, Limit};
-use crate::program::{Counted, Expr, Kind};
+use crate::library::{END, START};
+use crate::names::ExportedName;
+use crate::primitive::{Cut, Limit, RangeKind};
+use crate::program::{Counted, Expr, Kind, Storage, StoredField};
 use crate::resolve::at_end::AtEnd;
 use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::postponed::{Postponed, WithinEnds};
@@ -8,6 +10,25 @@ use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unending::{Start, Unending};
 use crate::resolve::unknowns::{Asking, Inferred, Origin, Unknown, Value, Way};
 use crate::syntax;
+
+pub(super) fn end_of_range(kind: RangeKind, field: &str) -> Option<&'static str> {
+    match (kind, field) {
+        (RangeKind::From | RangeKind::Excluded, "start") => Some(START),
+        (RangeKind::Excluded, "end") => Some(END),
+        _ => None,
+    }
+}
+
+pub(super) fn field_of_range(range: OpenExpr, field: &str, ty: Inferred) -> OpenExpr {
+    let kind = Kind::Field {
+        receiver: Box::new(range),
+        field: StoredField {
+            name: ExportedName::from(field),
+            storage: Storage::Direct,
+        },
+    };
+    Expr { ty, kind }
+}
 
 impl Inference<'_> {
     fn counted_by(
@@ -28,6 +49,36 @@ impl Inference<'_> {
         let name = operator;
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
+    }
+
+    pub(super) fn range_value(
+        &mut self,
+        line: usize,
+        cut: &Cut<Box<syntax::Expr>>,
+        expected: Option<Inferred>,
+    ) -> Result<OpenExpr, Error> {
+        let kind = cut.kind();
+        let expected = expected.and_then(|ty| match self.unknowns.found(ty) {
+            Inferred::Value(Value::Range(found, end)) if found == kind => {
+                Some(Inferred::Value(Value::Open(end)))
+            }
+            _ => None,
+        });
+        let (Cut::From(start) | Cut::Between([start, _], _)) = cut;
+        let start = match expected {
+            Some(ty) => self.typed(start, ty)?,
+            None => self.expr(start, None)?,
+        };
+        let ty = self.unknowns.range(line, kind, start.ty);
+        let cut = match cut {
+            Cut::From(_) => Cut::From(start),
+            Cut::Between([_, end], limit) => {
+                let end = self.typed(end, start.ty)?;
+                Cut::Between([start, end], *limit)
+            }
+        };
+        let kind = Kind::Range(cut.map(Box::new));
+        Ok(Expr { ty, kind })
     }
 
     pub(super) fn counted(
@@ -102,10 +153,115 @@ impl Inference<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::{Error, Reason};
     use crate::parse::parse;
+    use crate::primitive::RangeKind;
     use crate::program::Type;
     use crate::resolve::{Integer, resolve};
+
+    #[test]
+    fn when_range_value_with_ends_then_returns_them_with_one_type() {
+        let (byte, int, long) = (Integer::U8, Integer::I32, Integer::U64);
+        let cases = [
+            ("let b = 0..3;", RangeKind::Excluded, int),
+            ("let b = 0..=3;", RangeKind::Included, int),
+            ("let b = 0..;", RangeKind::From, int),
+            ("let b = 0..a;", RangeKind::Excluded, byte),
+            ("let b = a..=9;", RangeKind::Included, byte),
+            ("let b = 0..3; g(b.start);", RangeKind::Excluded, long),
+            ("let b = 0..3; g(b.end);", RangeKind::Excluded, long),
+            ("let b = 0..; g(b.start);", RangeKind::From, long),
+            ("let b = 0..3; b == (0..n);", RangeKind::Excluded, long),
+            (
+                "let b: RangeInclusive<u64> = 0..=3;",
+                RangeKind::Included,
+                long,
+            ),
+            ("let b: Range<_> = 0..n;", RangeKind::Excluded, long),
+            (
+                "let c: Range<_> = 0..3; let b = c; h(b);",
+                RangeKind::Excluded,
+                long,
+            ),
+            (
+                "let c = |c, d| c..d; let b = c(0, n);",
+                RangeKind::Excluded,
+                long,
+            ),
+        ];
+        for (body, kind, end) in cases {
+            let source = format!(
+                "use std::ops::{{Range, RangeInclusive}}; fn g(a: u64) {{}} fn h(a: Range<u64>) {{}}
+                fn f(a: u8, n: u64) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[2].locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            let expected = Type::Range(kind, Rc::new(Type::Integer(end)));
+            assert_eq!(found.ty, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_range_value_with_each_type_then_returns_error_except_for_numbers_and_chars() {
+        let cases = [
+            ("u8", None),
+            ("f32", None),
+            ("char", None),
+            ("bool", Some("Range")),
+            ("&u8", Some("Range")),
+            ("String", Some("Range")),
+            ("(u8, u8)", Some("Range")),
+            ("Range<u8>", Some("Range")),
+            ("T", Some("Range")),
+        ];
+        for (ty, name) in cases {
+            for source in [
+                format!("fn f<T>(a: {ty}, b: {ty}) {{ let c =\na..b; }}"),
+                format!("fn f<T>(a:\nRange<{ty}>) {{}}"),
+            ] {
+                let source = format!("use std::ops::Range; {source}");
+                let expected = name.map(|name| {
+                    let (construct, name) = ("type argument of", name.to_string());
+                    let reason = Reason::Meaning { construct, name };
+                    Error { line: 2, reason }
+                });
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), expected, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_range_value_with_what_it_does_not_have_then_returns_its_line() {
+        let field = "field of a range";
+        let cases = [
+            ("let a = 0..=1;\na.start;", field, "start"),
+            ("let a = 0..=1;\na.end;", field, "end"),
+            ("let a = 0..;\na.end;", field, "end"),
+            ("let a = 0..1;\na.0;", field, "0"),
+            (
+                "let a = 0..1;\na.into_inner();",
+                "method of a range",
+                "into_inner",
+            ),
+            ("let a = 0..1;\n!a;", "", ""),
+            ("let a: Range<u8> =\n0..=1;", "", ""),
+            ("let a: Range<u8> = 0..\n'b';", "", ""),
+        ];
+        for (body, construct, name) in cases {
+            let source = format!("use std::ops::Range; fn f() {{ {body} }}");
+            let name = name.to_string();
+            let reason = match construct {
+                "" => Reason::Types,
+                construct => Reason::Meaning { construct, name },
+            };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
 
     #[test]
     fn when_counted_with_other_types_then_returns_error_with_the_line_of_the_start() {

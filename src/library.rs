@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use crate::at_least_one::AtLeastOne;
 use crate::names::{ExportedName, HelperName};
-use crate::primitive::Derived;
+use crate::primitive::{Derived, RangeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LibraryType {
@@ -10,6 +10,7 @@ pub(crate) enum LibraryType {
     Result,
     Box,
     Iterator,
+    Range(RangeKind),
     Tuple(TupleSize),
 }
 
@@ -272,6 +273,7 @@ impl std::fmt::Display for LibraryType {
             LibraryType::Result => f.write_str("Result"),
             LibraryType::Box => f.write_str("Box"),
             LibraryType::Iterator => f.write_str("Iterator"),
+            LibraryType::Range(kind) => f.write_str(kind.name()),
             LibraryType::Tuple(TupleSize(parts)) => write!(f, "Tuple{parts}"),
         }
     }
@@ -295,7 +297,7 @@ impl LibraryType {
             LibraryType::Option => &[Constructor::Some, Constructor::None],
             LibraryType::Result => &[Constructor::Ok, Constructor::Err],
             LibraryType::Box => return vec![NEW_BOX],
-            LibraryType::Iterator | LibraryType::Tuple(_) => &[],
+            LibraryType::Iterator | LibraryType::Range(_) | LibraryType::Tuple(_) => &[],
         };
         let names = constructors.iter();
         names.map(|constructor| constructor.name()).collect()
@@ -303,6 +305,8 @@ impl LibraryType {
 }
 
 pub(crate) const NEW_BOX: &str = "NewBox";
+pub(crate) const START: &str = "Start";
+pub(crate) const END: &str = "End";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Constructor {

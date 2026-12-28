@@ -447,6 +447,7 @@ impl<'a> Inference<'a> {
                 });
             }
             (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
+            (Value::Range(..), _, _) => return Err(unsupported("method of a range")),
             (Value::Function(..), _, _) => return Err(unsupported("method of a closure")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),
             (Value::Option(inside), _, arguments) => {

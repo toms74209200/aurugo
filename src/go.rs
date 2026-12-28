@@ -16,7 +16,7 @@ use crate::modules::ModuleId;
 use crate::names::{ExportedName, HelperName, LocalName, Package, PackageName, Predeclared};
 use crate::primitive::{
     Ability, Bitwise, Counting, Derived, Direction, Division, Ending, Equality, Extreme, Float,
-    Integer, Layout, Logical, Operator, Ordering, Sign, Stream, Units, Width,
+    Integer, Layout, Logical, Operator, Ordering, RangeKind, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -677,6 +677,7 @@ pub(crate) enum Derivation {
     Slice(Type),
     Map(Type, Type),
     Parts(Whole),
+    Range(HelperName, Box<Derivation>),
     Tuple(Box<AtLeastOne<Derivation>>),
     Function(LocalName),
     Plain {
@@ -1018,6 +1019,11 @@ impl Display for SharedFile<'_> {
             Shared::Library(LibraryType::Result) => f.write_str(RESULT),
             Shared::Library(LibraryType::Box) => f.write_str(BOX),
             Shared::Library(LibraryType::Iterator) => f.write_str(ITERATOR),
+            Shared::Library(LibraryType::Range(kind)) => f.write_str(match kind {
+                RangeKind::From => RANGE_FROM,
+                RangeKind::Excluded => RANGE,
+                RangeKind::Included => RANGE_INCLUSIVE,
+            }),
             Shared::Library(library @ LibraryType::Tuple(size)) => {
                 let is = "is a tuple. Its parts are numbered from 0.";
                 writeln!(f, "\n// {library} {is}")?;
@@ -1572,6 +1578,27 @@ const ITERATOR: &str = "
 // Iterator returns its next value each time it is asked, and None at the end.
 type Iterator[T any] interface {
 	Next() Option[T]
+}
+";
+
+const RANGE: &str = "
+// Range is start..end: from Start to before End.
+type Range[T any] struct {
+	Start, End T
+}
+";
+
+const RANGE_INCLUSIVE: &str = "
+// RangeInclusive is start..=end: from Start to End.
+type RangeInclusive[T any] struct {
+	Start, End T
+}
+";
+
+const RANGE_FROM: &str = "
+// RangeFrom is start..: from Start on.
+type RangeFrom[T any] struct {
+	Start T
 }
 ";
 
@@ -3454,6 +3481,30 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 	}
 }"#,
             ),
+            HelperName::DebugRanges => (
+                "returns a function that shows a Range for debugging, and its ends with debug.",
+                r#"[T any](debug func(value T, f debugFormat) string) func(r Range[T], f debugFormat) string {
+	return func(r Range[T], f debugFormat) string {
+		return debug(r.Start, f) + ".." + debug(r.End, f)
+	}
+}"#,
+            ),
+            HelperName::DebugInclusiveRanges => (
+                "returns a function that shows a RangeInclusive for debugging, and its ends with debug.",
+                r#"[T any](debug func(value T, f debugFormat) string) func(r RangeInclusive[T], f debugFormat) string {
+	return func(r RangeInclusive[T], f debugFormat) string {
+		return debug(r.Start, f) + "..=" + debug(r.End, f)
+	}
+}"#,
+            ),
+            HelperName::DebugRangesFrom => (
+                "returns a function that shows a RangeFrom for debugging, and its start with debug.",
+                r#"[T any](debug func(value T, f debugFormat) string) func(r RangeFrom[T], f debugFormat) string {
+	return func(r RangeFrom[T], f debugFormat) string {
+		return debug(r.Start, f) + ".."
+	}
+}"#,
+            ),
             HelperName::EscapeChar => (
                 "returns a character, or what Rust writes for it where it cannot be seen.",
                 r#"(c rune) string {
@@ -4570,6 +4621,9 @@ impl Derivation {
                     TupleFunction { derived, size },
                     functions.join(", ")
                 )
+            }
+            (Derivation::Range(helper, end), _) => {
+                format!("{helper}({})", end.of_function(derived))
             }
             (Derivation::Function(name), _) => name.to_string(),
             (Derivation::Plain { helper, of: None }, _) => helper.to_string(),
@@ -6420,7 +6474,8 @@ mod tests {
             first: (),
             more: vec![()],
         }));
-        let others = [LibraryType::Iterator, tuple];
+        let ranges = RangeKind::ALL.map(LibraryType::Range);
+        let others = ranges.into_iter().chain([LibraryType::Iterator, tuple]);
         for library in LibraryType::WITH_CONSTRUCTORS.into_iter().chain(others) {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let file = SharedFile {

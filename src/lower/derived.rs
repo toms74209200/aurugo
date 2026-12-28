@@ -8,7 +8,7 @@ use crate::lower::matching::{impossible, joined};
 use crate::lower::messages::without_references;
 use crate::lower::{Named, boxed, member, ty};
 use crate::names::{ExportedName, HelperName, LocalName, Package, Scope};
-use crate::primitive::{Derived, Equality, Integer, Logical, Operator};
+use crate::primitive::{Derived, Equality, Integer, Logical, Operator, RangeKind};
 use crate::program::{
     ByHand, Content, Debugged, Definition, DerivedMethod, Needed, ParameterId, PassedFunctions,
     Position, Storage, StoredField, Type, TypeId, Written, WrittenFields,
@@ -51,7 +51,8 @@ impl Support<'_> {
                 | Type::Iterator(..),
                 _,
             )
-            | (Type::Reference(_), Derived::Clone) => return None,
+            | (Type::Reference(_), Derived::Clone)
+            | (Type::Range(..), Derived::Clone | Derived::Equality) => return None,
             (Type::Parameter(id), _) => {
                 let function = self.functions.get(&(*id, derived))?;
                 go::Derivation::Function(function.clone())
@@ -133,6 +134,14 @@ impl Support<'_> {
                 let [value, error] = self.parts(derived, [value, error])?;
                 go::Derivation::Parts(go::Whole::Result(value, error))
             }
+            (Type::Range(kind, end), Derived::Debug) => {
+                let helper = match kind {
+                    RangeKind::From => HelperName::DebugRangesFrom,
+                    RangeKind::Excluded => HelperName::DebugRanges,
+                    RangeKind::Included => HelperName::DebugInclusiveRanges,
+                };
+                go::Derivation::Range(helper, Box::new(self.passed(derived, end)))
+            }
             (Type::Tuple(parts), _) => {
                 let functions = parts.borrowed();
                 let functions = functions.map(|part| (part, self.derivation(derived, part)));
@@ -183,6 +192,9 @@ impl Support<'_> {
             go::Derivation::Parts(whole) => {
                 self.helpers.insert(whole.helper(derived));
             }
+            go::Derivation::Range(helper, _) => {
+                self.helpers.insert(*helper);
+            }
         }
         Some(by)
     }
@@ -226,7 +238,8 @@ impl Support<'_> {
                 | Type::Box(_)
                 | Type::Tuple(_)
                 | Type::Function { .. }
-                | Type::Iterator(..),
+                | Type::Iterator(..)
+                | Type::Range(..),
             ) => (HelperName::DebugUnit, None),
         };
         self.helpers.insert(helper);
@@ -638,12 +651,16 @@ mod tests {
                 _ = b"),
             ("(S,)", "var b Tuple1[S] = cloneTuple1(S.clone)(a)
                 _ = b"),
+            ("Range<u8>", "var b Range[uint8] = a
+                _ = b"),
+            ("Vec<Range<u8>>", "var b []Range[uint8] = slices.Clone(a)
+                _ = b"),
             ("()", "var b struct{} = a
                 _ = b"),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} trait T {{}} fn f(a: {body}) {{ let b = a.clone(); }}"
+                "use std::collections::HashMap; use std::ops::Range; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} trait T {{}} fn f(a: {body}) {{ let b = a.clone(); }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -765,10 +782,15 @@ mod tests {
                 "var c bool = equalTuple2(slices.Equal[[]uint8], same[uint8])(a, b)
                 _ = c",
             ),
+            (
+                "Range<f64>",
+                "var c bool = a == b
+                _ = c",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
+                "use std::collections::HashMap; use std::ops::Range; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

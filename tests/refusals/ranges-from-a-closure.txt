@@ -1,1 +1,1 @@
-line 3: unsupported: range as a value `..`
+line 3: unsupported: a value of another type than expected here
