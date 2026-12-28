@@ -52,6 +52,10 @@ pub fn large(a: u64, b: i64, values: &[i32]) {
     for pair in values.iter().zip(0..u64::MAX) {
         println!("{pair:?}");
     }
+    let left = values.iter().map(|value| seen("left", *value));
+    for pair in left.zip(u64::MAX - 2..u64::MAX) {
+        println!("{pair:?}");
+    }
     for pair in values.iter().zip(i64::MIN..i64::MAX) {
         println!("{pair:?}");
     }
@@ -141,6 +145,9 @@ pub fn bounds(values: &mut Vec<u8>, mut a: u8) {
     let numbers = (seen("start", a)..seen("end", a + 3)).map(|value| seen("item", value));
     println!("before");
     println!("{}", numbers.count());
+    for pair in (seen("first", 1)..seen("second", 3)).zip(seen("third", a)..=seen("fourth", 9)) {
+        println!("{pair:?}");
+    }
     let numbers = (a..={
         a += 2;
         a
@@ -167,6 +174,12 @@ pub fn literals(count: u64, is_short: bool) {
         (0..3).rev()
     } else {
         (0..count).rev()
+    };
+    println!("{:?}", numbers.collect::<Vec<_>>());
+    let numbers = if is_short {
+        (0..count).rev()
+    } else {
+        (0..3).rev()
     };
     println!("{:?}", numbers.collect::<Vec<_>>());
     let numbers = if is_short {
