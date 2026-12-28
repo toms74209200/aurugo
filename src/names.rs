@@ -425,6 +425,9 @@ names_of_go!(
         FormatDecimals "formatDecimals",
         CheckedWidth "checkedWidth",
         ValuesOf "valuesOf",
+        InOrder "inOrder",
+        KeysOf "keysOf",
+        CompareKeys "compareKeys",
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
         IterRange "iterRange",
@@ -703,6 +706,9 @@ impl HelperName {
             | HelperName::ParseBool
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
+            | HelperName::InOrder
+            | HelperName::KeysOf
+            | HelperName::CompareKeys
             | HelperName::ProgramArgs
             | HelperName::IterSlice
             | HelperName::IterChars
@@ -778,6 +784,9 @@ impl HelperName {
             | HelperName::ExpectResult
             | HelperName::UnwrapErr
             | HelperName::ExpectErr => &[HelperName::DebugFormat],
+            HelperName::InOrder => &[HelperName::KeysOf],
+            HelperName::KeysOf => &[HelperName::CompareKeys],
+            HelperName::CompareKeys => &[HelperName::FromBool],
             HelperName::DebugFloat => &[
                 HelperName::DebugFormat,
                 HelperName::FormatFloat,

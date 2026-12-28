@@ -160,6 +160,12 @@ impl Lowering<'_, '_> {
                         Parts::Listed(listed) => lowering.listed(listed, body),
                         Parts::Entry { key, value } => lowering.each([key, value], body),
                     });
+                let items = match (parts, &key, &value) {
+                    (Parts::Listed(_), ..) | (Parts::Entry { .. }, None, None) => items,
+                    (Parts::Entry { .. }, Some(_), _) | (Parts::Entry { .. }, None, Some(_)) => {
+                        self.helped(HelperName::InOrder, None, vec![items])
+                    }
+                };
                 let clause = go::Clause::Each { key, value, items };
                 let turns = go::Statement::For {
                     label,
@@ -1519,25 +1525,25 @@ mod tests {
             ),
             (
                 "for (b, c) in &m { a = *b; }",
-                "for b := range m {
+                "for b := range inOrder(m) {
                 a = b
                 }",
             ),
             (
                 "for (_, c) in &m { a = c[0]; }",
-                "for _, c := range m {
+                "for _, c := range inOrder(m) {
                 a = c[0]
                 }",
             ),
             (
                 "for (b, mut c) in m { c.push(b); }",
-                "for b, c := range m {
+                "for b, c := range inOrder(m) {
                 c = append(c, b)
                 }",
             ),
             (
                 "for (mut b, c) in m { b = 1; }",
-                "for b := range m {
+                "for b := range inOrder(m) {
                 _ = b
                 b = 1
                 }",
@@ -1584,7 +1590,7 @@ mod tests {
             ),
             (
                 "for (1, b) | (_, b) in &m { a = b[0]; }",
-                "for value, value2 := range m {
+                "for value, value2 := range inOrder(m) {
                 _ = value
                 var b []uint8 = value2
                 a = b[0]
@@ -1592,7 +1598,7 @@ mod tests {
             ),
             (
                 "for b in &m { a = *b.0; }",
-                "for value, value2 := range m {
+                "for value, value2 := range inOrder(m) {
                 var b Tuple2[uint8, []uint8] = Tuple2[uint8, []uint8]{Field0: value, Field1: value2}
                 a = b.Field0
                 }",

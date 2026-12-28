@@ -2079,7 +2079,9 @@ impl HelperName {
             | HelperName::IsSubnormal
             | HelperName::SumFloats => "\nimport \"math\"\n",
             HelperName::WithCapacity => "\nimport (\n\t\"math\"\n\t\"reflect\"\n)\n",
-            HelperName::ValuesOf => "\nimport \"iter\"\n",
+            HelperName::ValuesOf | HelperName::InOrder => "\nimport \"iter\"\n",
+            HelperName::KeysOf => "\nimport (\n\t\"maps\"\n\t\"reflect\"\n\t\"slices\"\n)\n",
+            HelperName::CompareKeys => "\nimport (\n\t\"cmp\"\n\t\"reflect\"\n)\n",
             HelperName::MinIter
             | HelperName::MaxIter
             | HelperName::MinByKeyIter
@@ -3961,6 +3963,58 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 	return func(yield func(T) bool) {
 		for next := it.Next(); next.some && yield(next.value); next = it.Next() {
 		}
+	}
+}"#,
+            ),
+            HelperName::InOrder => (
+                "returns the keys of a map with their values, in the order of keysOf.",
+                r#"[K comparable, V any](values map[K]V) iter.Seq2[K, V] {
+	return func(yield func(key K, value V) bool) {
+		for _, key := range keysOf(values) {
+			if !yield(key, values[key]) {
+				return
+			}
+		}
+	}
+}"#,
+            ),
+            HelperName::KeysOf => (
+                "returns the keys of a map in one order each time, as Rust does while no key is added.",
+                r#"[K comparable, V any](values map[K]V) []K {
+	return slices.SortedFunc(maps.Keys(values), func(a, b K) int {
+		return compareKeys(reflect.ValueOf(&a).Elem(), reflect.ValueOf(&b).Elem())
+	})
+}"#,
+            ),
+            HelperName::CompareKeys => (
+                "compares two keys of one type part by part, and returns 0 only for equal ones.",
+                r#"(a, b reflect.Value) int {
+	switch a.Kind() {
+	case reflect.Bool:
+		return cmp.Compare(fromBool[int](a.Bool()), fromBool[int](b.Bool()))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return cmp.Compare(a.Int(), b.Int())
+	case reflect.String:
+		return cmp.Compare(a.String(), b.String())
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if order := compareKeys(a.Field(i), b.Field(i)); order != 0 {
+				return order
+			}
+		}
+		return 0
+	case reflect.Interface:
+		a, b = a.Elem(), b.Elem()
+		switch {
+		case !a.IsValid() || !b.IsValid():
+			return cmp.Compare(fromBool[int](a.IsValid()), fromBool[int](b.IsValid()))
+		case a.Type() != b.Type():
+			return cmp.Compare(a.Type().String(), b.Type().String())
+		default:
+			return compareKeys(a, b)
+		}
+	default:
+		return cmp.Compare(a.Uint(), b.Uint())
 	}
 }"#,
             ),
@@ -8310,6 +8364,9 @@ func F() {
             (HelperName::FormatDecimals, "formatDecimals"),
             (HelperName::CheckedWidth, "checkedWidth"),
             (HelperName::ValuesOf, "valuesOf"),
+            (HelperName::InOrder, "inOrder"),
+            (HelperName::KeysOf, "keysOf"),
+            (HelperName::CompareKeys, "compareKeys"),
             (HelperName::ProgramArgs, "programArgs"),
             (HelperName::IterSlice, "iterSlice"),
             (HelperName::IterRange, "iterRange"),
@@ -8421,6 +8478,15 @@ func F() {
                 "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
             ),
             (HelperName::ValuesOf, "\nimport \"iter\"\n"),
+            (HelperName::InOrder, "\nimport \"iter\"\n"),
+            (
+                HelperName::KeysOf,
+                "\nimport (\n\t\"maps\"\n\t\"reflect\"\n\t\"slices\"\n)\n",
+            ),
+            (
+                HelperName::CompareKeys,
+                "\nimport (\n\t\"cmp\"\n\t\"reflect\"\n)\n",
+            ),
             (HelperName::MinIter, "\nimport \"cmp\"\n"),
             (HelperName::MaxByKeyIter, "\nimport \"cmp\"\n"),
             (HelperName::SumFloats, "\nimport \"math\"\n"),
