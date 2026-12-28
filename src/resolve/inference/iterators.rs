@@ -636,7 +636,13 @@ impl Inference<'_> {
         Ok(())
     }
 
-    fn asks_for_text(&self, line: usize, item: Inferred) -> Result<Asks, Error> {
+    fn kept_in_text(&mut self, (line, name): (usize, &str), asking: &Asking) -> Result<(), Error> {
+        ending((line, name), asking)?;
+        self.asked_less((line, name), &asking.unending);
+        Ok(())
+    }
+
+    pub(super) fn asks_for_text(&self, line: usize, item: Inferred) -> Result<Asks, Error> {
         match self.unknowns.behind(item) {
             (0, Value::String) => Ok(Asks::NextThenAtOnce),
             (0 | 1, Value::Char) | (1, Value::Str) => Ok(Asks::AtOnce),
@@ -1158,6 +1164,29 @@ impl Inference<'_> {
         })
     }
 
+    pub(super) fn text_of(
+        &mut self,
+        by: &syntax::Name,
+        source: &syntax::Expr,
+    ) -> Result<OpenExpr, Error> {
+        let line = source.line;
+        let Asked {
+            iterator,
+            item,
+            asking,
+        } = self.iterated(by, source)?;
+        let asking = asked_by(asking, (line, &by.text), Asks::AtOnce)?;
+        self.kept_in_text((line, &by.text), &asking)?;
+        let item = Inferred::Value(Value::Open(item));
+        self.asked(Postponed::PartOfText { line, item })?;
+        let kind = Kind::Consumed {
+            iterator: Box::new(iterator),
+            consumer: Method::Alone(ConsumerAlone::Collect),
+        };
+        let ty = Inferred::Value(Value::String);
+        Ok(Expr { ty, kind })
+    }
+
     fn gathered_into(
         &mut self,
         line: usize,
@@ -1269,8 +1298,7 @@ impl Inference<'_> {
                 let asks = self.asks_for_text(line, item)?;
                 if let Gathering::Chain(unasked) = by {
                     let asking = unasked.by((line, name), asks)?;
-                    ending((line, name), &asking)?;
-                    self.asked_less((line, name), &asking.unending);
+                    self.kept_in_text((line, name), &asking)?;
                 }
                 Ok(())
             }
@@ -1955,6 +1983,11 @@ mod tests {
                 "argument without a known type of",
                 "chain",
             ),
+            (
+                "let mut a = String::new(); a.extend(\nSome('a'));",
+                "iterator over",
+                "Option",
+            ),
             ("v\n.iter_mut();", "method of a Vec", "iter_mut"),
             ("(&mut v)\n.into_iter();", "method of a Vec", "into_iter"),
             ("v\n.len::<u8>();", "type arguments of the method", "len"),
@@ -2346,6 +2379,7 @@ mod tests {
             "let a: String = vec![\"a\".to_string()].iter()\n.collect();",
             "let a: String = vec![\"a\"].iter()\n.collect();",
             "let a: Option<String> = v.iter().map(|a| Some(true))\n.collect();",
+            "let mut a = String::new(); a.extend(\nv.iter());",
             "let c = vec![&'a']; let a = c.iter()\n.collect::<String>();",
             "let a: Option<()> = v.iter().map(|a| Some(*a))\n.collect();",
             "let a: Option<Vec<u8>> = v.iter()\n.collect();",

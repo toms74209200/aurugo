@@ -19,6 +19,7 @@ pub(super) enum Postponed {
     Total(Total, Gathered),
     Collected(Gathered),
     Extended(Extended),
+    PartOfText { line: usize, item: Inferred },
 }
 
 pub(super) struct Extended {
@@ -121,6 +122,7 @@ impl Inference<'_> {
             Postponed::Total(total, gathered) => self.total(total, gathered),
             Postponed::Collected(gathered) => self.collected(gathered),
             Postponed::Extended(extended) => self.extended(&extended),
+            Postponed::PartOfText { line, item } => self.asks_for_text(line, item).map(|_| ()),
         }
     }
 
@@ -148,6 +150,7 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
+            Postponed::PartOfText { item, .. } => is_open(*item),
             Postponed::Ordering { ty, .. } => is_open(*ty),
             Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => {
                 matches!(self.unknowns.steps(*ty).value, Value::Open(_))
@@ -197,7 +200,8 @@ impl Inference<'_> {
             | Postponed::Precise { .. }
             | Postponed::Total(..)
             | Postponed::Collected(_)
-            | Postponed::Extended(_) => None,
+            | Postponed::Extended(_)
+            | Postponed::PartOfText { .. } => None,
         })
     }
 
