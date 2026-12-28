@@ -452,6 +452,8 @@ const GENERIC: &str = "\
 use std::fmt::Debug;
 use std::ops::Add;
 use std::ops::Mul;
+use std::ops::Range;
+use std::ops::RangeInclusive;
 use std::ops::Sub;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held<T> {
@@ -573,6 +575,29 @@ fn rest_of<T>(part: &mut [T], at: usize) -> &mut [T] {
 }
 fn all_of<T>(items: &mut Vec<T>) -> &mut [T] {
     items
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spans {
+    pub whole: Range<u8>,
+    within: RangeInclusive<u8>,
+}
+impl Spans {
+    fn between(start: u8, end: u8) -> Spans {
+        Spans { whole: span_of(start, end), within: start..=end }
+    }
+    fn whole(&self) -> Range<u8> {
+        self.whole.clone()
+    }
+}
+fn span_of(start: u8, end: u8) -> Range<u8> {
+    start..end
+}
+fn shortened(mut span: Range<u8>, by: u8) -> Range<u8> {
+    span.end = span.end / 2 + by;
+    span
+}
+fn part_of<T>(items: &[T], places: Range<usize>) -> &[T] {
+    &items[places]
 }
 fn applied<T, U>(value: T, change: impl Fn(T) -> U) -> U {
     change(value)
@@ -4574,6 +4599,9 @@ impl Generator {
             "{{ let start = {start}; let mut turns = 0; let mut places = 0; let text = {text}; \
              let first: Vec<u8> = {first}; let second: Vec<u8> = {second}; \
              let mut third: Vec<u8> = {third}; third.push(start); \
+             let mut span = start / 60..5; let mut held = Spans::between(1, start / 50); \
+             let mut spans = vec![span.clone(), 4..2, 250..u8::MAX]; \
+             let mut both = (2..start / 40, start / 64..=3); \
              {} trace_usize(60_009, turns); trace_usize(60_010, places); }}",
             steps.join(" ")
         )
@@ -4674,7 +4702,24 @@ impl Generator {
             }
             _ => end.to_string(),
         });
-        match self.below(8) {
+        match self.below(12) {
+            8 | 9 => {
+                let held = self.one_of(&[
+                    "span.clone()",
+                    "held.whole.clone()",
+                    "held.whole()",
+                    "spans[2].clone()",
+                    "spans[start as usize % 2].clone()",
+                    "both.0.clone()",
+                    "span_of(start / 60, 4)",
+                    "shortened(span.clone(), 1)",
+                ]);
+                Joined::new(held, Asked::ByIndex)
+            }
+            10 | 11 => {
+                let held = self.one_of(&["held.within.clone()", "both.1.clone()"]);
+                Joined::new(held, Asked::ByLength)
+            }
             0 => Joined::new("(0..3)", Asked::ByIndex),
             1..=4 => Joined::new(format!("({})", ends.join("..")), Asked::ByIndex),
             _ => Joined::new(format!("({})", ends.join("..=")), Asked::ByLength),
@@ -4750,6 +4795,75 @@ impl Generator {
             written.replace(name, &call.to_string())
         });
         format!("{{ {written} }}")
+    }
+
+    fn held_ranges(&mut self) -> String {
+        self.calls += 2;
+        let (first, shown) = (self.calls - 1, self.calls);
+        let place = self.one_of(&["span", "held.whole", "spans[1]", "spans[0]", "both.0"]);
+        let other = self.one_of(&["span", "held.whole", "spans[2]", "(4..2)", "both.0"]);
+        let within = self.one_of(&["held.within", "both.1"]);
+        let end = self.one_of(&[
+            "0",
+            "3",
+            "start / 60",
+            "start / 40 + 1",
+            "trace_u8(FIRST, 5)",
+        ]);
+        let shows = |value: &str| format!("trace_owned(SHOWN, format!(\"{{:?}}\", {value}));");
+        let written = match self.below(22) {
+            0 => "PLACE = END..END + 4;".to_string(),
+            1 => "PLACE.end = END;".to_string(),
+            2 => "PLACE.start /= 2; PLACE.end = PLACE.start + END;".to_string(),
+            3 => "WITHIN = END..=4;".to_string(),
+            4 => "held = Spans { whole: PLACE.clone(), ..Spans::between(END, 6) };".to_string(),
+            5 => "spans.insert(0, PLACE.clone()); spans.truncate(4);".to_string(),
+            6 => "both = (shortened(PLACE.clone(), END), WITHIN.clone());".to_string(),
+            7 => shows("(&span, &held, &spans, &both)"),
+            8 => shows("(PLACE == OTHER, PLACE != OTHER, WITHIN == (END..=4))"),
+            9 => shows("(PLACE.start, PLACE.end, *WITHIN.start(), *WITHIN.end())"),
+            10 => shows("(PLACE.contains(&(END)), WITHIN.contains(&trace_u8(FIRST, 3)))"),
+            11 => shows("(PLACE.is_empty(), WITHIN.is_empty())"),
+            12 => shows("(PLACE.len(), WITHIN.len(), (END..start / 9).len())"),
+            13 => shows("spans.iter().cloned().flatten().collect::<Vec<_>>()"),
+            14 => shows("spans.iter().flat_map(|one| one.clone()).rev().take(4).count()"),
+            15 => shows("spans.iter().map(|one| one.len()).collect::<Vec<_>>()"),
+            16 => {
+                "for item in PLACE.clone() { trace_u8(SHOWN, item); PLACE.end = END; }".to_string()
+            }
+            17 => format!(
+                "let iter = PLACE.clone().map(|item| trace_u8(FIRST, item) / 2); PLACE = 0..1; {}",
+                shows("iter.collect::<Vec<_>>()")
+            ),
+            18 => format!(
+                "let places = 0..trace_usize(FIRST, third.len()); third[places.clone()].reverse(); {}",
+                shows("(&third[places.clone()], part_of(&third, places))")
+            ),
+            19 => format!(
+                "let places = 0..=third.len() - 1; {}",
+                shows("(&third[places.clone()], text.is_empty(), &places)")
+            ),
+            20 => format!(
+                "let sums = |span: std::ops::Range<u8>| span.map(|item| item as usize).sum::<usize>(); {}",
+                shows("(sums(PLACE.clone()), sums(END..7))")
+            ),
+            _ => format!(
+                "let kept = PLACE.clone(); let ask = move || kept.len(); PLACE = 1..END; {}",
+                shows("(ask(), PLACE.len())")
+            ),
+        };
+        let written = [
+            ("PLACE", place),
+            ("OTHER", other),
+            ("WITHIN", within),
+            ("END", end),
+        ]
+        .iter()
+        .fold(written, |written, (name, value)| {
+            written.replace(name, value)
+        });
+        let written = written.replace("FIRST", &first.to_string());
+        format!("{{ {} }}", written.replace("SHOWN", &shown.to_string()))
     }
 
     fn limited(&mut self, joined: Joined) -> Joined {
@@ -5045,6 +5159,10 @@ impl Generator {
             ("text.chars().rev()", Ends::Uncounted),
             ("if more % 3 == 0 { None } else { Some(item) }", Ends::Uncounted),
             ("third.first()", Ends::Uncounted),
+            ("0..more % 4", Ends::Uncounted),
+            ("more % 3..=trace_usize(FIRST, more % 5)", Ends::Uncounted),
+            ("spans[more % 3].clone()", Ends::Uncounted),
+            ("held.within.clone()", Ends::Uncounted),
             ("(0..more % 4).map(move |inner| trace_u8(FIRST, inner as u8) as usize + more)", Ends::Counted),
             ("(more % 3..=2).rev().zip(third.iter().map(move |inner| trace_u8(SECOND, *inner)))", Ends::Front),
             ("third.iter().take(3).map(move |inner| trace_u8(FIRST, *inner / 2) as usize + more)", Ends::Counted),
@@ -5158,6 +5276,9 @@ impl Generator {
     fn step_of_joined_iterators(&mut self) -> String {
         if self.below(12) == 0 {
             return self.numbers_without_an_end();
+        }
+        if self.below(6) == 0 {
+            return self.held_ranges();
         }
         self.calls += 4;
         let [shown, asked, left, last] = [3, 2, 1, 0].map(|back| self.calls - back);
