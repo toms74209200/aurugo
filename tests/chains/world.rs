@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::{Display, Formatter, Result};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -80,17 +80,18 @@ fn numbered(place: Place, length: u32) -> Vec<Value> {
     (0..length).map(|index| place * 16 + index).collect()
 }
 
+#[derive(Default)]
 pub struct World {
-    seed: u64,
+    seed: Cell<u64>,
     pub trace: RefCell<Vec<Event>>,
     pub input: RefCell<Vec<Input>>,
 }
 
 impl World {
-    pub fn new(seed: u64) -> Self {
-        let trace = RefCell::new(Vec::with_capacity(64));
-        let input = RefCell::default();
-        World { seed, trace, input }
+    pub fn restart(&self, seed: u64) {
+        self.seed.set(seed);
+        self.trace.borrow_mut().clear();
+        self.input.borrow_mut().clear();
     }
 
     pub fn happens(&self, event: Event) {
@@ -98,7 +99,7 @@ impl World {
     }
 
     fn drawn(&self, place: Place, about: u32) -> u32 {
-        let mixed = self.seed.wrapping_mul(0xd134_2543_de82_ef95)
+        let mixed = self.seed.get().wrapping_mul(0xd134_2543_de82_ef95)
             ^ (u64::from(place) << 32 | u64::from(about)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mixed = (mixed ^ mixed >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let mixed = (mixed ^ mixed >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);

@@ -237,10 +237,16 @@ impl Checker {
         program: &Program<'_, C>,
         model: &C::Model,
     ) -> Option<Difference> {
-        let mut worlds =
-            (0..self.listing.inputs).map(|seed| (program.run(seed), program.run_go(model, seed)));
-        let (library, go) = worlds.find(|(library, go)| library.trace != go.trace)?;
-        Some(Difference { library, go })
+        let [library, go] = [(), ()].map(|()| Rc::new(World::default()));
+        let mut inputs = 0..self.listing.inputs;
+        let differs = inputs.any(|seed| {
+            library.restart(seed);
+            program.run(&library);
+            go.restart(seed);
+            program.run_go(model, &go);
+            library.trace != go.trace
+        });
+        differs.then_some(Difference { library, go })
     }
 
     fn compared<C: Chain>(
