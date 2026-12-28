@@ -1223,6 +1223,13 @@ impl<'a> Inference<'a> {
                     }
                     [_, Inferred::Value(Value::Open(_))] => {
                         still_behind?;
+                        if !before.is_empty() && !matches!(value.kind, Kind::Local(_)) {
+                            let line = line_of_value;
+                            let construct = "value without a known type for";
+                            let name = written.to_string();
+                            let reason = Reason::Meaning { construct, name };
+                            return Err(Error { line, reason });
+                        }
                         self.value_first(before, value)
                     }
                     _ => self.value_first(before, value),
@@ -1597,6 +1604,35 @@ mod tests {
                 let name = name[..1].to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 2, reason }
+            });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_evaluated_with_a_value_of_unknown_type_then_returns_its_line_if_its_order_matters() {
+        let cases = [
+            ("*g(a) +=\nq[0];", Some("+=")),
+            ("*g(a) -=\n{ a.len(); q[0] };", Some("-=")),
+            ("let mut h = |x| *g(a) +=\nx; h(1);", None),
+            ("a[0] +=\nq[0];", None),
+            ("*g(a) +=\nw[0];", None),
+            (
+                "let mut t = Vec::new(); *h(s) +=\nt[0]; t.push(\"a\");",
+                None,
+            ),
+        ];
+        for (body, operator) in cases {
+            let source = format!(
+                "fn g(a: &mut Vec<u8>) -> &mut u8 {{ &mut a[0] }} fn h(s: &mut String) -> &mut String {{ s }}
+                fn f(a: &mut Vec<u8>, w: &[u8], s: &mut String) {{ let mut q = Vec::new(); {body} q.push(&1); }}"
+            );
+            let expected = operator.map(|operator| {
+                let construct = "value without a known type for";
+                let name = operator.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 3, reason }
             });
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.err(), expected, "{body}");
