@@ -26,10 +26,6 @@ fn root_of(place: &OpenExpr) -> Option<(&OpenExpr, LocalId)> {
     })
 }
 
-fn is_behind_one_of(place: &OpenExpr, changes: &[Root]) -> bool {
-    root_of(place).is_some_and(|(_, local)| changes.contains(&Root::Behind(local)))
-}
-
 pub(super) fn after(statements: Vec<OpenStatement>, value: OpenExpr) -> OpenExpr {
     if statements.is_empty() {
         return value;
@@ -90,13 +86,14 @@ impl Inference<'_> {
             self.coerce(line, sought.ty, usize)?;
             let is_taken_first = receiver.is_inside_a_local() && !written.is_inside_a_local();
             let is_read_later = matches!(value, Value::Slice(_)) && written.is_inside_a_local();
+            let behind = root_of(&receiver).map(|(_, local)| Root::Behind(local));
             let (statements, receiver) = match &self.changes[changes_before..] {
                 [_, ..] if is_taken_first => {
                     let ty = receiver.ty;
                     let (stored, kind) = self.stored(receiver);
                     (vec![stored], Expr { ty, kind })
                 }
-                changes if is_read_later && is_behind_one_of(&receiver, changes) => {
+                changes if is_read_later && behind.is_some_and(|root| changes.contains(&root)) => {
                     self.with_element_lent(line, receiver)?
                 }
                 [..] => (Vec::new(), receiver),
