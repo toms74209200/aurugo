@@ -48,6 +48,7 @@ use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::iterators::{AskedLess, CloneRun};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
+use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::ranges::{end_of_range, field_of_range, without_numbers};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
@@ -2335,11 +2336,12 @@ impl<'a> Inference<'a> {
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Index { receiver, index } => {
+                let written = &receiver.kind;
                 let receiver = self.unsettled(receiver, None)?;
                 let receiver = self.innermost(receiver.itself());
                 let (_, value) = self.unknowns.behind(receiver.ty);
                 let Value::HashMap(key, value) = value else {
-                    return self.at(line, (receiver, value), index);
+                    return self.at(line, (receiver, value), (written, index));
                 };
                 let kind = Kind::Lookup {
                     lookup: Lookup::Entry,
@@ -2499,13 +2501,7 @@ impl<'a> Inference<'a> {
                     }
                     End::Never => return unsupported("value of type", "!"),
                 };
-                if statements.is_empty() {
-                    return Ok(value);
-                }
-                let ty = value.ty;
-                let value = Some(Box::new(value));
-                let kind = Kind::Control(Control::Block(Block { statements, value }));
-                Ok(Expr { ty, kind })
+                Ok(after(statements, value))
             }
         }
     }

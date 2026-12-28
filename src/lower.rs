@@ -873,12 +873,12 @@ fn form(source: &Expr<Type>) -> Form {
 }
 
 fn is_read_after_index(receiver: &Expr<Type>, index: &Expr<Type>) -> bool {
-    let (Type::Reference(to) | Type::MutableReference(to)) = &receiver.ty else {
+    let Type::Reference(to) = &receiver.ty else {
         return false;
     };
     let mut inside = std::iter::successors(Some(receiver), |part| match &part.kind {
         Kind::Field { receiver, .. } => Some(receiver),
-        Kind::Borrow(operand) | Kind::Dereference(operand) => Some(operand),
+        Kind::Dereference(operand) => Some(operand),
         _ => None,
     });
     matches!(**to, Type::Slice(_))
@@ -5188,10 +5188,43 @@ mod tests {
                 "var value uint = p.Next()
                 return p.S[value]",
             ),
+            ("p.s[n + 1]", "return p.S[add(n, 1)]"),
+            (
+                "{ let mut s = p.s; let mut g = || { s = &s[1..]; n }; s[g()] }",
+                "var s []uint8 = p.S
+                var g func() uint = func() uint {
+                s = s[1:]
+                return n
+                }
+                var value uint = g()
+                return s[value]",
+            ),
             (
                 "(*p).s[p.next()]",
                 "var value uint = p.Next()
                 return p.S[value]",
+            ),
+            (
+                "(&*p.s)[p.next()]",
+                "{
+                var value []uint8 = p.S
+                var value2 uint = p.Next()
+                return value[value2]
+                }",
+            ),
+            (
+                "(&p.v[..])[p.next()]",
+                "{
+                var value []uint8 = p.V
+                var value2 uint = p.Next()
+                return value[value2]
+                }",
+            ),
+            (
+                "q().s[p.next()]",
+                "var value []uint8 = Q().S
+                var value2 uint = p.Next()
+                return value[value2]",
             ),
             (
                 "p.v[p.next()]",
@@ -5219,8 +5252,8 @@ mod tests {
         ];
         for (value, expected) in cases {
             let source = format!(
-                "struct P<'a> {{ s: &'a [u8], v: &'a Vec<u8>, w: &'a [Vec<u8>], o: Option<&'a [u8]> }} impl P<'_> {{ fn next(&mut self) -> usize {{ 0 }} }}
-                fn f(p: &mut P) -> u8 {{ {value} }}"
+                "struct P<'a> {{ s: &'a [u8], v: &'a Vec<u8>, w: &'a [Vec<u8>], o: Option<&'a [u8]> }} impl P<'_> {{ fn next(&mut self) -> usize {{ 0 }} }} fn q<'a>() -> P<'a> {{ q() }}
+                fn f(p: &mut P, n: usize) -> u8 {{ {value} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

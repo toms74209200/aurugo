@@ -16,6 +16,16 @@ pub(super) enum Searched {
     Text,
 }
 
+pub(super) fn after(statements: Vec<OpenStatement>, value: OpenExpr) -> OpenExpr {
+    if statements.is_empty() {
+        return value;
+    }
+    let ty = value.ty;
+    let value = Some(Box::new(value));
+    let kind = Kind::Control(Control::Block(Block { statements, value }));
+    Expr { ty, kind }
+}
+
 impl Inference<'_> {
     pub(super) fn part(
         &mut self,
@@ -47,7 +57,7 @@ impl Inference<'_> {
         &mut self,
         line: usize,
         (receiver, value): (OpenExpr, Value),
-        index: &syntax::Expr,
+        (written, index): (&syntax::Kind, &syntax::Expr),
     ) -> Result<OpenExpr, Error> {
         let Some((of, ty)) = self.unsized_in(Inferred::Value(value)) else {
             let reason = Reason::Types;
@@ -64,24 +74,31 @@ impl Inference<'_> {
                 return Err(Error { line, reason });
             };
             self.coerce(line, sought.ty, usize)?;
+            let is_a_place = matches!(
+                written,
+                syntax::Kind::Local(_) | syntax::Kind::Field { .. } | syntax::Kind::Dereference(_)
+            );
+            let (statements, receiver) = match (again(&receiver), &self.changes[changes_before..]) {
+                (Some(_), [_, ..]) if !is_a_place => {
+                    let ty = receiver.ty;
+                    let (stored, kind) = self.stored(receiver);
+                    (vec![stored], Expr { ty, kind })
+                }
+                (Some(_) | None, _) => (Vec::new(), receiver),
+            };
             let kind = Kind::Lookup {
                 lookup: Lookup::Element,
                 receiver: Box::new(receiver),
                 sought: Box::new(sought),
             };
             let ty = Inferred::Value(Value::Open(element));
-            return Ok(Expr { ty, kind });
+            return Ok(after(statements, Expr { ty, kind }));
         };
         let range = (sought, (kind, end));
         let (statements, receiver, cut) = self.cut_by(line, (receiver, changes_before), range)?;
         let receiver = Box::new(receiver);
         let kind = Kind::Part { of, receiver, cut };
-        if statements.is_empty() {
-            return Ok(Expr { ty, kind });
-        }
-        let value = Some(Box::new(Expr { ty, kind }));
-        let kind = Kind::Control(Control::Block(Block { statements, value }));
-        Ok(Expr { ty, kind })
+        Ok(after(statements, Expr { ty, kind }))
     }
 
     fn cut_by(
@@ -487,6 +504,7 @@ mod tests {
             ("\nm[{ m = o; 0 }..][0] = 1;", replaced),
             ("m[\n{ m = o; 0..1 }][0] = 1;", replaced),
             ("m[..][\n{ m = o; 0 }] = 1;", replaced),
+            ("m[1..][\n{ m = o; 0 }] = 1;", replaced),
             ("(*m)[\n{ m = o; 0 }] = 1;", replaced),
             ("n.v[\n{ n = p; 0 }] = 1;", replaced),
             ("n.b[0][\n{ n = p; 0 }] = 1;", replaced),

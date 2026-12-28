@@ -165,6 +165,8 @@ pub fn receivers(text: &str, values: &Vec<i32>, others: &Vec<i32>) {
     };
     println!("{}", cursor.bytes[cursor.advance()]);
     println!("{:?}", cursor.bytes.get(cursor.advance()));
+    println!("{}", (&*cursor.bytes)[cursor.advance()]);
+    println!("{}", (&cursor.bytes[..])[cursor.advance()]);
     println!("{}", &cursor.text[cursor.part()]);
     println!("{:?}", &cursor.bytes[cursor.part()]);
     println!("{:?}", &cursor.bytes[cursor.advance()..]);
@@ -185,4 +187,10 @@ pub fn receivers(text: &str, values: &Vec<i32>, others: &Vec<i32>) {
         0..2
     }];
     println!("{read:?} {}", slice[0]);
+    let mut slice = &values[..];
+    let mut replace = || {
+        slice = others;
+        1
+    };
+    println!("{}", slice[replace()]);
 }
