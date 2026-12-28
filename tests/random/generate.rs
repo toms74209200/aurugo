@@ -4583,7 +4583,15 @@ impl Generator {
         self.calls += 1;
         let call = self.calls;
         let vector = self.one_of(&["first", "second", "third"]);
-        let source = match self.below(11) {
+        let source = match self.below(12) {
+            11 => {
+                let start = self.one_of(&["0", "start", "start / 60", "252"]);
+                let below = self.one_of(&["start / 40", "start / 2 + 4", "4", "255"]);
+                let method = format!(".take_while(|item| trace_u8({call}, *item) < {below})");
+                Joined::new(format!("({start}..)"), Asked::ByLength)
+                    .filtered(&method)
+                    .only_forwards()
+            }
             8..=10 => self.range_of_bytes().with(".into_iter()"),
             0 => Joined::new(format!("{vector}.iter()"), Asked::ByIndex)
                 .mapped(".map(|item| *item / 2)"),
@@ -4671,6 +4679,77 @@ impl Generator {
             1..=4 => Joined::new(format!("({})", ends.join("..")), Asked::ByIndex),
             _ => Joined::new(format!("({})", ends.join("..=")), Asked::ByLength),
         }
+    }
+
+    fn numbers_without_an_end(&mut self) -> String {
+        self.calls += 4;
+        let [first, second, shown, asked] = [3, 2, 1, 0].map(|back| self.calls - back);
+        let start = self.one_of(&["1", "start / 9", "start", "250", "252", "254", "u8::MAX"]);
+        let start = self.at_times_traced(Type::U8, start.to_string());
+        let other = self.one_of(&["1", "start / 3", "253", "u8::MAX"]);
+        let vector = self.one_of(&["first", "second", "third"]);
+        let numbers = self.one_of(&[
+            "(FROM..).into_iter()",
+            "(FROM..).map(|item| trace_u8(FIRST, item))",
+        ]);
+        let left = self.one_of(&[
+            "VECTOR.iter()",
+            "VECTOR.clone().into_iter()",
+            "text.chars()",
+            "VECTOR.iter().map(|item| trace_u8(SECOND, *item))",
+            "VECTOR.iter().filter(|item| trace_u8(SECOND, **item) % 3 != 0)",
+        ]);
+        let count = self.below(5).to_string();
+        let count = self.traced_usize(&count);
+        let leaves = format!("turns += 1; if turns % {} == 0", 2 + self.below(5));
+        let asker = self.one_of(&[
+            "next()",
+            "nth(COUNT)",
+            "any(|(item, _)| item == 254)",
+            "position(|(item, _)| item % 4 == 3)",
+            "find(|(item, _)| trace_u8(ASKED, *item) % 4 == 3)",
+            "take_while(|(item, _)| *item < 254).count()",
+            "take(COUNT).collect::<Vec<_>>()",
+        ]);
+        let folded = self.one_of(&[
+            "count()",
+            "last()",
+            "collect::<Vec<_>>()",
+            "map(|(_, item)| trace_u8(ASKED, item) as u32).sum::<u32>()",
+            "fold(0, |sum: usize, (_, item)| sum / 2 + trace_u8(ASKED, item) as usize)",
+        ]);
+        let shows = |value: &str| format!("trace_owned({shown}, format!(\"{{:?}}\", {value}));");
+        let written = match self.below(11) {
+            0 | 1 => shows(&format!("LEFT.zip(NUMBERS).{folded}")),
+            2 => shows(&format!("(FROM..).zip(VECTOR.iter()).{asker}")),
+            3 => shows("NUMBERS.map(|item| item / 2).take(COUNT).collect::<Vec<_>>()"),
+            4 => shows("NUMBERS.find(|item| trace_u8(ASKED, *item) % 6 == 5)"),
+            5 => shows("NUMBERS.skip(COUNT).nth(COUNT)"),
+            6 => shows("LEFT.flat_map(|_| NUMBERS).take(COUNT).collect::<Vec<_>>()"),
+            7 => shows("VECTOR.iter().copied().chain(NUMBERS).nth(COUNT)"),
+            8 => {
+                let (one, other) = ("(FROM..).into_iter()", format!("({other}..).into_iter()"));
+                let held = format!("if start % 2 == 0 {{ {one} }} else {{ {other} }}");
+                let ask = shows("held.next()");
+                let rest = shows("VECTOR.iter().zip(held).last()");
+                format!("let mut held = {held}; {ask} held = {one}; {ask} {rest}")
+            }
+            9 => format!(
+                "for (number, item) in (FROM..).zip(LEFT) {{ {leaves} {{ continue; }} {} }}",
+                shows("(number, item)")
+            ),
+            _ => format!(
+                "for number in NUMBERS {{ {leaves} {{ break; }} trace_u8({shown}, number); }}"
+            ),
+        };
+        let written = written.replace("NUMBERS", numbers).replace("LEFT", left);
+        let written = written.replace("VECTOR", vector).replace("FROM", &start);
+        let written = written.replace("COUNT", &count);
+        let calls = [("FIRST", first), ("SECOND", second), ("ASKED", asked)];
+        let written = calls.iter().fold(written, |written, (name, call)| {
+            written.replace(name, &call.to_string())
+        });
+        format!("{{ {written} }}")
     }
 
     fn limited(&mut self, joined: Joined) -> Joined {
@@ -5077,6 +5156,9 @@ impl Generator {
     }
 
     fn step_of_joined_iterators(&mut self) -> String {
+        if self.below(12) == 0 {
+            return self.numbers_without_an_end();
+        }
         self.calls += 4;
         let [shown, asked, left, last] = [3, 2, 1, 0].map(|back| self.calls - back);
         let iterator = match self.below(8) {
@@ -7141,13 +7223,22 @@ impl Generator {
                 }
             }
         });
-        let operator = self.one_of(&["..", "..="]);
-        let reversed = self.one_of(&["", ".rev()", ".rev()"]);
+        let (range, reversed) = match self.below(7) {
+            0 => (format!("({start}..)"), ""),
+            1..=3 => (
+                format!("({start}..{end})"),
+                self.one_of(&["", ".rev()", ".rev()"]),
+            ),
+            _ => (
+                format!("({start}..={end})"),
+                self.one_of(&["", ".rev()", ".rev()"]),
+            ),
+        };
         let (pattern, change) = self.one_of(&[("one", ""), ("mut one", "one /= 2; ")]);
         self.calls += 1;
         let call = self.calls;
         format!(
-            "{{ let mut turns = 0; for {pattern} in ({start}{operator}{end}){reversed} {{ \
+            "{{ let mut turns = 0; for {pattern} in {range}{reversed} {{ \
              turns += 1; if turns > 5 {{ break; }} {change}trace_{name}({call}, one); \
              if turns == 2 {{ continue; }} trace_{name}({call}, one / 2); }} }}"
         )
@@ -7178,45 +7269,51 @@ impl Generator {
             let number = self.one_of(near).replace("NUMBER", &ty.in_rust());
             self.at_times_traced(ty, number)
         });
-        let operator = self.one_of(&["..", "..="]);
+        let up_to = match self.below(5) {
+            0 => "..".to_string(),
+            1 | 2 => format!("..{end}"),
+            _ => format!("..={end}"),
+        };
         self.calls += 2;
         let (first, second, name) = (self.calls - 1, self.calls, ty.in_names());
         match self.below(5) {
             0 => format!(
                 "{{ let mut held = {start}; \
-                 trace_bool({first}, (held{operator}{end}).contains(&{{ held = {value}; held }})); \
+                 trace_bool({first}, (held{up_to}).contains(&{{ held = {value}; held }})); \
                  trace_{name}({second}, held); }}"
             ),
             1 => format!(
                 "{{ let mut turns = 0u8; while trace_bool({first}, turns < 3) \
-                 && ({start}{operator}{end}).contains(&{{ turns += 1; {value} }}) {{}} \
+                 && ({start}{up_to}).contains(&{{ turns += 1; {value} }}) {{}} \
                  trace_u8({second}, turns); }}"
             ),
             2 => format!(
                 "{{ let near = vec![{value}, {end}]; \
-                 let near = near.iter().filter(|one| ({start}{operator}{end}).contains(*one)); \
+                 let near = near.iter().filter(|one| ({start}{up_to}).contains(*one)); \
                  trace_usize({second}, near.count()); }}"
             ),
             3 => format!(
-                "if trace_bool({first}, true) && !({start}{operator}{end}).contains(&({value})) \
+                "if trace_bool({first}, true) && !({start}{up_to}).contains(&({value})) \
                  {{ trace_bool({second}, false); }}"
             ),
-            _ => format!("trace_bool({first}, ({start}{operator}{end}).contains(&({value})));"),
+            _ => format!("trace_bool({first}, ({start}{up_to}).contains(&({value})));"),
         }
     }
 
     fn loop_over_characters(&mut self) -> String {
         let ends = [r"'\u{d7fe}'", r"'\u{d7ff}'", r"'\u{e000}'", r"'\u{e001}'"];
         let [first, last] = [(); 2].map(|()| self.one_of(&ends));
-        let range = match self.below(3) {
-            0 => format!("{first}..{last}"),
-            1 => format!("{first}..={last}"),
-            _ => r"'\u{10fffd}'..=char::MAX".to_string(),
-        };
         let reversed = self.one_of(&["", ".rev()"]);
+        let range = match self.below(5) {
+            0 => format!("({first}..{last}){reversed}"),
+            1 => format!("({first}..={last}){reversed}"),
+            2 => format!("({first}..).take(3)"),
+            3 => r"('\u{10fffd}'..)".to_string(),
+            _ => format!(r"('\u{{10fffd}}'..=char::MAX){reversed}"),
+        };
         self.calls += 1;
         let (call, change) = (self.calls, self.one_of(&["", "one = 'a'; "]));
-        format!("for mut one in ({range}){reversed} {{ {change}trace_i64({call}, one as i64); }}")
+        format!("for mut one in {range} {{ {change}trace_i64({call}, one as i64); }}")
     }
 
     fn mask(&mut self, ty: Type, literals: Literals) -> String {

@@ -9,6 +9,7 @@ mod generics;
 mod inference;
 mod names;
 mod one_by_one;
+mod unending;
 mod unknowns;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

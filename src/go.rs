@@ -1920,6 +1920,7 @@ impl HelperName {
             HelperName::IsCharBoundary
             | HelperName::IterChars
             | HelperName::IterCharIndices
+            | HelperName::IterRunesFrom
             | HelperName::PopChar
             | HelperName::RemoveChar
             | HelperName::StartsWithFunc
@@ -3627,6 +3628,45 @@ func (it *inclusiveIter[T]) Next() Option[T] {
 	next := it.start
 	it.isDone = it.start == it.end
 	it.start++
+	return Some(next)
+}"#,
+            ),
+            HelperName::IterFrom => (
+                "returns an iterator over the numbers from start on, which panics when asked for the largest of T.",
+                r#"[T integer](start T) Iterator[T] {
+	return &fromIter[T]{start: start}
+}
+
+type fromIter[T integer] struct {
+	start T
+}
+
+func (it *fromIter[T]) Next() Option[T] {
+	next := it.start
+	it.start = add(next, 1)
+	return Some(next)
+}"#,
+            ),
+            HelperName::IterRunesFrom => (
+                "returns an iterator over the runes from start on without surrogates, which panics when asked for the largest.",
+                r#"(start rune) Iterator[rune] {
+	return &runesFromIter{start: start}
+}
+
+type runesFromIter struct {
+	start rune
+}
+
+func (it *runesFromIter) Next() Option[rune] {
+	next := it.start
+	switch next {
+	case 0xd7ff:
+		it.start = 0xe000
+	case utf8.MaxRune:
+		panic("overflow in `Step::forward`")
+	default:
+		it.start++
+	}
 	return Some(next)
 }"#,
             ),
@@ -7590,6 +7630,8 @@ func F() {
             (HelperName::IterSlice, "iterSlice"),
             (HelperName::IterRange, "iterRange"),
             (HelperName::IterInclusive, "iterInclusive"),
+            (HelperName::IterFrom, "iterFrom"),
+            (HelperName::IterRunesFrom, "iterRunesFrom"),
             (HelperName::MapIter, "mapIter"),
             (HelperName::FilterIter, "filterIter"),
             (HelperName::FilterMapIter, "filterMapIter"),
@@ -7709,6 +7751,7 @@ func F() {
             (HelperName::LinesOf, "\nimport \"strings\"\n"),
             (HelperName::IterChars, "\nimport \"unicode/utf8\"\n"),
             (HelperName::IterCharIndices, "\nimport \"unicode/utf8\"\n"),
+            (HelperName::IterRunesFrom, "\nimport \"unicode/utf8\"\n"),
             (
                 HelperName::SplitText,
                 "\nimport (\n\t\"slices\"\n\t\"strings\"\n)\n",

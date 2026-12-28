@@ -68,6 +68,10 @@ fn main() {
     ] {
         sample::singles(value);
     }
+    for value in 0..9 {
+        let byte = [0, 96, 97, 255][value % 4];
+        sample::without_an_end(value as i32, byte, characters[value], floats[value]);
+    }
     for at in 0..5 {
         let mut span = sample::Span {
             start: at,

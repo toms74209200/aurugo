@@ -1,0 +1,1 @@
+line 3: unsupported: range without an end in a zip that is asked one time less by `count`

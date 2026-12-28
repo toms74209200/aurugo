@@ -17,9 +17,9 @@ impl Element for Value {
     }
 }
 
-impl<T: Element> Element for (T, Value) {
+impl<T: Element, U: Element> Element for (T, U) {
     fn value(self) -> Value {
-        paired(self.0.value(), self.1)
+        paired(self.0.value(), self.1.value())
     }
 }
 
@@ -276,6 +276,12 @@ impl Std {
         iterator: impl DoubleEndedIterator<Item = T> + 'static,
     ) -> Self {
         let iterator = Dynamic::FromBothEnds(Box::new(iterator));
+        let fusing = Fusing::ByType;
+        Std { iterator, fusing }
+    }
+
+    pub fn fused_forwards<T: Element + Copy>(iterator: impl Iterator<Item = T> + 'static) -> Self {
+        let iterator = Dynamic::Forwards(Box::new(iterator));
         let fusing = Fusing::ByType;
         Std { iterator, fusing }
     }

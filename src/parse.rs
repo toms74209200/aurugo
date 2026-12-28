@@ -32,7 +32,7 @@ mod tests {
     use crate::decimal::Decimal;
     use crate::error::Reason;
     use crate::primitive::{
-        Arithmetic, Bitwise, Direction, Division, Ending, Equality, Extent, Limit, Logical,
+        Arithmetic, Bitwise, Cut, Direction, Division, Ending, Equality, Extent, Limit, Logical,
         Operator, Ordering, Range, Sign, Stream,
     };
     use crate::syntax::{
@@ -385,10 +385,10 @@ mod tests {
             ("fn f() { for a b {} }", "b", "in"),
             ("fn f() { for (a b) in b {} }", "b", ")"),
             ("fn f() { for a in b as {} }", "{", "a type"),
-            ("fn f() { for a in b.. {} }", "{", "the end of the range"),
-            ("fn f() { for a in b..; {} }", ";", "the end of the range"),
-            ("fn f() { for a in (b..) {} }", ")", "the end of the range"),
-            ("fn f() { match a.. {} }", "{", "the end of the range"),
+            ("fn f() { for a in b..; {} }", ";", "{"),
+            ("fn f() { for a in b..= {} }", "{", "the end of the range"),
+            ("fn f() { for a in (b..=) {} }", ")", "the end of the range"),
+            ("fn f() { match a..= {} }", "{", "the end of the range"),
             ("fn f() { let a = b..=; }", ";", "the end of the range"),
             ("fn f() { a..b..c }", "..", "}"),
             ("fn f() { for a in S { a: 1 }..b {} }", ":", "}"),
@@ -782,6 +782,48 @@ mod tests {
     }
 
     #[test]
+    fn when_parse_with_range_without_an_end_then_returns_its_start() {
+        for text in [
+            "{ a.. }",
+            "{ (a..) }",
+            "{ let c = a..; c }",
+            "{ return a..; }",
+            "{ c = a..; }",
+            "{ c(a.., 1) }",
+            "{ (1, a..) }",
+            "{ S { c: a.. } }",
+            "{ vec![a..] }",
+            "{ (a..).c() }",
+            "{ |c| a.. }",
+            "{ for c in a.. {} }",
+            "{ match a.. {} }",
+            "{ match c { _ => a.. } }",
+            "{ match c { _ => a.., } }",
+        ] {
+            let file = parse(0, &format!("fn f() {text}")).unwrap();
+            let found = format!("{:?}", file.items.functions[0].item.body);
+            let kind = Kind::Local("a".to_string());
+            let start = Box::new(Expr { line: 1, kind });
+            let expected = format!("{:?}", Kind::Range(Cut::From(start)));
+            assert!(found.contains(&expected), "{text}: {found}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_block_after_a_range_then_returns_the_end_only_outside_a_head() {
+        for (text, of_parentheses) in [
+            ("a..{ 1 }", "a..({ 1 })"),
+            ("match a..({ 1 }) {}", "match (a..{ 1 }) {}"),
+            ("for c in a.. { 1 }", "for c in (a..) { 1 }"),
+            ("match a.. {}", "match (a..) {}"),
+        ] {
+            let [found, expected] = [text, of_parentheses]
+                .map(|text| parse(0, &format!("fn f() {{ {text} }}")).unwrap().items);
+            assert_eq!(found, expected, "{text}");
+        }
+    }
+
+    #[test]
     fn when_parse_with_for_then_returns_its_variable_with_its_range() {
         let name = PatternForm::Binding("a".to_string());
         let line = 1;
@@ -809,11 +851,7 @@ mod tests {
                 pattern,
                 over: Box::new(Expr {
                     line: 1,
-                    kind: Kind::Range {
-                        start: bound("b"),
-                        limit,
-                        end: bound("c"),
-                    },
+                    kind: Kind::Range(Cut::Between([bound("b"), bound("c")], limit)),
                 }),
             };
             let body = Block {

@@ -4,7 +4,7 @@ use crate::lower::conditions::is_place;
 use crate::lower::matching::{joined, within};
 use crate::lower::messages::without_references;
 use crate::lower::{Form, Lifted, Lowering};
-use crate::primitive::{Limit, Logical, Range};
+use crate::primitive::{Cut, Logical, Range};
 use crate::program::{Expr, Kind, Type};
 
 fn can_stay(end: &Expr<Type>) -> bool {
@@ -30,58 +30,67 @@ fn can_stay(end: &Expr<Type>) -> bool {
     }
 }
 
-pub(super) fn form_of_within(ends: [&Expr<Type>; 2], value: &Expr<Type>) -> Form {
-    match ends.into_iter().all(can_stay) && is_place(value) {
+pub(super) fn form_of_within(cut: &Cut<Box<Expr<Type>>>, value: &Expr<Type>) -> Form {
+    match cut.ends().iter().all(|end| can_stay(end)) && is_place(value) {
         true => Form::Expression,
         false => Form::ExpressionAfterStatements,
     }
 }
 
 impl Lowering<'_, '_> {
-    pub(super) fn within(
+    pub(super) fn within<'e>(
         &mut self,
-        [start, end]: [&Expr<Type>; 2],
-        limit: Limit,
-        value: &Expr<Type>,
+        cut: &'e Cut<Box<Expr<Type>>>,
+        value: &'e Expr<Type>,
     ) -> Lifted {
         let value = match &value.kind {
             Kind::Borrow(value) => value,
             _ => value,
         };
-        let operands = [
-            ("start", start, can_stay(start)),
-            ("end", end, can_stay(end)),
-            ("value", value, is_place(value)),
-        ];
-        let lifted = operands.map(|(name, source, stays)| {
+        let read = |lowering: &mut Self, (name, source, stays): (_, &'e Expr<Type>, _)| {
             let lifted = match stays {
-                true => self.value(source),
+                true => lowering.value(source),
                 false => {
-                    let (name, before) = self.variable(name, source);
+                    let (name, before) = lowering.variable(name, source);
                     let value = go::Expr::Local(name);
                     Lifted { before, value }
                 }
             };
-            (name, &source.ty, lifted, self.changes.now())
-        });
-        let [start, end, value] = lifted.map(|(name, ty, lifted, read_at)| {
-            if !self.changes.reach(read_at, &lifted.value) {
+            (name, &source.ty, lifted, lowering.changes.now())
+        };
+        let named = match cut {
+            Cut::From(start) => Cut::From(("start", start)),
+            Cut::Between([start, end], limit) => {
+                Cut::Between([("start", start), ("end", end)], *limit)
+            }
+        };
+        let cut = named.map(|(name, end)| read(self, (name, end, can_stay(end))));
+        let value = read(self, ("value", value, is_place(value)));
+        let kept = |lowering: &mut Self, (name, ty, lifted, read_at): (_, _, Lifted, _)| {
+            if !lowering.changes.reach(read_at, &lifted.value) {
                 return lifted;
             }
-            let (name, before) = self.stored(name, ty, lifted);
+            let (name, before) = lowering.stored(name, ty, lifted);
             let value = go::Expr::Local(name);
             Lifted { before, value }
-        });
-        let range = Range::To {
-            start: Some(start.value),
-            limit,
-            end: end.value,
         };
-        let compared = joined(Logical::And, within(&value.value, range));
-        let before = [start.before, end.before, value.before].into_iter();
+        let cut = cut.map(|end| kept(self, end));
+        let value = kept(self, value);
+        let (before, range) = match cut {
+            Cut::From(start) => (start.before, Range::From(start.value)),
+            Cut::Between([start, end], limit) => {
+                let range = Range::To {
+                    start: Some(start.value),
+                    limit,
+                    end: end.value,
+                };
+                let before = start.before.into_iter().chain(end.before);
+                (before.collect(), range)
+            }
+        };
         Lifted {
-            before: before.flatten().collect(),
-            value: compared,
+            before: before.into_iter().chain(value.before).collect(),
+            value: joined(Logical::And, within(&value.value, range)),
         }
     }
 }
@@ -121,6 +130,10 @@ mod tests {
                 "(f >= -0.5 && f < math.Inf(1))",
             ),
             ("(-f..=f + 0.5).contains(&f)", "(f >= -f && f <= f+0.5)"),
+            ("(1..).contains(&x)", "x >= 1"),
+            ("!(s.a..).contains(&x)", "!(x >= s.A)"),
+            ("(LOW..).contains(m) == c", "*m >= Low == c"),
+            ("c == (LOW..).contains(m)", "c == (*m >= Low)"),
         ];
         for (value, expected) in cases {
             let source = format!(
@@ -189,6 +202,18 @@ mod tests {
                 } else {
                 return false
                 }",
+            ),
+            (
+                "return (g(1)..).contains(&g(x));",
+                "var start int32 = G(1)
+                var value int32 = G(x)
+                return value >= start",
+            ),
+            (
+                "return (x..).contains(&next(&mut x));",
+                "var start int32 = x
+                var value int32 = Next(&x)
+                return value >= start",
             ),
             (
                 "while (1..5).contains(&next(&mut x)) {} return c;",

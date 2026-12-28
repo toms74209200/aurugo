@@ -212,7 +212,8 @@ impl Inference<'_> {
             }
             Inferred::Value(Value::Iterator(item, running)) => {
                 let unasked = self.unasked(&[], running);
-                unasked.by((line, "extend"), Asks::InSteps)?;
+                let asking = unasked.by((line, "extend"), Asks::InSteps)?;
+                self.kept_in_memory((line, "extend"), &asking)?;
                 let kind = consumed(argument, Method::Alone(ConsumerAlone::Collect));
                 let ty = Inferred::Value(Value::Vec(item));
                 (open(item), Expr { ty, kind })

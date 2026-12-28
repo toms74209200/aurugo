@@ -15,8 +15,8 @@ use crate::parse::token::{
     word,
 };
 use crate::primitive::{
-    Arithmetic, Bitwise, Direction, Division, Ending, Equality, Extent, Limit, Logical, Operator,
-    Ordering, Range, Sign, Stream,
+    Arithmetic, Bitwise, Cut, Direction, Division, Ending, Equality, Extent, Limit, Logical,
+    Operator, Ordering, Range, Sign, Stream,
 };
 use crate::syntax::{
     Argument, Arm, AssociatedFunction, Block, Bound, BoundArgument, BoundArguments, Bounded,
@@ -1913,15 +1913,14 @@ impl From<Name> for Segment {
 }
 
 fn range<'a>(first: Parsed<'a, Expr>, next: Rule<Expr>, end: Rule<Expr>) -> Parsed<'a, Expr> {
-    let limit = either((
-        map(symbol(".."), |()| Limit::Excluded),
-        map(symbol("..="), |()| Limit::Included),
-    ));
-    let rest = optional(sequence((limit, end), identity));
-    extended(operators(first, next), rest, |start, (limit, end)| {
+    let rest = optional(after_start_of_range(end));
+    extended(operators(first, next), rest, |start, end| {
         let line = start.line;
-        let [start, end] = [start, end].map(Box::new);
-        let kind = Kind::Range { start, limit, end };
+        let cut = match end {
+            None => Cut::From(start),
+            Some((limit, end)) => Cut::Between([start, end], limit),
+        };
+        let kind = Kind::Range(cut.map(Box::new));
         Expr { line, kind }
     })
 }

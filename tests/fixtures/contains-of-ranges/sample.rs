@@ -109,6 +109,30 @@ pub fn in_order(value: i32, asked: bool) {
     println!("{found}");
 }
 
+pub fn without_an_end(mut value: i32, byte: u8, character: char, float: f64) {
+    println!(
+        "{} {} {} {} {} {}",
+        (5..).contains(&value),
+        !(i32::MIN..).contains(&value),
+        (b'a'..).contains(&byte),
+        ('\u{e000}'..).contains(&character),
+        !(0.5..).contains(&float),
+        (float..).contains(&-0.0),
+    );
+    println!(
+        "{}",
+        (shown("start", 1)..).contains(&shown("value", value))
+    );
+    println!("{}", (value..).contains(&next(&mut value)));
+    println!(
+        "{} {value}",
+        byte < 99 || (value..).contains(&next(&mut value))
+    );
+    if value > 5 && (next(&mut value)..).contains(&value) {
+        println!("from {value}");
+    }
+}
+
 pub fn changed(mut value: i32) {
     println!("{}", (value..value + 2).contains(&next(&mut value)));
     println!("{}", (value..=value).contains(&next(&mut value)));

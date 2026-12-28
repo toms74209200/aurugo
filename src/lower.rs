@@ -762,6 +762,10 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
+        Kind::Counted { cut, .. } => {
+            let forms = cut.ends().iter().map(|end| form(end));
+            forms.fold(Form::Expression, Form::max)
+        }
         Kind::Part { receiver, cut, .. } => {
             let forms = cut.ends().iter().map(|end| form(end));
             forms.fold(form(receiver), Form::max)
@@ -780,11 +784,6 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Repeated {
             value: left,
             count: right,
-        }
-        | Kind::Counted {
-            start: left,
-            end: right,
-            ..
         } => form(left).max(form(right)),
         Kind::Unwrapped {
             receiver, message, ..
@@ -847,9 +846,7 @@ fn form(source: &Expr<Type>) -> Form {
         }
         Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
         Kind::Matches { matched, guard } => return form_of_matches(matched, guard.as_deref()),
-        Kind::Within {
-            start, end, value, ..
-        } => return form_of_within([start, end], value),
+        Kind::Within { cut, value } => return form_of_within(cut, value),
         Kind::Control(_) => return Form::Statements,
         Kind::Closure(Closure { copies, .. }) if !copies.is_empty() => {
             return Form::ExpressionAfterStatements;
@@ -1557,18 +1554,8 @@ impl Lowering<'_, '_> {
                 });
                 Lifted { before, value }
             }
-            Kind::Counted {
-                of,
-                start,
-                limit,
-                end,
-            } => self.numbers(*of, *limit, [start, end]),
-            Kind::Within {
-                start,
-                limit,
-                end,
-                value,
-            } => self.within([start, end], *limit, value),
+            Kind::Counted { of, cut } => self.numbers(*of, cut),
+            Kind::Within { cut, value } => self.within(cut, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
             Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, consumer),
             Kind::Call(call) => {

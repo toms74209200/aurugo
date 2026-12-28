@@ -22,7 +22,7 @@ impl<F: FnMut() -> Option<Value>> Iterate for F {
     }
 }
 
-pub const MIRRORED: [(&str, u64); 62] = [
+pub const MIRRORED: [(&str, u64); 64] = [
     ("Option", 0xd0dc_994b_4d44_7db7),
     ("Iterator", 0x9df7_23f3_2257_bf08),
     ("Tuple2", 0x3941_781a_3c5e_d9d0),
@@ -32,6 +32,8 @@ pub const MIRRORED: [(&str, u64); 62] = [
     ("iterSlice", 0xca33_789a_6fb4_2c35),
     ("iterRange", 0x3e53_61e6_b53c_23d9),
     ("iterInclusive", 0x4885_5fc7_7ae5_b055),
+    ("iterFrom", 0x6f1c_b32c_a375_f9fc),
+    ("add", 0x7efb_037c_e24e_9772),
     ("iterOption", 0x0900_0deb_1436_d64a),
     ("inspectIter", 0x77ae_0414_7705_1671),
     ("filterIter", 0xbefb_d56a_39bc_3c54),
@@ -189,6 +191,16 @@ pub fn iter_inclusive(start: Value, end: Value) -> Next {
         start,
         end,
         is_done,
+    })
+}
+
+pub fn iter_from(start: Value, asked: impl Fn(Value) + 'static) -> Next {
+    let mut start = start;
+    Box::new(move || {
+        let next = start;
+        asked(next);
+        start = next + 1;
+        Some(next)
     })
 }
 

@@ -9,9 +9,9 @@ use crate::lower::statements::Destination;
 use crate::lower::{
     Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, pointee, ty,
 };
-use crate::primitive::{Arithmetic, Integer};
+use crate::primitive::{Arithmetic, Cut, Integer};
 use crate::program::{
-    Change, ChangingCall, Cut, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
+    Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
     StoredField, Taking, Type,
 };
 

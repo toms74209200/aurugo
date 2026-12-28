@@ -5,7 +5,7 @@ use crate::collections::{changing, taking};
 use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::names::ExportedName;
-use crate::primitive::{Arithmetic, Bitwise, Counting, Direction, Division, Integer, Limit};
+use crate::primitive::{Arithmetic, Bitwise, Counting, Cut, Direction, Division, Integer, Limit};
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, Listed, LocalId, Lookup, LoopForm,
     LoopId, PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
@@ -247,7 +247,7 @@ fn counted_range(over: &syntax::Expr) -> Option<CountedRange<'_>> {
     } else {
         (Counting::Up, over)
     };
-    let syntax::Kind::Range { start, limit, end } = &over.kind else {
+    let syntax::Kind::Range(Cut::Between([start, end], limit)) = &over.kind else {
         return None;
     };
     Some(CountedRange {
@@ -571,7 +571,7 @@ impl<'a> Inference<'a> {
                 (form, taken_apart.into_iter().collect())
             }
             syntax::LoopForm::For { pattern, over } => {
-                let items = self.expr(over, None)?;
+                let items = self.source(over)?;
                 self.loops.push(enclosing(End::Unit));
                 self.over(over.line, items, pattern)?
             }

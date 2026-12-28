@@ -1,7 +1,7 @@
 use crate::at_least_one::AtLeastOne;
 use crate::decimal::Decimal;
 use crate::primitive::{
-    Arithmetic, Ending, Extent, Limit, Operator, Padding, Presentation, Range, Sign, Stream,
+    Arithmetic, Cut, Ending, Extent, Operator, Padding, Presentation, Range, Sign, Stream,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -421,11 +421,7 @@ pub(crate) enum Kind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
-    Range {
-        start: Box<Expr>,
-        limit: Limit,
-        end: Box<Expr>,
-    },
+    Range(Cut<Box<Expr>>),
     Path {
         path: Path,
         fields: Fields<Expr, (Name, Expr)>,
