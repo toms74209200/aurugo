@@ -557,7 +557,7 @@ impl<'a> Inference<'a> {
                     limit,
                     end,
                 } = counted;
-                let (_, [first, last]) = self.counted(start, end)?;
+                let (_, [first, last]) = self.counted((start, limit, end))?;
                 self.loops.push(enclosing(End::Unit));
                 let pattern = self.pattern(pattern, Matched::new(first.ty), outside)?;
                 let (variable, taken_apart) = self.introduced(pattern, first.ty);

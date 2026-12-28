@@ -8,8 +8,7 @@ use crate::syntax;
 impl Inference<'_> {
     pub(super) fn counted(
         &mut self,
-        start: &syntax::Expr,
-        end: &syntax::Expr,
+        (start, limit, end): (&syntax::Expr, Limit, &syntax::Expr),
     ) -> Result<(Counted<Unknown>, [OpenExpr; 2]), Error> {
         let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
         self.coerce(end.line, last.ty, first.ty)?;
@@ -24,7 +23,7 @@ impl Inference<'_> {
             _ => "range without integers or chars",
         };
         let line = start.line;
-        let name = "..".to_string();
+        let name = limit.to_string();
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
     }
@@ -33,7 +32,7 @@ impl Inference<'_> {
         let syntax::Kind::Range { start, limit, end } = &source.kind else {
             return self.expr(source, None);
         };
-        let (of, [start, end]) = self.counted(start, end)?;
+        let (of, [start, end]) = self.counted((start, *limit, end))?;
         let way = match (of, limit) {
             (Counted::Integers(_), Limit::Excluded) => Way::ByIndex,
             (Counted::Integers(_), Limit::Included) | (Counted::Chars, _) => Way::Ranged,
@@ -61,15 +60,17 @@ mod tests {
         let without_a_type = "range without a known type";
         let of_others = "range without integers or chars";
         let cases = [
-            ("for i in\ntrue..true {}", of_others),
-            ("for i in\nb..=b {}", of_others),
-            ("for i in\n0.5..a {}", of_others),
-            ("for i in\n&'a'..&'b' {}", of_others),
-            ("|c, d| { for i in\nc..d {} };", without_a_type),
+            ("for i in\ntrue..true {}", of_others, ".."),
+            ("for i in\nb..=b {}", of_others, "..="),
+            ("for i in\n0.5..a {}", of_others, ".."),
+            ("for i in\n&'a'..&'b' {}", of_others, ".."),
+            ("(\n0.5..=a).count();", of_others, "..="),
+            ("|c, d| { for i in\nc..d {} };", without_a_type, ".."),
+            ("|c, d| { (\nc..=d).count(); };", without_a_type, "..="),
         ];
-        for (body, construct) in cases {
+        for (body, construct, name) in cases {
             let source = format!("fn f(a: f64, b: &u8) {{ {body} }}");
-            let name = "..".to_string();
+            let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
             let found = resolve(&parse(0, &source).unwrap().items.into());

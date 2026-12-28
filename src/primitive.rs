@@ -126,6 +126,15 @@ pub(crate) enum Limit {
     Included,
 }
 
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Limit::Excluded => "..",
+            Limit::Included => "..=",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Counting {
     Up,
