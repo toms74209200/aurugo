@@ -1333,6 +1333,7 @@ mod tests {
             ("(b..=c).step_by(2)", "iterInclusiveBy(b, c, 2)"),
             ("(0..c).step_by(k)", "iterRangeBy(0, c, k)"),
             ("(0..c).step_by(0)", "iterRangeBy(0, c, 0)"),
+            ("(0..u).step_by(k)", "iterRangeBy(0, u, k)"),
             ("(0..c).step_by(128)", "iterRangeBy(0, c, 128)"),
             ("(b..).step_by(2)", "iterFromBy(b, 2)"),
             ("(0..c).step_by(k).rev()", "revIter(iterRangeBy(0, c, k))"),
@@ -1342,7 +1343,7 @@ mod tests {
             ),
         ];
         for (over, expected) in cases {
-            let source = format!("fn f(k: usize, b: i8, c: i8) {{ for i in {over} {{}} }}");
+            let source = format!("fn f(k: usize, b: i8, c: i8, u: u8) {{ for i in {over} {{}} }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());

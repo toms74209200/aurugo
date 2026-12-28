@@ -183,14 +183,11 @@ impl OneByOne {
     }
 
     pub(crate) fn spaced(self) -> Self {
-        let by_number = ByNumber {
-            nth: self.asked().at_first.nth,
-            ..ByNumber::ALIKE
-        };
         OneByOne {
-            next: self.next,
-            at_first: by_number,
-            after_end: by_number,
+            at_first: ByNumber {
+                nth: self.at_first.nth,
+                ..ByNumber::ALIKE
+            },
             ..OneByOne::ALIKE
         }
     }
@@ -239,9 +236,8 @@ impl OneByOne {
     }
 
     pub(crate) fn spaced_from_end(self) -> Self {
-        let ByNumber { nth_zero, nth, .. } = self.at_first;
         OneByOne {
-            next: self.next.max(nth_zero).max(nth),
+            next: self.next.max(self.at_first.nth),
             ..self.spaced()
         }
     }

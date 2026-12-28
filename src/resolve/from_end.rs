@@ -426,6 +426,11 @@ mod tests {
             ),
             (
                 "take or skip that may give no values and is asked by number from its end by",
+                "step_by",
+                vec!["S.take(1).rev()\n.step_by(2);"],
+            ),
+            (
+                "take or skip that may give no values and is asked by number from its end by",
                 "next_back",
                 vec![
                     "S.take(n).take(1)\n.next_back();",
@@ -515,6 +520,8 @@ mod tests {
             "S.step_by(2).rev().rev().take(2).count();",
             "v.iter().step_by(2).rev().take(2).rev().count();",
             "S.take(2).step_by(2).rev();",
+            "S.take(2).step_by(1).rev().nth(2);",
+            "let mut i = S.step_by(2).flat_map(|x| vec![x]); i.by_ref().rev();",
             "let mut i = v.iter().take(3).step_by(2); i.by_ref().rev();",
             "S.zip(S).rev().skip(n).count();",
             "S.zip(S).rev().skip(1).take(n).count();",
