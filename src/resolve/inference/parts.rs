@@ -1,6 +1,7 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Cut, Extent, Integer, Range, Sign};
-use crate::program::{Expr, Kind, PartOf};
+use crate::program::{Block, Control, Expr, Kind, Lookup, PartOf};
+use crate::resolve::inference::ranges::again;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Value};
 use crate::syntax;
@@ -27,6 +28,59 @@ impl Inference<'_> {
                 Kind::Part { of, receiver, cut }
             }
         };
+        Ok(Expr { ty, kind })
+    }
+
+    pub(super) fn at(
+        &mut self,
+        line: usize,
+        (receiver, value): (OpenExpr, Value),
+        index: &syntax::Expr,
+    ) -> Result<OpenExpr, Error> {
+        let Some((of, ty)) = self.unsized_in(Inferred::Value(value)) else {
+            let reason = Reason::Types;
+            return Err(Error { line, reason });
+        };
+        let line = index.line;
+        let usize = Inferred::Value(Value::USIZE);
+        let sought = self.expr(index, Some(usize))?;
+        let (0, Value::Range(kind, end)) = self.unknowns.behind(sought.ty) else {
+            let (Value::Vec(element) | Value::Slice(element)) = value else {
+                let reason = Reason::Types;
+                return Err(Error { line, reason });
+            };
+            self.coerce(line, sought.ty, usize)?;
+            let kind = Kind::Lookup {
+                lookup: Lookup::Element,
+                receiver: Box::new(receiver),
+                sought: Box::new(sought),
+            };
+            let ty = Inferred::Value(Value::Open(element));
+            return Ok(Expr { ty, kind });
+        };
+        self.coerce(line, Inferred::Value(Value::Open(end)), usize)?;
+        let (before, cut) = self.ends_of(sought, (kind, end));
+        let part = |receiver, cut| {
+            let receiver = Box::new(receiver);
+            let kind = Kind::Part { of, receiver, cut };
+            Expr { ty, kind }
+        };
+        let Some(before) = before else {
+            return Ok(part(receiver, cut));
+        };
+        let (first, receiver) = match again(&receiver) {
+            Some(_) => (None, receiver),
+            None => {
+                let ty = receiver.ty;
+                let (stored, kind) = self.stored(receiver);
+                (Some(stored), Expr { ty, kind })
+            }
+        };
+        let block = Block {
+            statements: first.into_iter().chain([before]).collect(),
+            value: Some(Box::new(part(receiver, cut))),
+        };
+        let kind = Kind::Control(Control::Block(block));
         Ok(Expr { ty, kind })
     }
 
@@ -71,7 +125,9 @@ impl Inference<'_> {
 mod tests {
     use crate::error::{Error, Reason};
     use crate::parse::parse;
-    use crate::resolve::resolve;
+    use crate::program::Type;
+    use crate::resolve::{Integer, resolve};
+    use std::rc::Rc;
 
     #[test]
     fn when_part_with_each_receiver_then_returns_a_slice_of_its_elements() {
@@ -257,18 +313,51 @@ mod tests {
                 Some(("target of the operator", "=")),
             ),
             ("v[1..].push(1);", Some(("method of a slice", "push"))),
+            ("let r = 0..1; v[r].reverse();", None),
+            ("let r = 0..1; v[r.clone()].reverse();", None),
+            ("let r = 1..; v[r][0] = 1;", None),
+            (
+                "v[h()].reverse();",
+                Some(("target of the method", "reverse")),
+            ),
         ];
         for (body, refused) in cases {
             let source = format!(
-                "fn g(a: &mut Vec<Vec<u8>>) -> &mut Vec<Vec<u8>> {{ a }} fn f(mut v: Vec<u8>, mut w: Vec<Vec<u8>>) {{\n{body} }}"
+                "fn h() -> std::ops::Range<usize> {{ 0..1 }} fn g(a: &mut Vec<Vec<u8>>) -> &mut Vec<Vec<u8>> {{ a }}
+                fn f(mut v: Vec<u8>, mut w: Vec<Vec<u8>>) {{\n{body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             let expected = refused.map(|(construct, name)| {
                 let name = name.to_string();
                 let reason = Reason::Meaning { construct, name };
-                Error { line: 2, reason }
+                Error { line: 3, reason }
             });
             assert_eq!(program.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_at_with_a_range_then_returns_a_part_with_ends_of_the_type_of_an_index() {
+        let cases = [
+            ("let r = 0..1; let b = &v[r];", "r"),
+            ("let r = 0..=1; let b = &v[r];", "r"),
+            ("let r = 1..; let b = &v[r];", "r"),
+            ("let r = 1..; let b = &t[r];", "r"),
+            ("let r = 0..1; let b = t[r].len();", "r"),
+            ("let r = 0..1; let b = &v[(r)];", "r"),
+            ("let r = 0; let b = v[r];", "r"),
+        ];
+        let usize = Rc::new(Type::Integer(Integer::Usize));
+        for (body, name) in cases {
+            let source = format!("fn f(v: &[u8], t: &str) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[0].locals.iter();
+            let found = locals.find(|local| local.name == name).unwrap();
+            let end = match &found.ty {
+                Type::Range(_, end) => end,
+                _ => &Rc::new(found.ty.clone()),
+            };
+            assert_eq!(*end, usize, "{body}");
         }
     }
 
@@ -284,10 +373,16 @@ mod tests {
             "let a: &[bool] =\n&v[..];",
             "let a: Vec<u8> =\nv[..];",
             "v == v[..\n1.5];",
+            "let r = 0..1u8; &v[\nr];",
+            "&v[\n(0..1u8)];",
+            "v[\ntrue];",
+            "t[\n1];",
+            "\nn[1];",
+            "let r = 0..1; &\nn[r];",
         ];
         for body in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, n: usize) {{ {body} }}"
+                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, n: usize, t: &str) {{ {body} }}"
             );
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });

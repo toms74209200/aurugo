@@ -1040,6 +1040,7 @@ pub(crate) enum ConsumerAlone {
     Next,
     NextBack(LastBy),
     Count,
+    Len,
     Last,
     Extreme(Extreme),
     Total(Total),

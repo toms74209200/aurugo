@@ -157,15 +157,6 @@ impl<'a> Inference<'a> {
         let line = method.name.line;
         let name = method.name.text.as_str();
         let read_before = self.reads.len();
-        if let (syntax::Kind::Range(cut), "contains", [value]) = (&receiver.kind, name, arguments) {
-            if !method.arguments.is_empty() {
-                let construct = "type arguments of the method";
-                let name = name.to_string();
-                let reason = Reason::Meaning { construct, name };
-                return Err(Error { line, reason });
-            }
-            return Ok(self.within(cut, value)?.into());
-        }
         let receiver = match &receiver.kind {
             syntax::Kind::Range(_) if !is_of_value(name) => self.source(receiver)?.into(),
             _ => self.receiver(receiver)?,
@@ -456,6 +447,10 @@ impl<'a> Inference<'a> {
                 });
             }
             (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
+            (Value::Range(kind, end), name, _) if is_of_value(name) => {
+                let range = (receiver, (kind, end));
+                return self.method_of_range(&method.name, range, arguments);
+            }
             (Value::Range(kind, end), name, _) => {
                 let range = (receiver, layers.as_slice());
                 let numbers = self.numbers_asked((line, name), range, (kind, end))?;

@@ -166,6 +166,10 @@ impl Lowering<'_, '_> {
                 HelperName::NextBack
             }
             Method::Alone(ConsumerAlone::Count) => HelperName::CountIter,
+            Method::Alone(ConsumerAlone::Len) => {
+                self.support.last_by = LastBy::Counting;
+                HelperName::LenOf
+            }
             Method::Alone(ConsumerAlone::Last) => HelperName::LastIter,
             Method::Alone(ConsumerAlone::Extreme(Extreme::Min)) => HelperName::MinIter,
             Method::Alone(ConsumerAlone::Extreme(Extreme::Max)) => HelperName::MaxIter,

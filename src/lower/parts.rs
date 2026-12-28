@@ -386,11 +386,18 @@ mod tests {
                 "H(v, add(uint(len(elementAt(w, a))), uint(len(v[a:]))))",
             ),
             ("&w[a][w[b].len()..]", "elementAt(w, a)[uint(len(w[b])):]"),
+            ("&v[(a..b)]", "sliceOf(v, a, b)"),
+            ("&v[r]", "sliceOf(v, r.Start, r.End)"),
+            ("&v[r.clone()]", "sliceOf(v, r.Start, r.End)"),
+            ("&v[i]", "sliceThrough(v, i.Start, i.End)"),
+            ("&v[s]", "v[s.Start:]"),
+            ("&m[r]", "sliceOf(*m, r.Start, r.End)"),
         ];
         for (value, expected) in cases {
             let source = format!(
                 "fn g(a: usize) -> usize {{ a }} fn h(a: &[u8], b: usize) -> &[u8] {{ a }}
-                fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, w: &'a [Vec<u8>], a: usize, b: usize) -> &'a [u8] {{ {value} }}"
+                fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, w: &'a [Vec<u8>], a: usize, b: usize,
+                    r: std::ops::Range<usize>, i: std::ops::RangeInclusive<usize>, s: std::ops::RangeFrom<usize>) -> &'a [u8] {{ {value} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -398,6 +405,44 @@ mod tests {
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let expected = format!("\treturn {expected}");
             assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_part_with_a_range_that_is_no_path_then_returns_it_stored_after_the_receiver() {
+        let cases = [
+            (
+                "&v[g()]",
+                "{
+                var value Range[uint] = G()
+                b = sliceOf(v, value.Start, value.End)
+                }",
+            ),
+            (
+                "&w[0][g()]",
+                "{
+                var value []uint8 = w[0]
+                var value2 Range[uint] = G()
+                b = sliceOf(value, value2.Start, value2.End)
+                }",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "fn g() -> std::ops::Range<usize> {{ 0..1 }}
+                fn f(v: &[u8], w: &[Vec<u8>]) {{ let b = {value}; b; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| *line != "\t{");
+            let found: Vec<&str> = lines
+                .take(expected.lines().count())
+                .map(str::trim)
+                .collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{file}");
         }
     }
 }

@@ -235,10 +235,6 @@ impl<A> Cut<A> {
             Cut::Between(_, Limit::Included) => RangeKind::Included,
         }
     }
-
-    pub(crate) fn operator(&self) -> &'static str {
-        self.kind().operator()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

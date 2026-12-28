@@ -48,7 +48,7 @@ use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::iterators::{AskedLess, CloneRun};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
-use crate::resolve::inference::ranges::{end_of_range, field_of_range};
+use crate::resolve::inference::ranges::{end_of_range, field_of_range, without_numbers};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -568,11 +568,7 @@ pub(super) fn function<'a>(
     });
     let mut ranges = inference.unknowns.ranges.iter();
     let refused = ranges.find_map(|RangeEnds { line, kind, ty }| {
-        let construct = "type argument of";
-        let name = kind.name().to_string();
-        let reason = Reason::Meaning { construct, name };
-        let line = *line;
-        (!is_end_of_range(&solution.ty(*ty))).then_some(Error { line, reason })
+        (!is_end_of_range(&solution.ty(*ty))).then(|| without_numbers(*line, *kind))
     });
     if let Some(refused) = refused {
         return Err(refused);
@@ -2139,6 +2135,13 @@ impl<'a> Inference<'a> {
                         None => self.expr(operand, expected)?,
                     },
                 };
+                if let Inferred::Value(Value::Slice(_) | Value::Str) =
+                    self.unknowns.found(operand.ty)
+                {
+                    let Expr { ty, kind } = operand;
+                    let ty = self.unknowns.reference(line, ty);
+                    return Ok(Expr { ty, kind });
+                }
                 self.asked(Postponed::Borrow {
                     line,
                     operand: operand.ty,
@@ -2289,7 +2292,7 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty: bool, kind })
             }
-            syntax::Kind::Range(cut) => self.range_value(line, cut, expected),
+            syntax::Kind::Range(cut) => self.range_value(cut, expected),
             syntax::Kind::Path { path, fields }
                 if self.called_local(path, fields).is_none()
                     && self.called_function(path, fields).is_none() =>
@@ -2334,23 +2337,17 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Index { receiver, index } => {
                 let receiver = self.unsettled(receiver, None)?;
-                let receiver = Box::new(self.innermost(receiver.itself()));
+                let receiver = self.innermost(receiver.itself());
                 let (_, value) = self.unknowns.behind(receiver.ty);
-                let (lookup, element, sought) = match value {
-                    Value::Vec(element) | Value::Slice(element) => {
-                        let sought = self.typed(index, Inferred::Value(Value::USIZE))?;
-                        (Lookup::Element, element, sought)
-                    }
-                    Value::HashMap(key, value) => (Lookup::Entry, value, self.key(index, key)?),
-                    _ => return mistyped(),
+                let Value::HashMap(key, value) = value else {
+                    return self.at(line, (receiver, value), index);
                 };
-                let sought = Box::new(sought);
                 let kind = Kind::Lookup {
-                    lookup,
-                    receiver,
-                    sought,
+                    lookup: Lookup::Entry,
+                    receiver: Box::new(receiver),
+                    sought: Box::new(self.key(index, key)?),
                 };
-                let ty = Inferred::Value(Value::Open(element));
+                let ty = Inferred::Value(Value::Open(value));
                 Ok(Expr { ty, kind })
             }
             syntax::Kind::Part { receiver, extent } => self.part(line, receiver, extent),
