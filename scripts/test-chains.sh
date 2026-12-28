@@ -8,7 +8,8 @@ set -u
 # listed adapters and uses need. Some have none: foldIter runs the mirror of valuesOf, flattenIter
 # does the work of mapIter, also from the end, nextBack is a call of the mirror, and iterInclusiveBy
 # runs the mirrors of iterInclusive and stepByIter. Helpers of adapters and uses that are not
-# listed, such as allIter, sumIter and collectIter, are not compared.
+# listed, such as allIter, productIter and untilErr, are not compared. collectIter and sumIter are
+# compared only inside untilNone, where they ask as they do alone.
 #
 # It fails too when the model and the helpers drift apart: when the text of a helper changes, or
 # when the Go of a chain has other helpers or another order of them. What it does not see is a

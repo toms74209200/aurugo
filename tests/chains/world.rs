@@ -163,7 +163,7 @@ impl World {
         move |value| world.happens(Event::Shown(place, value))
     }
 
-    pub fn judging(self: &Rc<Self>, place: Place) -> impl Fn(Value) -> bool + 'static {
+    pub fn judging(self: &Rc<Self>, place: Place) -> impl Fn(Value) -> bool + 'static + use<> {
         let world = Rc::clone(self);
         let is_for_all = self.drawn(place, HABIT) % 4 < 2;
         move |value| {
@@ -173,7 +173,10 @@ impl World {
         }
     }
 
-    pub fn keeping(self: &Rc<Self>, place: Place) -> impl Fn(Value) -> Option<Value> + 'static {
+    pub fn keeping(
+        self: &Rc<Self>,
+        place: Place,
+    ) -> impl Fn(Value) -> Option<Value> + 'static + use<> {
         let holds = self.judging(place);
         move |value| holds(value).then_some(value)
     }
