@@ -8,7 +8,7 @@ use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Expr, InTurn, LentRange, Seeking, Total, Type,
+    Counted, Expr, InTurn, Kind, LentRange, Seeking, Total, Type,
 };
 
 fn numbers_between(limit: Limit) -> HelperName {
@@ -83,6 +83,25 @@ impl Lowering<'_, '_> {
         Lifted { before, value }
     }
 
+    fn numbers_by(&mut self, of: Integer, cut: &Cut<Box<Expr<Type>>>, step: &Expr<Type>) -> Lifted {
+        let helper = match cut {
+            Cut::From(_) => HelperName::IterFromBy,
+            Cut::Between(_, Limit::Excluded) => HelperName::IterRangeBy,
+            Cut::Between(_, Limit::Included) => HelperName::IterInclusiveBy,
+        };
+        let ends = cut.ends().iter().map(|end| &**end);
+        let (before, arguments) = self.operands(ends.chain([step]));
+        let ty = type_argument(&go::Type::Integer(of), &arguments[..cut.ends().len()]);
+        let mut arguments = arguments.into_iter();
+        let start = arguments.next().map(|start| match ty {
+            Some(ty) => converted(start, ty),
+            None => start,
+        });
+        let arguments = start.into_iter().chain(arguments);
+        let value = self.helped(helper, None, arguments.collect());
+        Lifted { before, value }
+    }
+
     pub(super) fn adapted(
         &mut self,
         into: &Type,
@@ -90,6 +109,14 @@ impl Lowering<'_, '_> {
         adapter: &Adapter<Box<Expr<Type>>>,
     ) -> Lifted {
         let (before, helper, values) = match adapter {
+            Adapter::With(AdapterWith::StepBy, step)
+                if let Kind::Counted {
+                    of: Counted::Integers(of),
+                    cut,
+                } = &iterator.kind =>
+            {
+                return self.numbers_by(*of, cut, step);
+            }
             Adapter::With(adapter, argument) => {
                 let (before, values) = self.pair(iterator, argument);
                 let helper = match adapter {
@@ -563,6 +590,31 @@ mod tests {
                 "(n..=n).rev().count()",
                 "countIter(revIter(iterInclusive(n, n)))",
             ),
+            (
+                "(0..n).step_by(2).count()",
+                "countIter(iterRangeBy(0, n, 2))",
+            ),
+            (
+                "(0..9u8).step_by(v.len()).count()",
+                "countIter(iterRangeBy(uint8(0), 9, uint(len(v))))",
+            ),
+            (
+                "(n..=9).step_by(2).rev().count()",
+                "countIter(revIter(iterInclusiveBy(n, 9, 2)))",
+            ),
+            ("(n..).step_by(2).count()", "countIter(iterFromBy(n, 2))"),
+            (
+                "(0..).step_by(2).count()",
+                "countIter(iterFromBy(int32(0), 2))",
+            ),
+            (
+                "(0..n).rev().step_by(2).count()",
+                "countIter(stepByIter(revIter(iterRange(0, n)), 2))",
+            ),
+            (
+                "('a'..='z').step_by(2).count()",
+                "countIter(stepByIter(iterInclusive('a', 'z'), 2))",
+            ),
             ("('a'..='z').count()", "countIter(iterInclusive('a', 'z'))"),
             ("(c..'z').count()", "countIter(iterRange(c, 'z'))"),
             ("(n..).count()", "countIter(iterFrom(n))"),
@@ -626,6 +678,14 @@ mod tests {
                 "return countIter(revIter(iterRangeOf(r)))",
             ),
             ("r.into_iter().count()", "return countIter(iterRangeOf(r))"),
+            (
+                "r.step_by(2).count()",
+                "return countIter(stepByIter(iterRangeOf(r), 2))",
+            ),
+            (
+                "s.step_by(2).count()",
+                "return countIter(iterFromBy(s.Start, 2))",
+            ),
             ("i.count()", "return countIter(iterInclusiveOf(i))"),
             ("s.count()", "return countIter(iterFrom(s.Start))"),
             ("t.count()", "return countIter(iterRunesFrom(t.Start))"),

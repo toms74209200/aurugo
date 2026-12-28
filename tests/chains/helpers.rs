@@ -22,7 +22,7 @@ impl<F: FnMut() -> Option<Value>> Iterate for F {
     }
 }
 
-pub const MIRRORED: [(&str, u64); 68] = [
+pub const MIRRORED: [(&str, u64); 72] = [
     ("Option", 0xd0dc_994b_4d44_7db7),
     ("Iterator", 0x9df7_23f3_2257_bf08),
     ("Tuple2", 0x3941_781a_3c5e_d9d0),
@@ -32,6 +32,8 @@ pub const MIRRORED: [(&str, u64); 68] = [
     ("iterSlice", 0xca33_789a_6fb4_2c35),
     ("iterRange", 0x3e53_61e6_b53c_23d9),
     ("iterInclusive", 0x4885_5fc7_7ae5_b055),
+    ("iterInclusiveBy", 0x338d_e2ad_74a0_d794),
+    ("lastInSteps", 0x9cd1_281c_cd39_e0c8),
     ("iterFrom", 0x6f1c_b32c_a375_f9fc),
     ("add", 0x7efb_037c_e24e_9772),
     ("iterOption", 0x0900_0deb_1436_d64a),
@@ -55,6 +57,7 @@ pub const MIRRORED: [(&str, u64); 68] = [
     ("nextBackOfSliceIter", 0x390b_e8db_fe54_9b97),
     ("nextBackOfRangeIter", 0xec91_3117_bf93_579d),
     ("nextBackOfInclusiveIter", 0xeb17_8561_1faa_2767),
+    ("nextBackOfRangeByIter", 0x348d_c64a_c327_22df),
     ("nextBackOfOptionIter", 0x0311_279f_f639_1786),
     ("nextBackOfMappedIter", 0x3a53_93c3_7f85_b1b0),
     ("nextBackOfInspectedIter", 0xe951_439f_b39c_8707),
@@ -67,6 +70,7 @@ pub const MIRRORED: [(&str, u64); 68] = [
     ("lenOfSliceIter", 0xfeeb_81fc_754a_28b6),
     ("lenOfRangeIter", 0xdcb4_684d_de0b_1312),
     ("lenOfInclusiveIter", 0xad52_d744_6c75_dfbc),
+    ("lenOfRangeByIter", 0xed56_d8ce_2add_7869),
     ("lenOfMappedIter", 0x1aea_244f_e80c_380b),
     ("lenOfInspectedIter", 0xc8c4_1f24_4cd6_dec8),
     ("lenOfReversedIter", 0x9a11_ffe6_2bd6_c0d1),

@@ -129,6 +129,13 @@ impl<S: Side> Go<S> {
                 let start = Node::Start(helper, Rc::clone(start));
                 Ok(wrapping.around(Go(Rc::new(start))))
             }
+            Node::Stepped(source, step)
+                if step.helper == "stepByIter"
+                    && matches!(*source.0, Node::Start("iterInclusive", _)) =>
+            {
+                let wrapping = Wrapping::before("iterInclusiveBy", written)?;
+                Ok(wrapping.around(Go(Rc::clone(&self.0))))
+            }
             Node::Stepped(source, step) => {
                 let GoStep {
                     helper,

@@ -2776,6 +2776,26 @@ mod tests {
                 let lend_from = Shared::Helper(HelperName::LendFrom);
                 vec![option, iterator, from, Shared::Integer, lend_from, add]
             }),
+            ("fn f(a: u8) { (0..a).step_by(2).next_back(); }", {
+                let helpers = [
+                    HelperName::IterRangeBy,
+                    HelperName::IterInclusiveBy,
+                    HelperName::LastInSteps,
+                    HelperName::StepOf,
+                    HelperName::NextBack,
+                    HelperName::LenOf,
+                ];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let methods = [Shared::Length(Length::RangeBy), Shared::Back(Back::RangeBy)];
+                let types = [option, iterator, Shared::Integer];
+                shared.chain(types).chain(methods).collect()
+            }),
+            ("fn f(a: u8) { (a..).step_by(2).next(); }", {
+                let helpers = [HelperName::IterFromBy, HelperName::StepOf];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, Shared::Integer, add];
+                shared.chain(types).collect()
+            }),
             ("fn f(a: u8) { (0..=a).len(); }", {
                 let helpers = [HelperName::IterInclusive, HelperName::LenOf];
                 let shared = helpers.map(Shared::Helper).into_iter();
