@@ -88,7 +88,7 @@ fn asked_in_place(line: usize, name: &str) -> Error {
 }
 
 impl Inference<'_> {
-    fn counted_by(
+    pub(super) fn counted_by(
         &mut self,
         line: usize,
         ty: Inferred,
@@ -784,6 +784,40 @@ mod tests {
                 let found = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(found.err(), None, "{value}.{method}");
             }
+        }
+    }
+
+    #[test]
+    fn when_flattened_with_ranges_then_returns_error_except_for_integers_with_an_end() {
+        let without_an_end = "ranges without an end in turn in";
+        let of_chars = "ranges of chars in turn in";
+        let cases = [
+            ("(0..a)\n.flat_map(|x| x..a);", None),
+            ("(0..a)\n.flat_map(|x| x..=a);", None),
+            ("vec![0..a]\n.into_iter().flatten();", None),
+            (
+                "(0..a)\n.flat_map(|x| x..);",
+                Some((without_an_end, "flat_map")),
+            ),
+            (
+                "(0..a)\n.map(|x| x..).flatten();",
+                Some((without_an_end, "flatten")),
+            ),
+            ("(b..c)\n.flat_map(|x| x..c);", Some((of_chars, "flat_map"))),
+            (
+                "(0..a)\n.flat_map(|x| 0.5..1.5);",
+                Some(("range without integers or chars", "..")),
+            ),
+        ];
+        for (body, refused) in cases {
+            let source = format!("fn f(a: u8, b: char, c: char) {{ {body} }}");
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{body}");
         }
     }
 

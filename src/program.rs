@@ -999,6 +999,7 @@ pub(crate) enum InTurn {
     Iterator,
     Elements,
     Option,
+    Range(Limit),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

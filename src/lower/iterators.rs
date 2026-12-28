@@ -11,6 +11,13 @@ use crate::program::{
     Counted, Expr, InTurn, Seeking, Total, Type,
 };
 
+fn numbers_between(limit: Limit) -> HelperName {
+    match limit {
+        Limit::Excluded => HelperName::IterRangeOf,
+        Limit::Included => HelperName::IterInclusiveOf,
+    }
+}
+
 impl Lowering<'_, '_> {
     pub(super) fn numbers(&mut self, of: Counted<Integer>, cut: &Cut<Box<Expr<Type>>>) -> Lifted {
         let (start, end, helper) = match cut {
@@ -35,11 +42,7 @@ impl Lowering<'_, '_> {
 
     pub(super) fn numbers_of(&mut self, limit: Limit, range: &Expr<Type>) -> Lifted {
         let Lifted { before, value } = self.value(range);
-        let helper = match limit {
-            Limit::Excluded => HelperName::IterRangeOf,
-            Limit::Included => HelperName::IterInclusiveOf,
-        };
-        let numbers = self.helped(helper, None, vec![value]);
+        let numbers = self.helped(numbers_between(limit), None, vec![value]);
         let value = match &range.ty {
             Type::Range(_, end) if **end == Type::Char => self.only_chars(numbers),
             _ => numbers,
@@ -117,6 +120,7 @@ impl Lowering<'_, '_> {
                     InTurn::Iterator => None,
                     InTurn::Elements => Some(HelperName::IterSlice),
                     InTurn::Option => Some(HelperName::IterOption),
+                    InTurn::Range(limit) => Some(numbers_between(*limit)),
                 };
                 let value = made.into_iter().fold(value, |value, made| {
                     self.support.helpers.insert(made);
@@ -733,6 +737,14 @@ mod tests {
             (
                 "s.chars().flat_map(|a| Some(a)).next();",
                 "flattenIter(mapIter(mapIter(iterChars(s), func(a rune) Option[rune] { return Some(a) }), iterOption)).Next()",
+            ),
+            (
+                "s.bytes().flat_map(|a| 0..a).next();",
+                "flattenIter(mapIter(mapIter(iterSlice([]uint8(s)), func(a uint8) Range[uint8] { return Range[uint8]{Start: 0, End: a} }), iterRangeOf)).Next()",
+            ),
+            (
+                "vec![0..=1].into_iter().flatten().next();",
+                "flattenIter(mapIter(iterSlice([]RangeInclusive[int32]{RangeInclusive[int32]{Start: 0, End: 1}}), iterInclusiveOf)).Next()",
             ),
         ];
         for (body, expected) in cases {
