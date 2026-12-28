@@ -28,6 +28,7 @@ func main() {
 	}
 	for start := range floats {
 		for end := range floats {
+			sample.WithoutAStartOfFloats(floats[start], floats[end])
 			for value := range floats {
 				sample.Floats(floats[value], floats[start], floats[end])
 				if start < 9 && end < 9 && value < 9 {
@@ -53,6 +54,8 @@ func main() {
 	for value := range 9 {
 		b := []uint8{0, 96, 97, 255}[value%4]
 		sample.WithoutAnEnd(int32(value), b, characters[value], floats[value])
+		sample.WithoutAStart(int32(value), b, characters[value])
+		fmt.Println(sample.Filled([]uint8{7, 8, 9}, uint(value)))
 	}
 	for at := range uint(5) {
 		span := sample.Span{Start: at, End: at + 1, Bytes: make([]uint8, at)}
