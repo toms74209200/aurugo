@@ -567,6 +567,9 @@ fn choose<T>(which: bool, first: T, second: T) -> T {
 fn same<T: PartialEq>(first: &T, second: &T) -> bool {
     first == second
 }
+fn put_in<T>(place: &mut T, value: T) {
+    *place = value;
+}
 fn repeated<T: Clone>(value: T, count: usize) -> Vec<T> {
     let mut held = Held::new(value);
     let mut next = 0;
@@ -3615,6 +3618,9 @@ impl Generator {
         depth: u32,
     ) -> String {
         let typed = Literals::TypedByContext;
+        if self.below(3) == 0 {
+            return self.change_of_found_value((key, value), place, scope, depth);
+        }
         let of = key.in_rust();
         let key = self.key(key, scope, depth);
         let entry = match self.below(4) {
@@ -3628,14 +3634,29 @@ impl Generator {
                 format!("{place}.entry({key}).or_insert({made})")
             }
         };
-        match self.below(5) {
+        match self.below(9) {
             0 => entry,
             1 => {
+                let new = self.expr(value, typed, scope, depth);
+                format!("put_in({entry}, {new})")
+            }
+            2 => {
+                let change = self.change_of_value(value, "named", &Scope::new(), 0);
+                format!(
+                    "{{ let named = {entry}; let mut change = || {{ {change}; }}; change(); change(); }}"
+                )
+            }
+            3 | 4 => {
+                let [first, second] =
+                    [(); 2].map(|()| self.change_of_value(value, "named", scope, depth));
+                format!("{{ let named = {entry}; {first}; {second}; }}")
+            }
+            5 => {
                 self.calls += 1;
                 let (name, call) = (value.in_names(), self.calls);
                 format!("trace_{name}({call}, {entry}.clone())")
             }
-            2 => {
+            6 => {
                 let made = self.leaf(value, typed, scope);
                 let taken = self.one_of(&["unwrap()", "expect(\"no value\")"]);
                 let lent = format!("{place}.get_mut(&key).{taken}");
@@ -3646,6 +3667,50 @@ impl Generator {
             }
             _ => self.change_of_value(value, &entry, scope, depth),
         }
+    }
+
+    fn change_of_found_value(
+        &mut self,
+        (key, value): (Type, Type),
+        place: &str,
+        scope: &Scope,
+        depth: u32,
+    ) -> String {
+        let typed = Literals::TypedByContext;
+        let of = key.in_rust();
+        let sought = self.key(key, scope, depth);
+        let next = self.key(key, scope, 0);
+        let made = self.leaf(value, typed, scope);
+        let [first, second] = [(); 2].map(|()| self.change_of_value(value, "named", scope, depth));
+        let looked_up = format!("let mut key: {of} = {sought}; ");
+        let change = match self.below(4) {
+            0 => format!(
+                "if let Some(named) = {place}.get_mut(&key) {{ key = {next}; {first}; {second}; }} \
+                 else {{ {place}.insert(key.clone(), {made}); }}"
+            ),
+            1 => {
+                let guard = self.leaf(Type::Bool, typed, scope);
+                format!(
+                    "match {place}.get_mut(&key) {{ Some(named) if {guard} => {{ {first}; }} \
+                     Some(named) => {{ {second}; }} None => {{ {place}.insert(key.clone(), {made}); }} }}"
+                )
+            }
+            2 => {
+                let loops = std::mem::take(&mut self.loops);
+                let change = self.change_of_value(value, "named", scope, depth);
+                self.loops = loops;
+                format!(
+                    "let mut turns = 0; while let Some(named) = {place}.get_mut(&key) {{ turns += 1; {change}; \
+                     if turns > 2 {{ {place}.remove(&key); }} }}"
+                )
+            }
+            _ => format!(
+                "let named = {place}.entry(key.clone()).or_insert({made}); key = {next}; {first}; {second};"
+            ),
+        };
+        self.calls += 1;
+        let (name, call) = (key.in_names(), self.calls);
+        format!("{{ {looked_up}{change} trace_{name}({call}, key); }}")
     }
 
     fn change_of_value(&mut self, ty: Type, lent: &str, scope: &Scope, depth: u32) -> String {
