@@ -932,7 +932,6 @@ mod tests {
             ("b\n.by_ref();", around, "by_ref"),
             ("(&r)\n.next();", around, "next"),
             ("let d = &mut b; d\n.next();", around, "next"),
-            ("if let E::A(d) = e { d\n.count(); d.next(); }", "", ""),
             (
                 "if let E::A(d) = e { d\n.map(|x| x).count(); }",
                 open,
@@ -949,13 +948,21 @@ mod tests {
             let source = format!(
                 "use std::ops::{{Range, RangeInclusive}}; enum E {{ A(Range<u8>), B }} fn f(a: u8, mut r: Range<u8>, mut i: RangeInclusive<u8>, mut c: Range<char>, mut b: Box<Range<u8>>, e: &mut E) {{ {body} }}"
             );
-            let expected = (!construct.is_empty()).then(|| {
-                let name = name.to_string();
-                let reason = Reason::Meaning { construct, name };
-                Error { line: 2, reason }
-            });
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
             let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found.err(), expected, "{body}");
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_asked_with_a_range_in_an_open_enum_then_returns_program_for_each_consumer() {
+        for method in ["next()", "count()", "any(|x| x == 1)", "for_each(|x| {})"] {
+            let source = format!(
+                "use std::ops::Range; enum E {{ A(Range<u8>), B }} fn f(e: &mut E) {{ if let E::A(d) = e {{ d.{method}; d.{method}; }} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), None, "{method}");
         }
     }
 
