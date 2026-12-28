@@ -1,8 +1,9 @@
 use crate::error::{Error, Reason};
 use crate::primitive::Limit;
 use crate::program::{Counted, Expr, Kind};
+use crate::resolve::inference::postponed::{Postponed, WithinEnds};
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Unknown, Value, Way};
+use crate::resolve::unknowns::{Inferred, Unknown, Value, Way};
 use crate::syntax;
 
 impl Inference<'_> {
@@ -26,6 +27,28 @@ impl Inference<'_> {
         let name = limit.to_string();
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
+    }
+
+    pub(super) fn within(
+        &mut self,
+        (start, limit, end): (&syntax::Expr, Limit, &syntax::Expr),
+        value: &syntax::Expr,
+    ) -> Result<OpenExpr, Error> {
+        let first = self.expr(start, None)?;
+        let ty = first.ty;
+        let last = self.typed(end, ty)?;
+        let line = start.line;
+        self.asked(Postponed::Within(WithinEnds { line, limit, ty }))?;
+        let sought = self.unknowns.reference(value.line, ty);
+        let value = self.typed(value, sought)?;
+        let kind = Kind::Within {
+            start: Box::new(first),
+            limit,
+            end: Box::new(last),
+            value: Box::new(value),
+        };
+        let ty = Inferred::Value(Value::Bool);
+        Ok(Expr { ty, kind })
     }
 
     pub(super) fn source(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
@@ -76,6 +99,67 @@ mod tests {
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_within_with_literals_then_returns_operands_of_one_type() {
+        let cases = [
+            ("(1..5).contains(&{ let b = 3; g(b); b })", Integer::U64),
+            ("(1..n).contains(&{ let b = 3; b })", Integer::U64),
+            ("({ let b = 3; b }..=5).contains(&a)", Integer::U8),
+            ("(1..={ let b = 3; b }).contains(&a)", Integer::U8),
+            ("({ let b = 3; b }..5).contains(v)", Integer::I16),
+            ("(1..{ let b = 3; b }).contains(&w[0])", Integer::I8),
+            ("(1..5).contains(&{ let b = 3; b })", Integer::I32),
+            (
+                "{ let h = |b, x| (b..5).contains(x); h(1, &n) }",
+                Integer::U64,
+            ),
+            (
+                "{ let h = |b, c, x| (b..c).contains(&x); h(1, n, 2) }",
+                Integer::U64,
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "fn g(a: u64) {{}} fn f(a: u8, n: u64, v: &mut i16, w: &[i8]) -> bool {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[1].locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            assert_eq!(found.ty, Type::Integer(expected), "{value}");
+        }
+    }
+
+    #[test]
+    fn when_within_with_other_types_then_returns_error_with_the_line_of_the_start() {
+        let of_others = "range without numbers or chars";
+        for (value, name) in [
+            ("(\nfalse..=c).contains(&c)", "..="),
+            ("(\n\"a\"..s).contains(&s)", ".."),
+            ("(\n&1..&5).contains(&b)", ".."),
+            ("(\n(1, 2)..(3, 4)).contains(&(2, 2))", ".."),
+            ("(\nt..=t).contains(&t)", "..="),
+            ("{ let g = |x| (\nx..x).contains(&x); g(c) }", ".."),
+        ] {
+            let source = format!(
+                "fn f<T: Copy + PartialOrd>(c: bool, s: &str, b: &u8, t: T) -> bool {{ {value} }}"
+            );
+            let (construct, name) = (of_others, name.to_string());
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{value}");
+        }
+    }
+
+    #[test]
+    fn when_within_with_written_type_then_returns_error_with_the_line_of_the_method() {
+        let source = "fn f(a: u8) -> bool { (1..5)\n.contains::<u8>(&a) }";
+        let construct = "type arguments of the method";
+        let name = "contains".to_string();
+        let reason = Reason::Meaning { construct, name };
+        let found = resolve(&parse(0, source).unwrap().items.into());
+        assert_eq!(found.err(), Some(Error { line: 2, reason }));
     }
 
     #[test]
@@ -171,7 +255,6 @@ mod tests {
     #[test]
     fn when_source_with_what_chains_do_not_do_then_returns_its_name_with_its_line() {
         for (range, method) in [
-            ("(0..a)", "contains(&a)"),
             ("(0..=a)", "is_empty()"),
             ("(0..a)", "len()"),
             ("(0..a)", "clone()"),

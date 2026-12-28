@@ -156,6 +156,17 @@ impl<'a> Inference<'a> {
         let line = method.name.line;
         let name = method.name.text.as_str();
         let read_before = self.reads.len();
+        if let (syntax::Kind::Range { start, limit, end }, "contains", [value]) =
+            (&receiver.kind, name, arguments)
+        {
+            if !method.arguments.is_empty() {
+                let construct = "type arguments of the method";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+            return Ok(self.within((start, *limit, end), value)?.into());
+        }
         let receiver = self.receiver(receiver)?;
         let steps = self.unknowns.steps(receiver.expr().ty);
         let written_types = method.arguments.as_slice();

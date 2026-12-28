@@ -1309,7 +1309,7 @@ pub(super) fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::E
     }
 }
 
-fn within(subject: &go::Expr, range: Range<go::Expr>) -> AtLeastOne<go::Expr> {
+pub(super) fn within(subject: &go::Expr, range: Range<go::Expr>) -> AtLeastOne<go::Expr> {
     let compared = |ordering, end| go::Expr::Binary {
         operator: Operator::Ordering(ordering),
         left: Box::new(subject.clone()),

@@ -13,6 +13,7 @@ mod matching;
 mod messages;
 mod parts;
 mod places;
+mod ranges;
 mod statements;
 mod texts;
 mod tuples;
@@ -29,6 +30,7 @@ use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::messages::{form_of_message, without_references};
 use crate::lower::places::Taken;
+use crate::lower::ranges::form_of_within;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
 use crate::names::{ExportedName, HelperName, LocalName, MAIN, Package, PackageName, Scope};
@@ -845,6 +847,9 @@ fn form(source: &Expr<Type>) -> Form {
         }
         Kind::Try { .. } | Kind::Taking { .. } => return Form::ExpressionAfterStatements,
         Kind::Matches { matched, guard } => return form_of_matches(matched, guard.as_deref()),
+        Kind::Within {
+            start, end, value, ..
+        } => return form_of_within([start, end], value),
         Kind::Control(_) => return Form::Statements,
         Kind::Closure(Closure { copies, .. }) if !copies.is_empty() => {
             return Form::ExpressionAfterStatements;
@@ -1558,6 +1563,12 @@ impl Lowering<'_, '_> {
                 limit,
                 end,
             } => self.numbers(*of, *limit, [start, end]),
+            Kind::Within {
+                start,
+                limit,
+                end,
+                value,
+            } => self.within([start, end], *limit, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
             Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, consumer),
             Kind::Call(call) => {

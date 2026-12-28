@@ -1,5 +1,5 @@
 use crate::error::{Error, Reason};
-use crate::primitive::{Ability, Arithmetic, Derived};
+use crate::primitive::{Ability, Arithmetic, Derived, Limit};
 use crate::program::{Total, Type};
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::methods::Sought;
@@ -10,6 +10,7 @@ pub(super) enum Postponed {
     Key(Sought),
     Comparison(Comparison),
     Ordering { line: usize, ty: Inferred },
+    Within(WithinEnds),
     Calculation(Calculation),
     Borrow { line: usize, operand: Inferred },
     Shown { line: usize, ty: Inferred },
@@ -17,6 +18,12 @@ pub(super) enum Postponed {
     Total(Total, Gathered),
     Collected(Gathered),
     Extended(Extended),
+}
+
+pub(super) struct WithinEnds {
+    pub(super) line: usize,
+    pub(super) limit: Limit,
+    pub(super) ty: Inferred,
 }
 
 pub(super) struct Extended {
@@ -73,6 +80,22 @@ impl Inference<'_> {
             Postponed::Key(sought) => self.found_by(&sought),
             Postponed::Comparison(comparison) => self.comparison(comparison),
             Postponed::Ordering { line, ty } => self.ordering(line, ty),
+            Postponed::Within(WithinEnds { line, limit, ty }) => match self.unknowns.behind(ty) {
+                (
+                    0,
+                    Value::Integer(_)
+                    | Value::OpenInteger(_)
+                    | Value::Float(_)
+                    | Value::OpenFloat(_)
+                    | Value::Char,
+                ) => Ok(()),
+                _ => {
+                    let construct = "range without numbers or chars";
+                    let name = limit.to_string();
+                    let reason = Reason::Meaning { construct, name };
+                    Err(Error { line, reason })
+                }
+            },
             Postponed::Calculation(calculation) => self.calculation(calculation),
             Postponed::Borrow { line, operand } => match self.unknowns.behind(operand) {
                 (0, _) => Ok(()),
@@ -139,7 +162,9 @@ impl Inference<'_> {
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
-            Postponed::Ordering { ty, .. } => is_open(*ty),
+            Postponed::Ordering { ty, .. } | Postponed::Within(WithinEnds { ty, .. }) => {
+                is_open(*ty)
+            }
             Postponed::Shown { ty, .. } | Postponed::Precise { ty, .. } => {
                 matches!(self.unknowns.steps(*ty).value, Value::Open(_))
             }
@@ -178,6 +203,7 @@ impl Inference<'_> {
             Postponed::Key(_)
             | Postponed::Comparison(_)
             | Postponed::Ordering { .. }
+            | Postponed::Within(_)
             | Postponed::Borrow { .. }
             | Postponed::Shown { .. }
             | Postponed::Precise { .. }
