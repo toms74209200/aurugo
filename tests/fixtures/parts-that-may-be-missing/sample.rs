@@ -169,6 +169,10 @@ pub fn in_order(values: &[u8], start: usize, end: usize) {
     println!("{found:?} {replaced}");
 }
 
+pub fn leading(values: &[u8], end: usize) -> &[u8] {
+    values.get(..end).unwrap_or(values)
+}
+
 fn first_of(values: &[u8], start: usize, end: usize) -> Option<u8> {
     let part = values.get(start..end)?;
     part.first().copied()

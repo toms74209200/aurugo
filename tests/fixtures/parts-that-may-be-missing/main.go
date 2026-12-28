@@ -35,4 +35,12 @@ func main() {
 			sample.BesideChanges(start, end)
 		}
 	}
+	checkThatAppendingKeepsTheWhole()
+}
+
+func checkThatAppendingKeepsTheWhole() {
+	values := []uint8{1, 2, 3}
+	if _ = append(sample.Leading(values, 2), 9); values[2] != 3 {
+		fmt.Println("appending to a part changes", values)
+	}
 }
