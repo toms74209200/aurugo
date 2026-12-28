@@ -64,7 +64,11 @@ impl Inference<'_> {
         });
         let itself = match named {
             Some(local) => self.moved(source.line, local)?,
-            _ => self.expr(source, expected)?,
+            _ => {
+                let expr = self.as_written(source, expected)?;
+                self.not_lent_inside(source.line, &expr)?;
+                self.as_expected(source.line, expr, expected)?
+            }
         };
         Ok(Unsettled { itself })
     }

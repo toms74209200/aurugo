@@ -20,7 +20,7 @@ use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
 use crate::resolve::inference::iterators::{Walked, walked};
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
-use crate::resolve::inference::references::OpenPlace;
+use crate::resolve::inference::references::{OpenPlace, dereference};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{
     Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
@@ -65,7 +65,12 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
             let change = Change::Library(Method::With(changing::With::DeleteKey, key));
             Statement::Change { place, change }
         }
-        kind => Statement::Evaluate(Expr { ty, kind }),
+        kind => match (ty, Expr { ty, kind }) {
+            (Inferred::MutableReference(to), value) if value.lent_by_map().is_some() => {
+                Statement::Evaluate(dereference(to, value))
+            }
+            (_, value) => Statement::Evaluate(value),
+        },
     }
 }
 
@@ -404,6 +409,9 @@ impl<'a> Inference<'a> {
             syntax::Statement::Unit(expr) => (expr, Some(End::Unit)),
         };
         let evaluated = self.evaluated(expr, None)?;
+        if let End::Value(value) = &evaluated.end {
+            self.not_lent_inside(expr.line, value)?;
+        }
         if let Some(end) = end {
             self.joined(expr.line, evaluated.ty(), end)?;
         }
@@ -896,12 +904,11 @@ impl<'a> Inference<'a> {
         let read_before = self.reads.len();
         let place = self.unsettled(source, None)?.itself();
         let (before, place) = self.rooted(line, place)?;
-        if before.is_empty() && !source.is_inside_a_local() {
-            let reason = reason();
-            return Err(Error { line, reason });
-        }
         let ty = place.ty;
-        let place = self.changed(place).ok_or_else(|| Error {
+        let place = self
+            .changed(place)
+            .filter(|place| !before.is_empty() || place.is_in_map() || source.is_inside_a_local());
+        let place = place.ok_or_else(|| Error {
             line,
             reason: reason(),
         })?;

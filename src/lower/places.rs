@@ -2,32 +2,40 @@ use std::slice;
 
 use crate::go;
 use crate::lower::changes::Moment;
-use crate::lower::collections::{names_place_twice, values};
+use crate::lower::collections::{used_by, values};
 use crate::lower::generics::Applied;
 use crate::lower::parts::elements_between;
 use crate::lower::statements::Destination;
 use crate::lower::{
     Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, pointee, ty,
 };
+use crate::names::HelperName;
 use crate::primitive::{Arithmetic, Cut, Integer};
 use crate::program::{
-    Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
+    Access, Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
     StoredField, Taking, Type,
 };
 
 enum Evaluated<'a> {
     Field(&'a StoredField, &'a Type),
-    Element(Index),
-    Part(Cut<Index>),
+    Element(Read),
+    Part(Cut<Read>),
     Unboxed(&'a Type),
+    Value(Entry<'a>),
 }
 
-struct Index {
+struct Entry<'a> {
+    key: (&'a Type, Read),
+    access: Access<(&'a Type, Read)>,
+    value: &'a Type,
+}
+
+struct Read {
     lifted: Lifted,
     read_at: Moment,
 }
 
-impl Index {
+impl Read {
     fn calls(&self) -> bool {
         !self.lifted.before.is_empty() || self.lifted.value.runs_before_indexes()
     }
@@ -39,7 +47,88 @@ impl Evaluated<'_> {
             Evaluated::Field(..) | Evaluated::Unboxed(_) => false,
             Evaluated::Element(index) => index.calls(),
             Evaluated::Part(Cut::From(start)) => start.calls() || start.lifted.value.has_effect(),
-            Evaluated::Part(Cut::Between(ends, _)) => ends.iter().any(Index::calls),
+            Evaluated::Part(Cut::Between(ends, _)) => ends.iter().any(Read::calls),
+            Evaluated::Value(Entry { key, access, .. }) => {
+                let (_, key) = key;
+                key.calls() || access.argument().is_some_and(|(_, read)| read.calls())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Used {
+    Read,
+    Replaced,
+    Appended,
+    Calculated,
+    InPlace,
+    Opened,
+}
+
+impl Used {
+    fn after(more: &[Step<Type>], (value, used): (&Type, Used)) -> Self {
+        let mut steps = more.iter();
+        let is_shared = steps.any(|step| match step {
+            Step::Element(_) | Step::Part(_) | Step::Unboxed(_) | Step::Value { .. } => true,
+            Step::Field(..) => false,
+        });
+        let changed = match more.last() {
+            Some(Step::Field(_, field)) => field,
+            _ => value,
+        };
+        match (used, more) {
+            _ if is_shared => Used::InPlace,
+            (Used::Opened, _) if matches!(changed, Type::HashMap(..)) => Used::InPlace,
+            (Used::InPlace, _) => Used::InPlace,
+            (used, []) => used,
+            (_, [_, ..]) => Used::Opened,
+        }
+    }
+}
+
+enum Origin {
+    Ready(go::Expr),
+    Made(go::Expr),
+    Unwrapped(Option<go::Expr>),
+}
+
+impl From<Access<go::Expr>> for Origin {
+    fn from(access: Access<go::Expr>) -> Self {
+        match access {
+            Access::OrInserted(value) => Origin::Ready(value),
+            Access::OrInsertedBy(function) => match function.only_returned() {
+                Some(value) if value.is_silent() => Origin::Ready(value.clone()),
+                Some(value) if let Some(called) = value.called_alone() => {
+                    Origin::Made(go::Expr::Item(called.clone()))
+                }
+                Some(_) | None => Origin::Made(function),
+            },
+            Access::Unwrapped(message) => Origin::Unwrapped(message),
+        }
+    }
+}
+
+impl Origin {
+    fn unread(&self, used: Used, before_next: &[go::Statement]) -> Option<Vec<go::Statement>> {
+        let Origin::Ready(value) = self else {
+            return None;
+        };
+        match used {
+            Used::Replaced if value.is_silent() => {
+                let is_read = !value.locals().is_empty();
+                let read = is_read.then(|| go::Statement::Discard(value.clone()));
+                Some(read.into_iter().collect())
+            }
+            Used::Appended | Used::Calculated if value.is_zero() && before_next.is_empty() => {
+                Some(Vec::new())
+            }
+            Used::Read
+            | Used::Replaced
+            | Used::Appended
+            | Used::Calculated
+            | Used::InPlace
+            | Used::Opened => None,
         }
     }
 }
@@ -55,6 +144,7 @@ enum Settled<'a> {
     Element(go::Expr),
     Part(go::Cut),
     Unboxed(&'a Type),
+    Value { key: go::Expr, read: go::Expr },
 }
 
 impl Settled<'_> {
@@ -62,15 +152,47 @@ impl Settled<'_> {
         match self {
             Settled::Field(field, _) => field.storage == Storage::Direct,
             Settled::Element(index) => !index.runs_before_indexes(),
-            Settled::Part(_) => false,
+            Settled::Part(_) | Settled::Value { .. } => false,
             Settled::Unboxed(_) => true,
         }
     }
 }
 
+struct Start {
+    target: go::Target,
+    after: Vec<go::Statement>,
+}
+
 struct Reached<'a> {
     before: Vec<go::Statement>,
+    start: Start,
     steps: Vec<Settled<'a>>,
+}
+
+impl Reached<'_> {
+    fn read(&self) -> go::Expr {
+        let start = go::Expr::from(&self.start.target);
+        self.steps.iter().fold(start, |receiver, step| match step {
+            Settled::Field(field, _) => member(receiver, field),
+            Settled::Unboxed(inside) => inside_box(inside, receiver),
+            Settled::Element(index) => go::Expr::Index {
+                receiver: Box::new(receiver),
+                index: Box::new(index.clone()),
+            },
+            Settled::Part(cut) => cut.clone().part_of(receiver),
+            Settled::Value { read, .. } => read.clone(),
+        })
+    }
+
+    fn first_read(&self) -> Option<go::Expr> {
+        match self.steps.last() {
+            Some(Settled::Value { read, .. }) => Some(read.clone()),
+            Some(
+                Settled::Field(..) | Settled::Element(_) | Settled::Part(_) | Settled::Unboxed(_),
+            )
+            | None => None,
+        }
+    }
 }
 
 struct Opened {
@@ -96,26 +218,26 @@ impl Lowering<'_, '_> {
     pub(super) fn assign(&mut self, place: &Place<Type>, value: &Expr<Type>) -> Vec<go::Statement> {
         let started = self.changes.now();
         let steps = self.evaluated(place);
-        let reached = self.reached(place, steps, Vec::new(), &[]);
+        let reached = self.reached((place, Used::Replaced), steps, Vec::new(), &[]);
         let mut steps = reached.steps.iter();
-        let is_shared = self.is_shared(&go::Expr::from(&self.root(place.root)));
+        let is_shared = self.is_shared(&go::Expr::from(&reached.start.target));
         let is_in_place = steps.all(|step| {
             let is_shared = match step {
-                Settled::Field(..) | Settled::Part(_) => false,
+                Settled::Field(..) | Settled::Part(_) | Settled::Value { .. } => false,
                 Settled::Unboxed(_) => is_shared,
                 Settled::Element(index) => is_shared || self.is_shared(index),
             };
             step.is_in_place() && !is_shared
         });
         let statements = if is_in_place && reached.before.is_empty() {
-            let opened = self.opened(place, reached.steps);
+            let opened = self.opened(reached.start, reached.steps);
             let delivered = self.deliver(value, &Destination::Place(opened.target));
             delivered.into_iter().chain(opened.after).collect()
         } else {
             let lifted = self.value(value);
             let Lifted { before, value } =
                 self.before_place((place, &reached), &value.ty, lifted, started);
-            let stored = self.store(place, reached.steps, value);
+            let stored = self.store(reached.start, reached.steps, value);
             let before = before.into_iter().chain(reached.before);
             before.chain(stored).collect()
         };
@@ -129,18 +251,23 @@ impl Lowering<'_, '_> {
         operator: Arithmetic,
         value: &Expr<Type>,
     ) -> Vec<go::Statement> {
+        let used = match ty {
+            Type::String => Used::Appended,
+            _ => Used::Calculated,
+        };
         let (before, reached, value) = match (ty, &value.ty) {
             (Type::String, _) | (_, Type::Reference(_) | Type::Parameter(_)) => {
                 let steps = self.evaluated(place);
                 let Lifted { before, value } = self.value(value);
-                let reached = self.reached(place, steps, before, slice::from_ref(&value));
+                let next = slice::from_ref(&value);
+                let reached = self.reached((place, used), steps, before, next);
                 (Vec::new(), self.without_calls(reached), value)
             }
             _ => {
                 let lifted = self.value(value);
                 let read_at = self.changes.now();
                 let steps = self.evaluated(place);
-                let reached = self.reached(place, steps, Vec::new(), &[]);
+                let reached = self.reached((place, used), steps, Vec::new(), &[]);
                 let reached = self.without_calls(reached);
                 let Lifted { before, value } =
                     self.before_place((place, &reached), &value.ty, lifted, read_at);
@@ -150,16 +277,16 @@ impl Lowering<'_, '_> {
         self.changed(place.root);
         let stored = match ty {
             Type::String => {
-                let opened = self.opened(place, reached.steps);
+                let opened = self.opened(reached.start, reached.steps);
                 let place = opened.target;
                 let appended = go::Statement::Append { place, value };
                 let before = opened.before.into_iter().chain([appended]);
                 before.chain(opened.after).collect()
             }
             _ => {
-                let read = self.read(place, &reached.steps);
+                let read = reached.read();
                 let value = self.calculation(operator, ty, [read, value]);
-                self.store(place, reached.steps, value)
+                self.store(reached.start, reached.steps, value)
             }
         };
         let before = before.into_iter().chain(reached.before);
@@ -176,13 +303,16 @@ impl Lowering<'_, '_> {
                 let steps = self.evaluated(place);
                 let ((before, method), after) =
                     self.with_after(|lowering| lowering.arguments(method));
-                let reached = self.reached(place, steps, before, values(&method));
-                let reached = match names_place_twice(&method) {
+                let used = used_by(&method);
+                let reached = self.reached((place, used), steps, before, values(&method));
+                let reached = match used == Used::Calculated {
                     true => self.without_calls(reached),
                     false => reached,
                 };
-                let opened = self.opened(place, reached.steps);
-                let changed = self.changed_by(method, opened.target.clone());
+                let first_read = reached.first_read();
+                let opened = self.opened(reached.start, reached.steps);
+                let read = first_read.unwrap_or_else(|| go::Expr::from(&opened.target));
+                let changed = self.changed_by(method, opened.target.clone(), read);
                 let opened = opened.with_after(after);
                 (reached.before, opened, changed)
             }
@@ -202,8 +332,9 @@ impl Lowering<'_, '_> {
             Taking::Library(method) => {
                 let steps = self.evaluated(place);
                 let (before, method) = self.arguments(method);
-                let reached = self.reached(place, steps, before, values(&method));
-                let opened = self.opened(place, reached.steps);
+                let next = values(&method);
+                let reached = self.reached((place, Used::Opened), steps, before, next);
+                let opened = self.opened(reached.start, reached.steps);
                 let (callee, arguments) = self.taken_by(method, &opened.target);
                 (reached.before, opened, callee, arguments)
             }
@@ -295,8 +426,8 @@ impl Lowering<'_, '_> {
             (Lent::Value(source), None) => return self.value(source),
         };
         let steps = self.evaluated(place);
-        let reached = self.reached(place, steps, Vec::new(), &[]);
-        let opened = self.opened(place, reached.steps);
+        let reached = self.reached((place, Used::Opened), steps, Vec::new(), &[]);
+        let opened = self.opened(reached.start, reached.steps);
         self.changed(place.root);
         self.after.retain(|stored| !opened.after.contains(stored));
         self.after.extend(opened.after);
@@ -306,6 +437,16 @@ impl Lowering<'_, '_> {
                 Some(_) => go::Expr::from(&opened.target).address(),
                 None => go::Expr::from(&opened.target),
             },
+        }
+    }
+
+    pub(super) fn value_of_map(&mut self, place: &Place<Type>) -> Lifted {
+        let steps = self.evaluated(place);
+        let reached = self.reached((place, Used::Read), steps, Vec::new(), &[]);
+        self.changed(place.root);
+        Lifted {
+            value: reached.read(),
+            before: reached.before,
         }
     }
 
@@ -343,8 +484,8 @@ impl Lowering<'_, '_> {
         let steps = self.evaluated(place);
         let ((before, arguments), after) =
             self.with_after(|lowering| lowering.operands(&call.arguments));
-        let reached = self.reached(place, steps, before, &arguments);
-        let opened = self.opened(place, reached.steps);
+        let reached = self.reached((place, Used::Opened), steps, before, &arguments);
+        let opened = self.opened(reached.start, reached.steps);
         let Applied {
             item: method,
             functions,
@@ -373,9 +514,12 @@ impl Lowering<'_, '_> {
         read_at: Moment,
     ) -> Lifted {
         let mut steps = reached.steps.iter();
-        let has_index = steps.any(|step| matches!(step, Settled::Element(_) | Settled::Part(_)));
-        let root = go::Expr::from(&self.root(place.root));
-        let is_read_later = has_index || self.is_shared(&root);
+        let has_index = steps.any(|step| match step {
+            Settled::Element(_) | Settled::Part(_) => true,
+            Settled::Field(..) | Settled::Unboxed(_) | Settled::Value { .. } => false,
+        });
+        let root = go::Expr::from(&reached.start.target);
+        let is_read_later = has_index || place.is_in_map() || self.is_shared(&root);
         match is_read_later && value.value.has_effect() {
             true => {
                 let (name, before) = self.local(ty, value);
@@ -387,7 +531,7 @@ impl Lowering<'_, '_> {
     }
 
     fn evaluated<'a>(&mut self, place: &'a Place<Type>) -> Vec<Evaluated<'a>> {
-        let mut index = |source: &Expr<Type>| Index {
+        let mut index = |source: &Expr<Type>| Read {
             lifted: self.value(source),
             read_at: self.changes.now(),
         };
@@ -402,16 +546,27 @@ impl Lowering<'_, '_> {
                 }
             }),
             Step::Unboxed(inside) => Evaluated::Unboxed(inside),
+            Step::Value { key, access, ty } => {
+                let key = (&key.ty, index(key));
+                let access = access.borrowed();
+                let access = access.map(|argument| (&argument.ty, index(argument)));
+                let value = ty;
+                Evaluated::Value(Entry { key, access, value })
+            }
         });
         steps.collect()
     }
 
-    fn before_next(&mut self, Index { lifted, read_at }: Index, next: Next) -> Lifted {
-        let usize = Type::Integer(Integer::Usize);
-        let lifted = self.kept(&usize, lifted, read_at);
+    fn before_next(
+        &mut self,
+        (rust_name, ty): (&str, &Type),
+        Read { lifted, read_at }: Read,
+        next: Next,
+    ) -> Lifted {
+        let lifted = self.kept(ty, lifted, read_at);
         match next {
             Next::Calls if lifted.value.has_effect() => {
-                let (name, before) = self.stored("index", &usize, lifted);
+                let (name, before) = self.stored(rust_name, ty, lifted);
                 let value = go::Expr::Local(name);
                 Lifted { before, value }
             }
@@ -421,7 +576,7 @@ impl Lowering<'_, '_> {
 
     fn reached<'a, 'b>(
         &mut self,
-        place: &Place<Type>,
+        (place, used): (&Place<Type>, Used),
         steps: Vec<Evaluated<'a>>,
         before_next: Vec<go::Statement>,
         next: impl IntoIterator<Item = &'b go::Expr>,
@@ -433,11 +588,17 @@ impl Lowering<'_, '_> {
         };
         let start = Reached {
             before: Vec::new(),
+            start: Start {
+                target: self.root(place.root),
+                after: self.closing(place.root),
+            },
             steps: Vec::new(),
         };
-        let steps = steps.into_iter().enumerate();
-        let reached = steps.fold(start, |mut reached, (position, step)| {
-            let is_before_call = last_call.is_some_and(|last| position < last);
+        let usize = Type::Integer(Integer::Usize);
+        let index = ("index", &usize);
+        let steps = steps.into_iter().zip(1..);
+        let reached = steps.fold(start, |mut reached, (step, count)| {
+            let is_before_call = last_call.is_some_and(|last| count <= last);
             let next = match is_before_call {
                 true => Next::Calls,
                 false => Next::Reads,
@@ -451,12 +612,16 @@ impl Lowering<'_, '_> {
                     reached.steps.push(Settled::Unboxed(inside));
                     return reached;
                 }
-                Evaluated::Element(index) => {
-                    let index = self.before_next(index, next);
-                    (index.before, Settled::Element(self.index(index.value)))
+                Evaluated::Value(entry) => {
+                    let used = Used::after(&place.steps[count..], (entry.value, used));
+                    return self.entered(reached, entry, used, &before_next);
+                }
+                Evaluated::Element(element) => {
+                    let element = self.before_next(index, element, next);
+                    (element.before, Settled::Element(self.index(element.value)))
                 }
                 Evaluated::Part(Cut::From(start)) => {
-                    let start = self.before_next(start, next);
+                    let start = self.before_next(index, start, next);
                     let cut = go::Cut::From(self.index(start.value));
                     (start.before, Settled::Part(cut))
                 }
@@ -465,8 +630,8 @@ impl Lowering<'_, '_> {
                         true => Next::Calls,
                         false => next,
                     };
-                    let start = self.before_next(start, after_start);
-                    let end = self.before_next(end, next);
+                    let start = self.before_next(index, start, after_start);
+                    let end = self.before_next(index, end, next);
                     let helper = elements_between(limit);
                     self.support.helpers.insert(helper);
                     let cut = go::Cut::By(helper, Box::new([start.value, end.value]));
@@ -475,20 +640,139 @@ impl Lowering<'_, '_> {
                 }
             };
             reached.steps.push(step);
-            let check =
-                is_before_call.then(|| go::Statement::Discard(self.read(place, &reached.steps)));
+            let check = is_before_call.then(|| go::Statement::Discard(reached.read()));
             reached.before.extend(before.into_iter().chain(check));
             reached
         });
         Reached {
             before: reached.before.into_iter().chain(before_next).collect(),
-            steps: reached.steps,
+            ..reached
         }
+    }
+
+    fn entered<'a>(
+        &mut self,
+        reached: Reached<'a>,
+        entry: Entry<'a>,
+        used: Used,
+        before_next: &[go::Statement],
+    ) -> Reached<'a> {
+        let Entry { key, access, value } = entry;
+        let (of, key) = key;
+        let next = match access.argument() {
+            Some((_, argument)) if argument.calls() => Next::Calls,
+            Some(_) | None => Next::Reads,
+        };
+        let key = self.before_next(("key", of), key, next);
+        let mut before_origin = Vec::new();
+        let origin = Origin::from(access.map(|(ty, Read { lifted, read_at })| {
+            let Lifted { before, value } = self.kept(ty, lifted, read_at);
+            before_origin = before;
+            value
+        }));
+        let unread = origin.unread(used, before_next);
+        let is_named_once = match used {
+            Used::Read | Used::InPlace => true,
+            Used::Replaced => unread.is_some(),
+            Used::Appended | Used::Calculated | Used::Opened => false,
+        };
+        let (mut reached, key) = match is_named_once {
+            true => (reached, key),
+            false => (self.without_calls(reached), self.once(of, key)),
+        };
+        let before = key.before.into_iter().chain(before_origin);
+        reached.before.extend(before);
+        let key = key.value;
+        if let Some(unread) = unread {
+            reached.before.extend(unread);
+            reached.steps.push(Settled::Element(key));
+            return reached;
+        }
+        let is_apart = match used {
+            Used::InPlace | Used::Opened => {
+                return self.copied(reached, (of, key), (value, origin), used);
+            }
+            Used::Replaced | Used::Appended => true,
+            Used::Read | Used::Calculated => !before_next.is_empty(),
+        };
+        let read = self.out_of_map(reached.read(), (of, key.clone()), (value, origin));
+        reached.steps.push(match is_apart {
+            true => {
+                let read = Destination::Discard.receive(read, ty(self.support.named, value));
+                reached.before.push(read);
+                Settled::Element(key)
+            }
+            false => Settled::Value { key, read },
+        });
+        reached
+    }
+
+    fn copied<'a>(
+        &mut self,
+        reached: Reached<'a>,
+        (of, key): (&Type, go::Expr),
+        (ty, origin): (&Type, Origin),
+        used: Used,
+    ) -> Reached<'a> {
+        let opened = self.opened(reached.start, reached.steps);
+        let map = go::Expr::from(&opened.target);
+        let value = self.out_of_map(map, (of, key.clone()), (ty, origin));
+        let before = Vec::new();
+        let (name, copied) = self.stored(name_of_value(ty), ty, Lifted { before, value });
+        let stored = (used == Used::Opened).then(|| go::Statement::Assign {
+            place: go::Target::Element {
+                of: Box::new(opened.target),
+                index: key,
+            },
+            value: go::Expr::Local(name.clone()),
+        });
+        let before = reached.before.into_iter().chain(opened.before);
+        Reached {
+            before: before.chain(copied).collect(),
+            start: Start {
+                target: name.into(),
+                after: stored.into_iter().chain(opened.after).collect(),
+            },
+            steps: Vec::new(),
+        }
+    }
+
+    fn once(&mut self, of: &Type, key: Lifted) -> Lifted {
+        if key.value.is_path() || key.value.is_constant() {
+            return key;
+        }
+        let (name, before) = self.stored("key", of, key);
+        let value = go::Expr::Local(name);
+        Lifted { before, value }
+    }
+
+    fn out_of_map(
+        &mut self,
+        map: go::Expr,
+        (of, key): (&Type, go::Expr),
+        (ty, origin): (&Type, Origin),
+    ) -> go::Expr {
+        let key = self.generic(of, key);
+        let (helper, argument) = match origin {
+            Origin::Ready(value) => (HelperName::OrInsert, self.generic(ty, value)),
+            Origin::Made(function) => (HelperName::OrInsertWith, function),
+            Origin::Unwrapped(message) => {
+                let option = self.helped(HelperName::GetValue, None, vec![map, key]);
+                let helper = match message {
+                    None => HelperName::UnwrapOption,
+                    Some(_) => HelperName::ExpectOption,
+                };
+                let arguments = [option].into_iter().chain(message).collect();
+                return self.helped(helper, None, arguments);
+            }
+        };
+        self.helped(helper, None, vec![map, key, argument])
     }
 
     fn without_calls<'a>(&mut self, reached: Reached<'a>) -> Reached<'a> {
         let start = Reached {
             before: reached.before,
+            start: reached.start,
             steps: Vec::new(),
         };
         let steps = reached.steps.into_iter();
@@ -506,35 +790,22 @@ impl Lowering<'_, '_> {
             let step = match step {
                 Settled::Element(value) => Settled::Element(once(value)),
                 Settled::Part(cut) => Settled::Part(cut.map(once)),
-                step @ (Settled::Field(..) | Settled::Unboxed(_)) => step,
+                step @ (Settled::Field(..) | Settled::Unboxed(_) | Settled::Value { .. }) => step,
             };
             reached.steps.push(step);
             reached
         })
     }
 
-    fn read(&self, place: &Place<Type>, steps: &[Settled<'_>]) -> go::Expr {
-        let root = go::Expr::from(&self.root(place.root));
-        steps.iter().fold(root, |receiver, step| match step {
-            Settled::Field(field, _) => member(receiver, field),
-            Settled::Unboxed(inside) => inside_box(inside, receiver),
-            Settled::Element(index) => go::Expr::Index {
-                receiver: Box::new(receiver),
-                index: Box::new(index.clone()),
-            },
-            Settled::Part(cut) => cut.clone().part_of(receiver),
-        })
-    }
-
-    fn opened(&mut self, place: &Place<Type>, steps: Vec<Settled<'_>>) -> Opened {
+    fn opened(&mut self, Start { target, after }: Start, steps: Vec<Settled<'_>>) -> Opened {
         let start = Opened {
             before: Vec::new(),
-            target: self.root(place.root),
-            after: self.closing(place.root),
+            target,
+            after,
         };
         steps.into_iter().fold(start, |mut opened, step| {
             let (field, ty) = match step {
-                Settled::Element(index) => {
+                Settled::Element(index) | Settled::Value { key: index, .. } => {
                     let of = Box::new(opened.target);
                     let target = go::Target::Element { of, index };
                     return Opened { target, ..opened };
@@ -586,14 +857,14 @@ impl Lowering<'_, '_> {
 
     fn store(
         &mut self,
-        place: &Place<Type>,
+        start: Start,
         mut steps: Vec<Settled<'_>>,
         value: go::Expr,
     ) -> Vec<go::Statement> {
         let into_box = steps.pop_if(
             |step| matches!(step, Settled::Field(field, _) if field.storage == Storage::Boxed),
         );
-        let opened = self.opened(place, steps);
+        let opened = self.opened(start, steps);
         let (place, value) = match into_box {
             Some(Settled::Field(field, _)) => {
                 let of = Box::new(opened.target);
@@ -1801,6 +2072,650 @@ mod tests {
                 fn u(a: &mut S) {{}} fn v(a: &mut Box<S>) {{}} fn w(a: &mut u8) -> u8 {{ *a }}
                 fn x(a: u8, b: &mut S) {{}} fn l(a: &mut Box<S>) -> &mut Box<S> {{ a }}
                 fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_reached_with_entry_and_a_return_after_it_then_returns_the_entry_made_before_the_return()
+    {
+        let cases = [
+            (
+                "*m.entry(a).or_insert(0) += o(1)?",
+                "var option Option[uint8] = O(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                m[a] = add(m[a], option.value)
+                return None[uint8]()",
+            ),
+            (
+                "*m.entry(a).or_insert(0) += &o(1)?",
+                "orInsert(m, a, 0)
+                var option Option[uint8] = O(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                m[a] = add(m[a], option.value)
+                return None[uint8]()",
+            ),
+            (
+                "*m.entry(a).or_insert(0) = o(1)?",
+                "var option Option[uint8] = O(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                m[a] = option.value
+                return None[uint8]()",
+            ),
+            (
+                "v.entry(a).or_default().push(o(1)?)",
+                "orInsert(v, a, []uint8{})
+                var option Option[uint8] = O(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                v[a] = append(v[a], option.value)
+                return None[uint8]()",
+            ),
+            (
+                "*m.get_mut(&a).unwrap() += &o(1)?",
+                "unwrapOption(getValue(m, a))
+                var option Option[uint8] = O(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                m[a] = add(m[a], option.value)
+                return None[uint8]()",
+            ),
+            (
+                "*t.entry(a).or_default() += p(1)?",
+                "orInsert(t, a, \"\")
+                var option Option[string] = P(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                t[a] += option.value
+                return None[uint8]()",
+            ),
+            (
+                "s.entry(a).or_default().n += &o(1)?",
+                "var value S = orInsert(s, a, S{N: 0})
+                var option Option[uint8] = O(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                value.N = add(value.N, option.value)
+                s[a] = value
+                return None[uint8]()",
+            ),
+            (
+                "*m.entry(o(1)?).or_insert(o(2)?) += 1",
+                "var option Option[uint8] = O(1)
+                if !option.some {
+                return None[uint8]()
+                }
+                var option2 Option[uint8] = O(2)
+                if !option2.some {
+                return None[uint8]()
+                }
+                m[option.value] = add(orInsert(m, option.value, option2.value), 1)
+                return None[uint8]()",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Default)] struct S {{ n: u8 }} fn o(a: u8) -> Option<u8> {{ Some(a) }} fn p(a: u8) -> Option<&'static str> {{ Some(\"a\") }}
+                fn f(mut m: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut t: HashMap<u8, String>, a: u8) -> Option<u8> {{ {body}; None }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_calculate_with_entry_then_returns_the_value_read_and_stored() {
+        let cases = [
+            ("*m.entry(a).or_insert(0) += 1", "m[a] = add(m[a], 1)"),
+            ("*m.entry(a).or_default() -= a", "m[a] = sub(m[a], a)"),
+            ("*m.entry(a).or_insert(5) += 1", "m[a] = add(orInsert(m, a, 5), 1)"),
+            ("*m.entry(a).or_insert_with(|| 5) += 1", "m[a] = add(orInsert(m, a, 5), 1)"),
+            ("*m.entry(a).or_insert_with(|| c(1)) += 1", "m[a] = add(orInsertWith(m, a, func() uint8 { return C(1) }), 1)"),
+            ("*m.get_mut(&a).unwrap() += 1", "m[a] = add(unwrapOption(getValue(m, a)), 1)"),
+            ("*m.get_mut(&a).expect(\"a\") += 1", "m[a] = add(expectOption(getValue(m, a), \"a\"), 1)"),
+            ("*m.entry(c(1)).or_insert(0) += 1", "var key uint8 = C(1)
+                m[key] = add(m[key], 1)"),
+            ("*m.entry(c(1)).or_insert(c(2)) += c(3)", "var value uint8 = C(3)
+                var key uint8 = C(1)
+                m[key] = add(orInsert(m, key, C(2)), value)"),
+            ("*p.entry(K { x: a }).or_insert(0) += 1", "var key K = K{X: a}
+                p[key] = add(p[key], 1)"),
+            ("*w[i(0)].entry(c(1)).or_insert(0) += c(3)", "var value uint8 = C(3)
+                var index uint = I(0)
+                _ = w[index]
+                var key uint8 = C(1)
+                w[index][key] = add(w[index][key], value)"),
+            ("*m.entry({ a = 1; a }).or_insert(a) += a", "var value2 uint8 = a
+                var value uint8
+                {
+                a = 1
+                value = a
+                }
+                m[value] = add(orInsert(m, value, a), value2)"),
+            ("*m.entry(a).or_insert(0) += x", "m[a] = add(m[a], x)"),
+            ("*t.entry(\"a\".to_string()).or_default() += \"b\"", "t[\"a\"] += \"b\""),
+            ("*t.entry(\"a\".to_string()).or_insert(\"c\".to_string()) += \"b\"", "orInsert(t, \"a\", \"c\")
+                t[\"a\"] += \"b\""),
+            ("t.get_mut(\"a\").unwrap().push('b')", "unwrapOption(getValue(t, \"a\"))
+                t[\"a\"] += \"b\""),
+            ("*n.entry(a).or_default().entry(1).or_insert(0) += 1", "var value map[uint8]uint8 = orInsert(n, a, map[uint8]uint8{})
+                value[1] = add(value[1], 1)"),
+            ("s.entry(a).or_default().n += c(1)", "var value2 uint8 = C(1)
+                var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))})
+                value.N = add(value.N, value2)
+                s[a] = value"),
+            ("s.entry(a).or_insert_with(|| S { n: c(1), ..Default::default() }).n += 1", "var value S = orInsertWith(s, a, func() S {
+                var value uint8 = C(1)
+                var value2 S = S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))}
+                return S{N: value, V: value2.V, M: value2.M, L: value2.L, B: value2.B}
+                })
+                value.N = add(value.N, 1)
+                s[a] = value"),
+            ("*s.get_mut(&a).unwrap().b += 1", "var value S = unwrapOption(getValue(s, a))
+                *value.B = add(*value.B, 1)"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Default)] struct S {{ n: u8, v: Vec<u8>, m: HashMap<u8, u8>, l: Option<Box<S>>, b: Box<u8> }}
+                impl S {{ fn up(&mut self, n: u8) -> u8 {{ self.n += n; self.n }} }} struct H {{ n: u8 }} impl Default for H {{ fn default() -> Self {{ H {{ n: 1 }} }} }}
+                #[derive(PartialEq, Eq, Hash)] struct K {{ x: u8 }} fn c(a: u8) -> u8 {{ a }} fn i(a: usize) -> usize {{ a }}
+                fn f(mut m: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut t: HashMap<String, String>, mut n: HashMap<u8, HashMap<u8, u8>>, mut h: HashMap<u8, H>, mut w: Vec<HashMap<u8, u8>>, mut p: HashMap<K, u8>, mut a: u8, x: &u8) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_assign_with_entry_then_returns_the_entry_made_before_it_only_if_it_has_an_effect() {
+        let cases = [
+            ("*m.entry(a).or_insert(1) = 2", "m[a] = 2"),
+            ("*m.entry(1).or_insert(a) = 2", "_ = a
+                m[1] = 2"),
+            ("*m.entry(a).or_insert(c(1)) = c(2)", "var value uint8 = C(2)
+                orInsert(m, a, C(1))
+                m[a] = value"),
+            ("*m.entry(a).or_insert_with(|| 3) = 2", "m[a] = 2"),
+            ("*m.entry(a).or_insert_with(|| c(3)) = 2", "orInsertWith(m, a, func() uint8 { return C(3) })
+                m[a] = 2"),
+            ("*h.entry(a).or_default() = H { n: 2 }", "orInsertWith(h, a, HDefault)
+                h[a] = H{N: 2}"),
+            ("*m.get_mut(&a).unwrap() = 2", "unwrapOption(getValue(m, a))
+                m[a] = 2"),
+            ("*m.entry(c(1)).or_default() = c(2)", "var value uint8 = C(2)
+                m[C(1)] = value"),
+            ("*v.entry(a).or_insert(Vec::with_capacity(5)) = vec![1]", "orInsert(v, a, make([]uint8, 0, 5))
+                v[a] = []uint8{1}"),
+            ("s.entry(a).or_default().n = m.len() as u8", "var value2 uint8 = uint8(uint(len(m)))
+                var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))})
+                value.N = value2
+                s[a] = value"),
+            ("v.entry(a).or_default()[i(0)] = c(1)", "var value2 uint8 = C(1)
+                var value []uint8 = orInsert(v, a, []uint8{})
+                value[I(0)] = value2"),
+            ("s.entry(a).or_default().l = None", "var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))})
+                value.L = None[*S]()
+                s[a] = value"),
+            ("*s.entry(a).or_default().m.entry(1).or_insert(3) = a", "var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))})
+                value.M[1] = a"),
+            ("v.entry(a).or_default().clear()", "v[a] = []uint8{}"),
+            ("v.get_mut(&a).unwrap().clear()", "unwrapOption(getValue(v, a))
+                v[a] = []uint8{}"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Default)] struct S {{ n: u8, v: Vec<u8>, m: HashMap<u8, u8>, l: Option<Box<S>>, b: Box<u8> }}
+                impl S {{ fn up(&mut self, n: u8) -> u8 {{ self.n += n; self.n }} }} struct H {{ n: u8 }} impl Default for H {{ fn default() -> Self {{ H {{ n: 1 }} }} }}
+                #[derive(PartialEq, Eq, Hash)] struct K {{ x: u8 }} fn c(a: u8) -> u8 {{ a }} fn i(a: usize) -> usize {{ a }}
+                fn f(mut m: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut t: HashMap<String, String>, mut n: HashMap<u8, HashMap<u8, u8>>, mut h: HashMap<u8, H>, mut w: Vec<HashMap<u8, u8>>, mut p: HashMap<K, u8>, mut a: u8, x: &u8) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_change_with_entry_then_returns_the_value_stored_only_if_go_copies_it() {
+        let cases = [
+            ("v.entry(a).or_default().push(1)", "v[a] = append(v[a], 1)"),
+            ("v.entry(a).or_insert(vec![1]).push(c(1))", "v[a] = append(orInsert(v, a, []uint8{1}), C(1))"),
+            ("v.get_mut(&a).unwrap().extend(vec![1])", "v[a] = append(unwrapOption(getValue(v, a)), []uint8{1}...)"),
+            ("v.entry(a).or_default().extend_from_slice(&vec![1])", "v[a] = append(v[a], []uint8{1}...)"),
+            ("v.entry(a).or_default().insert(0, 1)", "var value []uint8 = orInsert(v, a, []uint8{})
+                insertElement(&value, 0, 1)
+                v[a] = value"),
+            ("v.entry(a).or_default().truncate(1)", "var value []uint8 = orInsert(v, a, []uint8{})
+                truncateSlice(&value, 1)
+                v[a] = value"),
+            ("v.entry(a).or_default().retain(|b| *b > 1)", "var value []uint8 = orInsert(v, a, []uint8{})
+                retainElements(&value, func(b uint8) bool { return b > 1 })
+                v[a] = value"),
+            ("v.entry(a).or_default().reverse()", "var value []uint8 = orInsert(v, a, []uint8{})
+                slices.Reverse(value)"),
+            ("v.entry(a).or_default().swap(0, 1)", "var value []uint8 = orInsert(v, a, []uint8{})
+                swapElements(value, 0, 1)"),
+            ("v.entry(a).or_default()[1..].reverse()", "var value []uint8 = orInsert(v, a, []uint8{})
+                slices.Reverse(value[1:])"),
+            ("m.entry(a).or_insert(0).make_ascii_uppercase()", "m[a] = toASCIIUppercase(m[a])"),
+            ("t.entry(\"a\".to_string()).or_default().insert(0, 'b')", "var value string = orInsert(t, \"a\", \"\")
+                insertText(&value, 0, \"b\")
+                t[\"a\"] = value"),
+            ("n.entry(a).or_default().insert(1, 2)", "var value map[uint8]uint8 = orInsert(n, a, map[uint8]uint8{})
+                value[1] = 2"),
+            ("n.entry(a).or_default().remove(&1)", "var value map[uint8]uint8 = orInsert(n, a, map[uint8]uint8{})
+                delete(value, 1)"),
+            ("s.entry(a).or_default().m.insert(1, 2)", "var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))})
+                value.M[1] = 2"),
+            ("s.entry(a).or_default().v.push(1)", "var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))})
+                value.V = append(value.V, 1)
+                s[a] = value"),
+            ("s.entry(a).or_default().v.reverse()", "var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}, L: None[*S](), B: new(uint8(0))})
+                slices.Reverse(value.V)"),
+            ("s.get_mut(&a).unwrap().up(1)", "var value S = unwrapOption(getValue(s, a))
+                var value2 uint8 = value.Up(1)
+                s[a] = value
+                _ = value2"),
+            ("h.entry(a).or_default().n += 1", "var value H = orInsertWith(h, a, HDefault)
+                value.N = add(value.N, 1)
+                h[a] = value"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Default)] struct S {{ n: u8, v: Vec<u8>, m: HashMap<u8, u8>, l: Option<Box<S>>, b: Box<u8> }}
+                impl S {{ fn up(&mut self, n: u8) -> u8 {{ self.n += n; self.n }} }} struct H {{ n: u8 }} impl Default for H {{ fn default() -> Self {{ H {{ n: 1 }} }} }}
+                #[derive(PartialEq, Eq, Hash)] struct K {{ x: u8 }} fn c(a: u8) -> u8 {{ a }} fn i(a: usize) -> usize {{ a }}
+                fn f(mut m: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut t: HashMap<String, String>, mut n: HashMap<u8, HashMap<u8, u8>>, mut h: HashMap<u8, H>, mut w: Vec<HashMap<u8, u8>>, mut p: HashMap<K, u8>, mut a: u8, x: &u8) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_value_of_map_with_each_use_then_returns_it_read_in_its_place() {
+        let cases = [
+            (
+                "let b = *m.entry(a).or_insert(0)",
+                "var b uint8 = orInsert(m, a, 0)
+                _ = b",
+            ),
+            ("m.entry(a).or_insert(1)", "orInsert(m, a, 1)"),
+            (
+                "m.entry(a).or_insert_with(|| c(2))",
+                "orInsertWith(m, a, func() uint8 { return C(2) })",
+            ),
+            ("h.entry(a).or_default()", "orInsertWith(h, a, HDefault)"),
+            (
+                "let b = *m.get_mut(&a).unwrap()",
+                "var b uint8 = unwrapOption(getValue(m, a))
+                _ = b",
+            ),
+            ("m.get_mut(&a).unwrap()", "unwrapOption(getValue(m, a))"),
+            (
+                "let b = c(*m.get_mut(&a).unwrap()) + *m.entry(a).or_insert(1)",
+                "var value uint8 = C(unwrapOption(getValue(m, a)))
+                var value2 uint8 = orInsert(m, a, 1)
+                var b uint8 = add(value, value2)
+                _ = b",
+            ),
+            (
+                "let b = *n.get_mut(&a).unwrap().get_mut(&1).unwrap()",
+                "var value map[uint8]uint8 = unwrapOption(getValue(n, a))
+                var b uint8 = unwrapOption(getValue(value, 1))
+                _ = b",
+            ),
+            (
+                "let b = v.entry(a).or_default().pop()",
+                "var value []uint8 = orInsert(v, a, []uint8{})
+                var option Option[uint8] = popLast(&value)
+                v[a] = value
+                var b Option[uint8] = option
+                _ = b",
+            ),
+            (
+                "let b = v.entry(a).or_default().len()",
+                "var value []uint8 = orInsert(v, a, []uint8{})
+                var b uint = uint(len(value))
+                _ = b",
+            ),
+            (
+                "let b = n.entry(a).or_default().insert(1, 2)",
+                "var value map[uint8]uint8 = orInsert(n, a, map[uint8]uint8{})
+                var b Option[uint8] = insertValue(value, 1, 2)
+                _ = b",
+            ),
+            (
+                "let b = s.get_mut(&a).unwrap().up(1)",
+                "var value S = unwrapOption(getValue(s, a))
+                var value2 uint8 = value.Up(1)
+                s[a] = value
+                var b uint8 = value2
+                _ = b",
+            ),
+            (
+                "let b: &u8 = m.entry(a).or_insert(1)",
+                "var value uint8 = orInsert(m, a, 1)
+                var b uint8 = value
+                _ = b",
+            ),
+            (
+                "let b = a == 1 && *m.entry(a).or_insert(1) == 1",
+                "var b bool
+                if a == 1 {
+                var value uint8 = orInsert(m, a, 1)
+                b = value == 1
+                } else {
+                b = false
+                }
+                _ = b",
+            ),
+            (
+                "let b = *w[0].entry(c(1)).or_insert(c(2))",
+                "_ = w[0]
+                var key uint8 = C(1)
+                var b uint8 = orInsert(w[0], key, C(2))
+                _ = b",
+            ),
+            (
+                "match *m.entry(a).or_insert(1) { 1 => {} _ => {} }",
+                "var value uint8 = orInsert(m, a, 1)
+                switch value {
+                case 1:
+                default:
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Default)] struct S {{ n: u8, v: Vec<u8>, m: HashMap<u8, u8>, l: Option<Box<S>>, b: Box<u8> }}
+                impl S {{ fn up(&mut self, n: u8) -> u8 {{ self.n += n; self.n }} }} struct H {{ n: u8 }} impl Default for H {{ fn default() -> Self {{ H {{ n: 1 }} }} }}
+                #[derive(PartialEq, Eq, Hash)] struct K {{ x: u8 }} fn c(a: u8) -> u8 {{ a }} fn i(a: usize) -> usize {{ a }}
+                fn f(mut m: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut t: HashMap<String, String>, mut n: HashMap<u8, HashMap<u8, u8>>, mut h: HashMap<u8, H>, mut w: Vec<HashMap<u8, u8>>, mut p: HashMap<K, u8>, mut a: u8, x: &u8) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_origin_with_each_default_then_returns_it_left_out_only_if_go_reads_the_same() {
+        let cases = [
+            (
+                "*b.entry(1).or_insert(false) |= true",
+                "b[1] = b[1] || true",
+            ),
+            (
+                "*b.entry(1).or_insert(true) &= true",
+                "b[1] = orInsert(b, 1, true) && true",
+            ),
+            ("*d.entry(1).or_insert(0.0) += 1.5", "d[1] = d[1] + 1.5"),
+            (
+                "*d.entry(1).or_insert(-0.0) += 1.5",
+                "d[1] = orInsert(d, 1, -itself[float64](0.0)) + 1.5",
+            ),
+            (
+                "*d.entry(1).or_insert(0.5) += 1.5",
+                "d[1] = orInsert(d, 1, 0.5) + 1.5",
+            ),
+            (
+                "*t.entry(1).or_insert(String::new()) += \"a\"",
+                "t[1] += \"a\"",
+            ),
+            (
+                "h.entry(1).or_insert('\\0').make_ascii_lowercase()",
+                "h[1] = toASCIILowercase(orInsert(h, 1, '\\u0000'))",
+            ),
+            (
+                "v.entry(1).or_insert(vec![]).push(1)",
+                "v[1] = append(v[1], 1)",
+            ),
+            (
+                "v.entry(1).or_insert(vec![a]).push(1)",
+                "v[1] = append(orInsert(v, 1, []uint8{a}), 1)",
+            ),
+            (
+                "v.entry(1).or_insert_with(Vec::new).push(1)",
+                "v[1] = append(v[1], 1)",
+            ),
+            (
+                "*m.entry(1).or_insert_with(|| { c(1); 2 }) += 1",
+                "m[1] = add(orInsertWith(m, 1, func() uint8 {
+                C(1)
+                return 2
+                }), 1)",
+            ),
+            (
+                "let g = || 2; *m.entry(1).or_insert_with(g) += 1",
+                "var g func() uint8 = func() uint8 { return 2 }
+                m[1] = add(orInsertWith(m, 1, g), 1)",
+            ),
+            (
+                "*m.entry(1).or_insert_with(|| w[a as usize]) += 1",
+                "m[1] = add(orInsertWith(m, 1, func() uint8 { return w[uint(a)] }), 1)",
+            ),
+            (
+                "*m.entry(1).or_insert_with(|| g(&a)) += 1",
+                "m[1] = add(orInsertWith(m, 1, func() uint8 { return G(a, itself[uint8]) }), 1)",
+            ),
+            (
+                "*m.entry(1).or_insert(a / 2) += 1",
+                "m[1] = add(orInsert(m, 1, a/2), 1)",
+            ),
+            (
+                "*m.entry(w[0]).or_insert(0) += 1",
+                "var key uint8 = w[0]
+                m[key] = add(m[key], 1)",
+            ),
+            (
+                "*m.entry(a + 1).or_insert(0) += 1",
+                "var key uint8 = add(a, 1)
+                m[key] = add(m[key], 1)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn c(a: u8) -> u8 {{ a }} fn g<T: Clone>(a: &T) -> T {{ a.clone() }}
+                fn f(mut m: HashMap<u8, u8>, mut b: HashMap<u8, bool>, mut d: HashMap<u8, f64>, mut t: HashMap<u8, String>, mut h: HashMap<u8, char>, mut v: HashMap<u8, Vec<u8>>, w: Vec<u8>, a: u8) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_reached_with_calls_around_the_entry_then_returns_each_of_them_once() {
+        let cases = [
+            (
+                "*m.get_mut(&c(1)).unwrap() = 3",
+                "var key uint8 = C(1)
+                unwrapOption(getValue(m, key))
+                m[key] = 3",
+            ),
+            (
+                "let x = *m.entry(c(1)).or_insert(0)",
+                "var x uint8 = orInsert(m, C(1), 0)
+                _ = x",
+            ),
+            (
+                "*m.entry(c(1)).or_insert(0) += 3",
+                "var key uint8 = C(1)
+                m[key] = add(m[key], 3)",
+            ),
+            (
+                "*a[i].entry(1).or_insert(c(2)) += 1",
+                "_ = a[i]
+                a[i][1] = add(orInsert(a[i], 1, C(2)), 1)",
+            ),
+            (
+                "let x = *a[i].entry(1).or_insert(c(2))",
+                "_ = a[i]
+                var x uint8 = orInsert(a[i], 1, C(2))
+                _ = x",
+            ),
+            (
+                "let x = *a[i].entry(c(1)).or_insert(2)",
+                "_ = a[i]
+                var x uint8 = orInsert(a[i], C(1), 2)
+                _ = x",
+            ),
+            (
+                "l.n.v.entry(1).or_default().insert(0, 1)",
+                "var value M = l.N.Get()
+                var value2 []uint8 = orInsert(value.V, 1, []uint8{})
+                insertElement(&value2, 0, 1)
+                value.V[1] = value2
+                l.N = NewBox(value)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn c(a: u8) -> u8 {{ a }} struct M {{ l: Option<&'static L>, v: HashMap<u8, Vec<u8>> }} struct L {{ n: M }}
+                fn f(mut m: HashMap<u8, u8>, mut a: Vec<HashMap<u8, u8>>, mut l: L, i: usize) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_value_of_map_with_statements_beside_it_then_returns_them_in_the_order_of_rust() {
+        let cases = [
+            ("let x = b && *n.entry(1).or_default().get_mut(&2).unwrap() == 3", "var x bool
+                if b {
+                var value map[uint8]uint8 = orInsert(n, 1, map[uint8]uint8{})
+                x = unwrapOption(getValue(value, 2)) == 3
+                } else {
+                x = false
+                }
+                _ = x"),
+            ("let x = b && *m.get_mut(&v.pop().unwrap()).unwrap() == 3", "var x bool
+                if b {
+                var option Option[uint8] = popLast(&v)
+                x = unwrapOption(getValue(m, unwrapOption(option))) == 3
+                } else {
+                x = false
+                }
+                _ = x"),
+            ("let x = b && *m.get_mut(&1).expect(&format!(\"{:?}\", v.pop())) == 3", "var x bool
+                if b {
+                var option Option[uint8] = popLast(&v)
+                x = expectOption(getValue(m, 1), debugOptions(debugInteger[uint8])(option, debugFormat{})) == 3
+                } else {
+                x = false
+                }
+                _ = x"),
+            ("let x = b && *m.get_mut(&1).unwrap() == 3", "var x bool = b && unwrapOption(getValue(m, 1)) == 3
+                _ = x"),
+            ("let x = b && *m.entry(1).or_insert(2) == 3", "var x bool
+                if b {
+                var value uint8 = orInsert(m, 1, 2)
+                x = value == 3
+                } else {
+                x = false
+                }
+                _ = x"),
+            ("*m.entry(1).or_insert(k) += &{ k += 1; k }", "var value2 uint8 = k
+                orInsert(m, 1, value2)
+                var value uint8
+                {
+                k = add(k, 1)
+                value = k
+                }
+                m[1] = add(m[1], value)"),
+            ("*m.entry(1).or_insert(k) = { k += 1; k }", "var value uint8
+                {
+                k = add(k, 1)
+                value = k
+                }
+                _ = k
+                m[1] = value"),
+            ("v[i] = *m.entry(1).or_insert_with(|| { i += 1; 2 })", "var value uint8 = orInsertWith(m, 1, func() uint8 {
+                i = add(i, 1)
+                return 2
+                })
+                v[i] = value"),
+            ("if let Some(p) = o { let x = *p.entry(1).or_insert(2); }", "if o.some {
+                var p *map[uint8]uint8 = &o.value
+                var x uint8 = orInsert(*p, 1, 2)
+                _ = x
+                }"),
+            ("let x = e.entry(E::A).or_insert(E::B(1)).clone()", "var value E = orInsert(e, E(EA{}), E(EB{Field0: 1}))
+                var x E = value
+                _ = x"),
+            ("m.entry(1).or_insert_with(g::<u8>)", "orInsertWith(m, 1, func() uint8 { return G[uint8]() })"),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Clone, PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn g<T>() -> u8 {{ 1 }}
+                fn f(mut m: HashMap<u8, u8>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<E, E>, o: &mut Option<HashMap<u8, u8>>, mut v: Vec<u8>, b: bool, mut k: u8, mut i: usize) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

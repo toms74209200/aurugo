@@ -7,6 +7,7 @@ mod fitting;
 mod floats;
 mod integers;
 mod iterators;
+mod maps;
 mod matching;
 mod messages;
 mod methods;
@@ -1610,6 +1611,7 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<OpenExpr, Error> {
         let expr = self.as_written(source, expected)?;
+        self.not_lent_by_map(source.line, &expr)?;
         self.as_expected(source.line, expr, expected)
     }
 
@@ -2544,19 +2546,28 @@ impl<'a> Inference<'a> {
             | syntax::Kind::Break { .. }
             | syntax::Kind::Continue { .. }
             | syntax::Kind::Call { .. } => {
-                let Evaluated { statements, end } = self.evaluated(source, expected)?;
-                let value = match end {
-                    End::Value(value) => value,
-                    End::Unit => {
-                        let evaluated = Evaluated { statements, end }.in_block();
-                        return Ok(Expr {
-                            ty: Inferred::UNIT,
-                            kind: Kind::Done(evaluated.statements),
-                        });
-                    }
-                    End::Never => return unsupported("value of type", "!"),
-                };
-                Ok(after(statements, value))
+                let evaluated = self.evaluated(source, expected)?;
+                self.value_of(line, evaluated)
+            }
+        }
+    }
+
+    fn value_of(&self, line: usize, evaluated: Evaluated) -> Result<OpenExpr, Error> {
+        let Evaluated { statements, end } = evaluated;
+        match end {
+            End::Value(value) => Ok(after(statements, value)),
+            End::Unit => {
+                let evaluated = Evaluated { statements, end }.in_block();
+                Ok(Expr {
+                    ty: Inferred::UNIT,
+                    kind: Kind::Done(evaluated.statements),
+                })
+            }
+            End::Never => {
+                let construct = "value of type";
+                let name = "!".to_string();
+                let reason = Reason::Meaning { construct, name };
+                Err(Error { line, reason })
             }
         }
     }
