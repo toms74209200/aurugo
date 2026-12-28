@@ -5189,6 +5189,13 @@ mod tests {
                 return p.S[value]",
             ),
             ("p.s[n + 1]", "return p.S[add(n, 1)]"),
+            ("(&*p.s)[n + 1]", "return p.S[add(n, 1)]"),
+            (
+                "(*p.v)[p.next()]",
+                "var value2 []uint8 = p.V
+                var value uint = p.Next()
+                return value2[value]",
+            ),
             (
                 "{ let mut s = p.s; let mut g = || { s = &s[1..]; n }; s[g()] }",
                 "var s []uint8 = p.S
