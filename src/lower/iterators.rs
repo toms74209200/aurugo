@@ -312,9 +312,9 @@ impl Lowering<'_, '_> {
 mod tests {
     use std::hash::{BuildHasher, RandomState};
 
-    use crate::lower::lower;
+    use crate::lower::{Shared, lower};
     use crate::modules::ModuleId;
-    use crate::names::PackageName;
+    use crate::names::{HelperName, PackageName};
     use crate::parse::parse;
     use crate::resolve::resolve;
 
@@ -558,6 +558,25 @@ mod tests {
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
         }
+    }
+
+    #[test]
+    fn when_gathered_twice_with_nested_options_then_returns_the_same_go_with_its_helpers() {
+        let nested = "v.iter().map(|x| Some(Some(*x))).collect::<Option<Option<Vec<_>>>>();";
+        let source = format!("fn f(v: &[u8]) {{ {nested} {nested} }}");
+        let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let lowered = lower(&package, &program);
+        for helper in [HelperName::UntilNone, HelperName::CollectIter] {
+            assert!(lowered.shared.contains(&Shared::Helper(helper)));
+        }
+        let file = lowered.files[&ModuleId::ROOT].to_string();
+        let (_, body) = file.split_once("func F(v []uint8) {\n").unwrap();
+        let body = body.strip_suffix("}\n").unwrap();
+        let (first, second) = body.split_at(body.len() / 2);
+        assert!(first.contains("func(it Iterator[Option[uint8]])"), "{body}");
+        assert_eq!(first, second);
     }
 
     #[test]
