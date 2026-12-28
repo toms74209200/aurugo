@@ -188,16 +188,12 @@ impl<C: Chain> Program<'_, C> {
         format!("fn f({parameters}) {{ {body} }}")
     }
 
-    pub fn run(&self, seed: u64) -> Rc<World> {
-        let world = Rc::new(World::new(seed));
-        self.chain.run(self.used, self.resumed, &world);
-        world
+    pub fn run(&self, world: &Rc<World>) {
+        self.chain.run(self.used, self.resumed, world);
     }
 
-    pub fn run_go(&self, model: &C::Model, seed: u64) -> Rc<World> {
-        let world = Rc::new(World::new(seed));
-        self.chain.run_go(model, self.used, self.resumed, &world);
-        world
+    pub fn run_go(&self, model: &C::Model, world: &Rc<World>) {
+        self.chain.run_go(model, self.used, self.resumed, world);
     }
 
     pub fn written(&self, written: &mut Written) -> Result<C::Model, Drift> {

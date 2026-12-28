@@ -3,6 +3,7 @@ use crate::parsed::IntErrorKind;
 use crate::primitive::{Ability, Arithmetic, Derived};
 use crate::program::{Total, Type};
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
+use crate::resolve::inference::iterators::Unasked;
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::{Inference, Obligation};
 use crate::resolve::unknowns::{Inferred, Value, Within};
@@ -30,6 +31,12 @@ pub(super) struct Gathered {
     pub(super) line: usize,
     pub(super) item: Inferred,
     pub(super) into: Inferred,
+    pub(super) by: Gathering,
+}
+
+pub(super) enum Gathering {
+    Chain(Box<Unasked>),
+    UntilStopped,
 }
 
 #[derive(Clone, Copy)]
@@ -111,8 +118,8 @@ impl Inference<'_> {
                 let reason = Reason::Meaning { construct, name };
                 Err(Error { line, reason })
             }
-            Postponed::Total(total, gathered) => self.total(total, &gathered),
-            Postponed::Collected(gathered) => self.collected(&gathered),
+            Postponed::Total(total, gathered) => self.total(total, gathered),
+            Postponed::Collected(gathered) => self.collected(gathered),
             Postponed::Extended(extended) => self.extended(&extended),
         }
     }

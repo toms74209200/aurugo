@@ -40,9 +40,10 @@ enum Length {
     Long,
 }
 
-enum Known<M> {
+enum Known<'a, M> {
     Refused,
-    Modelled(M),
+    OfNext(&'a M),
+    OfUse(&'a M),
 }
 
 enum Seen {
@@ -193,14 +194,15 @@ impl Checker {
         };
         let unasked = Translated::new(using(&self.unasked), None);
         let next = using(&self.next);
-        let (known, start, of_chain) = match self.translator.verdict(&next)? {
+        let of_next = self.translator.verdict(&next)?;
+        let (known, start, of_chain) = match &of_next {
             Verdict::Modelled { model, helpers } => {
                 let of_chain = Tally {
                     accepted: 1,
-                    helpers,
+                    helpers: helpers.clone(),
                     ..Tally::default()
                 };
-                (Known::Modelled(model), None, of_chain)
+                (Known::OfNext(model), None, of_chain)
             }
             Verdict::Refused => {
                 let of_chain = Tally {
@@ -219,6 +221,10 @@ impl Checker {
             let of_use = Part::Use(of_use);
             let alone = Translated::new(using(used), start);
             let of_alone = self.compared(&alone, &known, length, &[of_use])?;
+            let known = match alone.known() {
+                Some(Verdict::Modelled { model, .. }) => &Known::OfUse(model),
+                Some(Verdict::Refused | Verdict::PlainLoop) | None => &known,
+            };
             let mut resumed = resumed.iter().enumerate();
             resumed.try_fold(tally.and(of_alone), |tally, (of_resumed, resumed)| {
                 let program = Program {
@@ -227,7 +233,7 @@ impl Checker {
                 };
                 let program = Translated::new(program, Some(&alone));
                 let parts = [of_use, Part::Resumed(of_resumed)];
-                Ok(tally.and(self.compared(&program, &known, length, &parts)?))
+                Ok(tally.and(self.compared(&program, known, length, &parts)?))
             })
         })
     }
@@ -237,35 +243,45 @@ impl Checker {
         program: &Program<'_, C>,
         model: &C::Model,
     ) -> Option<Difference> {
-        let mut worlds =
-            (0..self.listing.inputs).map(|seed| (program.run(seed), program.run_go(model, seed)));
-        let (library, go) = worlds.find(|(library, go)| library.trace != go.trace)?;
-        Some(Difference { library, go })
+        let [library, go] = [(), ()].map(|()| Rc::new(World::default()));
+        let mut inputs = 0..self.listing.inputs;
+        let differs = inputs.any(|seed| {
+            library.restart(seed);
+            program.run(&library);
+            go.restart(seed);
+            program.run_go(model, &go);
+            library.trace != go.trace
+        });
+        differs.then_some(Difference { library, go })
     }
 
     fn compared<C: Chain>(
         &self,
         translated: &Translated<'_, C>,
-        known: &Known<C::Model>,
+        known: &Known<'_, C::Model>,
         length: Length,
         parts: &[Part],
     ) -> Result<Tally, String> {
         let program = &translated.program;
         let seen = LazyCell::new(|| match known {
             Known::Refused => Seen::Nothing,
-            Known::Modelled(model) => match self.differing(program, model) {
+            Known::OfNext(model) | Known::OfUse(model) => match self.differing(program, model) {
                 None => Seen::Same,
                 Some(_) => Seen::Different,
             },
         });
+        let is_enough = match (length, known) {
+            (Length::Long, _) | (Length::Medium, Known::OfUse(_)) => matches!(*seen, Seen::Same),
+            (Length::Medium, Known::OfNext(_) | Known::Refused) | (Length::Short(_), _) => false,
+        };
+        if is_enough {
+            return Ok(Tally {
+                compared: 1,
+                by_shorter: 1,
+                ..Tally::default()
+            });
+        }
         let parts: Vec<_> = match length {
-            Length::Long if matches!(*seen, Seen::Same) => {
-                return Ok(Tally {
-                    compared: 1,
-                    by_next: 1,
-                    ..Tally::default()
-                });
-            }
             Length::Long | Length::Medium => vec![],
             Length::Short(added) => [&[added], parts].concat(),
         };

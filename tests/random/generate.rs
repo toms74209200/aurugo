@@ -1172,11 +1172,12 @@ enum Feature {
     TextIterators,
     ParsedTexts,
     JoinedIterators,
+    StoppedIterators,
     Ranges,
 }
 
 impl Feature {
-    const ALL: [Feature; 28] = [
+    const ALL: [Feature; 29] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1204,6 +1205,7 @@ impl Feature {
         Feature::TextIterators,
         Feature::ParsedTexts,
         Feature::JoinedIterators,
+        Feature::StoppedIterators,
         Feature::Ranges,
     ];
 }
@@ -1574,6 +1576,16 @@ impl Joined {
         }
     }
 
+    fn with_its_counters(self) -> String {
+        let counters = self.counters.iter();
+        let declared = counters
+            .clone()
+            .map(|call| format!("let mut seen{call} = 0;"));
+        let shown = counters.map(|call| format!("trace_usize({call}, seen{call});"));
+        let [declared, shown] = [declared.collect::<String>(), shown.collect()];
+        format!("{{ {declared} {} {shown} }}", self.source)
+    }
+
     fn chain(self, other: Joined) -> Self {
         let first = self.taken_once();
         let asked = match first.least(&other) {
@@ -1642,6 +1654,17 @@ impl Joined {
         }
     }
 }
+
+const STOPPING: [&str; 8] = [
+    ".map(|item| if ASKS % 4 == 0 { None } else { Some(item) }).collect::<Option<Vec<_>>>()",
+    ".map(|item| { turns += 1; if (ASKS + turns) % 5 == 0 { Err(turns) } else { Ok(item) } }).collect::<Result<Vec<_>, _>>()",
+    ".map(|item| if ASKS % 3 == 0 { Err(item) } else { Ok(()) }).collect::<Result<(), _>>()",
+    ".map(|item| { turns += 1; match (ASKS + turns) % 7 { 0 => Err(places), 1 => Ok(None), _ => Ok(Some(item)) } }).collect::<Result<Option<Vec<_>>, _>>()",
+    ".map(|item| match ASKS as u8 { 4 => None, size => Some(size) }).sum::<Option<u8>>()",
+    ".map(|item| match ASKS as u8 { 3 => Err(places), size => Ok(size) }).product::<Result<u8, _>>()",
+    ".map(|item| match ASKS { 4 => None, size => Some(size as f64 / 7.0) }).sum::<Option<f64>>()",
+    ".map(|item| format!(\"{item:?}\").parse::<u8>()).inspect(|item| places += item.is_ok() as usize).collect::<Result<Vec<_>, _>>()",
+];
 
 struct Bounds {
     low: [&'static str; 3],
@@ -4245,6 +4268,7 @@ impl Generator {
                 format!("{{ {} }}", parsed.join(" "))
             }
             Feature::JoinedIterators => self.joined_iterators(scope),
+            Feature::StoppedIterators => self.stopped_iterators(scope),
             Feature::Ranges => {
                 let loops = [(); 8].map(|()| self.loop_over_numbers());
                 let sought = [(); 8].map(|()| self.sought_in_a_range());
@@ -4726,6 +4750,37 @@ impl Generator {
     }
 
     fn joined_iterators(&mut self, scope: &Scope) -> String {
+        let steps = (0..4 + self.below(5)).map(|_| self.step_of_joined_iterators());
+        let steps = steps.collect();
+        self.over_the_same(steps, scope)
+    }
+
+    fn stopped_iterators(&mut self, scope: &Scope) -> String {
+        let steps = STOPPING.map(|consumer| self.stopped_iterator(consumer));
+        self.over_the_same(steps.to_vec(), scope)
+    }
+
+    fn stopped_iterator(&mut self, consumer: &str) -> String {
+        self.calls += 3;
+        let [asked, shown, left] = [2, 1, 0].map(|back| self.calls - back);
+        let asks = format!("trace_owned({asked}, format!(\"{{item:?}}\")).len()");
+        let consumer = consumer.replace("ASKS", &asks);
+        let iterator = self.joined_iterator(2);
+        let source = match (self.below(3), iterator.after) {
+            (1 | 2, AfterEnd::Quiet | AfterEnd::Runs | AfterEnd::Goes) => format!(
+                "let mut iter = {}; trace_owned({shown}, format!(\"{{:?}}\", iter.by_ref(){consumer})); \
+                 for _ in 0..2 {{ trace_owned({left}, format!(\"{{:?}}\", iter.next())); }}",
+                iterator.source
+            ),
+            _ => format!(
+                "trace_owned({shown}, format!(\"{{:?}}\", {}{consumer}));",
+                iterator.source
+            ),
+        };
+        Joined { source, ..iterator }.with_its_counters()
+    }
+
+    fn over_the_same(&mut self, steps: Vec<String>, scope: &Scope) -> String {
         let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
         let numbers = [0, 1, 2].map(|more| self.below(5) + more);
         let [first, second, third] = numbers.map(|count| {
@@ -4733,8 +4788,6 @@ impl Generator {
             format!("vec![{}]", values.collect::<Vec<_>>().join(", "))
         });
         let text = self.text_of_words();
-        let steps = (0..4 + self.below(5)).map(|_| self.step_of_joined_iterators());
-        let steps: Vec<String> = steps.collect();
         format!(
             "{{ let start = {start}; let mut turns = 0; let mut places = 0; let text = {text}; \
              let first: Vec<u8> = {first}; let second: Vec<u8> = {second}; \
@@ -5372,6 +5425,11 @@ impl Generator {
         }
     }
 
+    fn stopping(&mut self, asks: &str) -> String {
+        let form = self.below(STOPPING.len());
+        STOPPING[form].replace("ASKS", asks)
+    }
+
     fn consumed(&mut self, joined: Joined) -> Joined {
         if joined.ends != Ends::Front && self.below(2) == 0 {
             return self.consumed_from_end(joined);
@@ -5382,7 +5440,7 @@ impl Generator {
         let count = self.below(5).to_string();
         let count = self.traced_usize(&count);
         let extreme = self.one_of(&["max", "min"]);
-        let consumer = match self.below(24) {
+        let consumer = match self.below(27) {
             0 => ".count()".to_string(),
             1 => ".last()".to_string(),
             2 | 3 => {
@@ -5421,7 +5479,8 @@ impl Generator {
             20 => format!(".{extreme}_by_key(|item| 90 / ({asks} % 9))"),
             21 => format!(".{extreme}_by_key(|item| {{ turns += 1; ({asks} + turns) % 5 }})"),
             22 => format!(".{extreme}_by_key(|item| trace_owned({call}, format!(\"{{item:?}}\")))"),
-            _ => format!(".map(|item| {asks} as f32 / 0.7).product::<f32>()"),
+            23 => format!(".map(|item| {asks} as f32 / 0.7).product::<f32>()"),
+            _ => self.stopping(&asks),
         };
         let source = format!(
             "trace_owned({shown}, format!(\"{{:?}}\", {}{consumer}));",
@@ -5721,13 +5780,7 @@ impl Generator {
                 }
             }
         };
-        let counters = step.counters.iter();
-        let declared = counters
-            .clone()
-            .map(|call| format!("let mut seen{call} = 0;"));
-        let shown = counters.map(|call| format!("trace_usize({call}, seen{call});"));
-        let [declared, shown] = [declared.collect::<String>(), shown.collect()];
-        format!("{{ {declared} {} {shown} }}", step.source)
+        step.with_its_counters()
     }
 
     fn text_of_words(&mut self) -> String {

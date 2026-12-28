@@ -22,7 +22,7 @@ impl<F: FnMut() -> Option<Value>> Iterate for F {
     }
 }
 
-pub const MIRRORED: [(&str, u64); 72] = [
+pub const MIRRORED: [(&str, u64); 75] = [
     ("Option", 0xd0dc_994b_4d44_7db7),
     ("Iterator", 0x9df7_23f3_2257_bf08),
     ("Tuple2", 0x3941_781a_3c5e_d9d0),
@@ -95,6 +95,9 @@ pub const MIRRORED: [(&str, u64); 72] = [
     ("findIter", 0x8501_fa77_73a2_ae85),
     ("rpositionIter", 0x62f4_243f_09a0_ba4f),
     ("maxByKeyIter", 0xa605_092c_c600_a717),
+    ("untilNone", 0x0f08_2487_deac_45dc),
+    ("collectIter", 0x3723_f272_a1fa_e084),
+    ("sumIter", 0x44a9_0773_3257_cab7),
 ];
 
 pub fn fingerprint(go: &str) -> u64 {
@@ -770,4 +773,33 @@ pub fn max_by_key_iter(it: &mut Next, key_of: impl Fn(Value) -> bool) -> Option<
         }
     }
     Some(largest)
+}
+
+pub fn until_none<T, U>(
+    mut source: impl FnMut() -> Option<Option<T>>,
+    gather: impl FnOnce(&mut dyn FnMut() -> Option<T>) -> U,
+) -> Option<U> {
+    let mut stopped = false;
+    let gathered = gather(&mut || {
+        let next = source();
+        stopped = matches!(next, Some(None));
+        next.flatten()
+    });
+    (!stopped).then_some(gathered)
+}
+
+pub fn collect_iter<T>(it: &mut dyn FnMut() -> Option<T>) -> Vec<T> {
+    let mut values = Vec::new();
+    while let Some(next) = it() {
+        values.push(next);
+    }
+    values
+}
+
+pub fn sum_iter(it: &mut dyn FnMut() -> Option<usize>) -> usize {
+    let mut sum = 0;
+    while let Some(next) = it() {
+        sum += next;
+    }
+    sum
 }

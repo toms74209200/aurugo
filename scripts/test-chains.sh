@@ -8,14 +8,17 @@ set -u
 # listed adapters and uses need. Some have none: foldIter runs the mirror of valuesOf, flattenIter
 # does the work of mapIter, also from the end, nextBack is a call of the mirror, and iterInclusiveBy
 # runs the mirrors of iterInclusive and stepByIter. Helpers of adapters and uses that are not
-# listed, such as allIter, sumIter and collectIter, are not compared.
+# listed, such as allIter, productIter and untilErr, are not compared. collectIter and sumIter are
+# compared only inside untilNone, where they ask as they do alone.
 #
 # It fails too when the model and the helpers drift apart: when the text of a helper changes, or
 # when the Go of a chain has other helpers or another order of them. What it does not see is a
 # mirror that was wrong from the start, or a helper that gets another number or closure than the
 # chain has: the fixtures and the random programs run the Go itself. For chains of 3 steps or more
 # it reads only the Go that asks for `next`, and takes the same model for every other use as long
-# as that does what the library does. It prints how many uses these are.
+# as that does what the library does. For chains of 2 steps it reads the Go of every use, and takes
+# its model when a lent iterator is asked again after that use: later asks do not change the Go
+# before them. Only shorter chains show if they do. It prints how many uses these are.
 # When aurugo refuses the start of a program, it does not translate those that go on from there: they
 # are refused too, as aurugo reads a program from its start.
 #

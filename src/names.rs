@@ -482,6 +482,9 @@ names_of_go!(
         RevIter "revIter",
         NextBack "nextBack",
         CollectIter "collectIter",
+        ExhaustIter "exhaustIter",
+        UntilNone "untilNone",
+        UntilErr "untilErr",
     }
 );
 
@@ -742,7 +745,10 @@ impl HelperName {
             | HelperName::MaxByKeyIter
             | HelperName::SumFloats
             | HelperName::ProductFloats
-            | HelperName::CollectIter => false,
+            | HelperName::CollectIter
+            | HelperName::ExhaustIter
+            | HelperName::UntilNone
+            | HelperName::UntilErr => false,
         }
     }
 
@@ -1014,6 +1020,9 @@ impl HelperName {
             | HelperName::SumFloats
             | HelperName::ProductFloats
             | HelperName::CollectIter
+            | HelperName::ExhaustIter
+            | HelperName::UntilNone
+            | HelperName::UntilErr
             | HelperName::EscapedRunes => &[],
         }
     }

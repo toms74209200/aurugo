@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use crate::chains::Ends;
 use crate::helpers::{
-    Next, Reversed, any_iter, count_iter, find_iter, last_iter, max_by_key_iter, nth_iter,
-    rev_iter, rposition_iter, values_of,
+    Next, Reversed, any_iter, collect_iter, count_iter, find_iter, last_iter, max_by_key_iter,
+    nth_iter, rev_iter, rposition_iter, sum_iter, until_none, values_of,
 };
 use crate::library::Values;
 use crate::world::{COUNTS, Count, Event, Place, Value, World};
@@ -223,6 +223,55 @@ impl Use {
     }
 }
 
+fn collected() -> Use {
+    let given = |world: &World, collected: Option<Vec<Value>>| match collected {
+        Some(values) => {
+            let values = values.into_iter().map(Some);
+            values.for_each(|value| world.happens(Event::Given(value)));
+        }
+        None => world.happens(Event::Given(None)),
+    };
+    let used = whole(
+        |it| format!("{it}.map(|x| Some(x)).collect::<Option<Vec<_>>>();"),
+        "untilNone",
+        move |it, world| given(world, it.map(world.keeping(OF_CLOSURE)).collect()),
+        move |mut it, world| {
+            let kept = world.keeping(OF_CLOSURE);
+            given(world, until_none(|| it.next().map(&kept), collect_iter));
+        },
+    );
+    Use {
+        before: vec!["untilNone", "mapIter"],
+        after: vec!["collectIter"],
+        ..used
+    }
+}
+
+fn summed() -> Use {
+    let one = |world: &Rc<World>| {
+        let kept = world.keeping(OF_CLOSURE);
+        move |value| kept(value).map(|_| 1)
+    };
+    let given = |world: &World, sum: Option<usize>| match sum {
+        Some(sum) => world.happens(Event::Counted(sum)),
+        None => world.happens(Event::Given(None)),
+    };
+    let used = whole(
+        |it| format!("{it}.map(|_| Some(1)).sum::<Option<u8>>();"),
+        "untilNone",
+        move |it, world| given(world, it.map(one(world)).sum()),
+        move |mut it, world| {
+            let one = one(world);
+            given(world, until_none(|| it.next().map(&one), sum_iter));
+        },
+    );
+    Use {
+        before: vec!["untilNone", "mapIter"],
+        after: vec!["sumIter"],
+        ..used
+    }
+}
+
 fn rfold() -> Use {
     let given = |world: &World, value| world.happens(Event::Given(Some(value)));
     let used = whole(
@@ -311,6 +360,8 @@ pub fn uses() -> Vec<Use> {
                 world.happens(Event::Given(largest));
             },
         ),
+        collected(),
+        summed(),
     ];
     let asks = COUNTS.map(nth).into_iter().chain([next(), any()]);
     let twice = COUNTS.map(|count| held(vec![next(), nth(count), nth(count), next()]));
