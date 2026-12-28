@@ -5,6 +5,7 @@ use crate::primitive::{Float, Integer};
 pub(crate) enum Parsed {
     Integer(Integer),
     Float(Float),
+    Bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

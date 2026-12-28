@@ -579,6 +579,7 @@ func F(a Option[uint8]) Option[bool] {
             ("t.parse::<i64>().ok()", "okOption(parseInt[int64](t))"),
             ("t.parse::<usize>().ok()", "okOption(parseInt[uint](t))"),
             ("s.parse::<f32>().ok()", "okOption(parseFloat[float32](s))"),
+            ("s.parse::<bool>().ok()", "okOption(parseBool(s))"),
             ("s.parse::<f64>().ok()", "okOption(parseFloat[float64](s))"),
             (
                 "s.trim().parse::<isize>().ok()",

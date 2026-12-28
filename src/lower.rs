@@ -1693,10 +1693,13 @@ impl Lowering<'_, '_> {
             } => {
                 let Lifted { before, value } = self.value(text);
                 let (helper, of) = match self.parsed[*id] {
-                    Parsed::Integer(integer) => (HelperName::ParseInt, go::Type::Integer(integer)),
-                    Parsed::Float(float) => (HelperName::ParseFloat, go::Type::Float(float)),
+                    Parsed::Integer(integer) => {
+                        (HelperName::ParseInt, Some(go::Type::Integer(integer)))
+                    }
+                    Parsed::Float(float) => (HelperName::ParseFloat, Some(go::Type::Float(float))),
+                    Parsed::Bool => (HelperName::ParseBool, None),
                 };
-                let value = self.helped(helper, Some(of), vec![value]);
+                let value = self.helped(helper, of, vec![value]);
                 Lifted { before, value }
             }
             Kind::EmptyMap => plain(go::Expr::Literal {

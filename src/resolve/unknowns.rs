@@ -449,6 +449,7 @@ fn parsed(into: &Type) -> Option<Parsed> {
     match into {
         Type::Integer(integer) => Some(Parsed::Integer(*integer)),
         Type::Float(float) => Some(Parsed::Float(*float)),
+        Type::Bool => Some(Parsed::Bool),
         _ => None,
     }
 }
@@ -1063,6 +1064,7 @@ impl<'a> Unknowns<'a> {
             let found = match self.found(Inferred::Value(Value::Open(into))) {
                 Inferred::Value(Value::Integer(_) | Value::OpenInteger(_)) => ParseError::Integer,
                 Inferred::Value(Value::Float(_) | Value::OpenFloat(_)) => ParseError::Float,
+                Inferred::Value(Value::Bool) => ParseError::Bool,
                 _ => {
                     self.parses_into_unknown.push(id);
                     return Ok(());

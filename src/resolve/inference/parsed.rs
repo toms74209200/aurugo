@@ -108,6 +108,7 @@ mod tests {
             ("let n: isize", "ParseIntError"),
             ("let n: f32", "ParseFloatError"),
             ("let n: f64", "ParseFloatError"),
+            ("let n: bool", "ParseBoolError"),
         ];
         for (known, error) in cases {
             let source = format!(

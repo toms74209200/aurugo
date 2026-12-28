@@ -2371,6 +2371,19 @@ impl HelperName {
 	return sign + "0." + digits + "e" + strconv.Itoa(len(digits)-len(fraction)+power)
 }"#,
             ),
+            HelperName::ParseBool => (
+                "returns the bool that a text says, or an error for each other text.",
+                r#"(text string) Result[bool, ParseBoolError] {
+	switch text {
+	case "true":
+		return Ok[ParseBoolError](true)
+	case "false":
+		return Ok[ParseBoolError](false)
+	default:
+		return Err[bool](ParseBoolError{})
+	}
+}"#,
+            ),
             HelperName::QuietNan => (
                 "returns the NaN of Rust, which has other bits than math.NaN().",
                 r#"[F float32 | float64]() F {
@@ -8074,6 +8087,7 @@ func F() {
             (HelperName::ParseInt, "parseInt"),
             (HelperName::ParseFloat, "parseFloat"),
             (HelperName::PointFirst, "pointFirst"),
+            (HelperName::ParseBool, "parseBool"),
             (HelperName::FromFloat, "fromFloat"),
             (HelperName::QuietNan, "quietNaN"),
             (HelperName::Abs32, "abs32"),

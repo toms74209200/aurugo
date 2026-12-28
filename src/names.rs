@@ -243,6 +243,7 @@ names_of_go!(
         ParseInt "parseInt",
         ParseFloat "parseFloat",
         PointFirst "pointFirst",
+        ParseBool "parseBool",
         FromFloat "fromFloat",
         QuietNan "quietNaN",
         Abs32 "abs32",
@@ -695,6 +696,7 @@ impl HelperName {
             | HelperName::FormatDecimals
             | HelperName::ParseFloat
             | HelperName::PointFirst
+            | HelperName::ParseBool
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
             | HelperName::ProgramArgs
@@ -966,6 +968,7 @@ impl HelperName {
             | HelperName::FormatFloat
             | HelperName::FormatDecimals
             | HelperName::PointFirst
+            | HelperName::ParseBool
             | HelperName::CheckedWidth
             | HelperName::ValuesOf
             | HelperName::IterSlice
