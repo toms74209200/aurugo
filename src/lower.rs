@@ -31,7 +31,7 @@ use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::messages::{form_of_message, without_references};
-use crate::lower::places::Taken;
+use crate::lower::places::{Closing, Taken};
 use crate::lower::ranges::form_of_within;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
@@ -653,7 +653,7 @@ struct Lowering<'a, 'd> {
     matched: HashMap<LocalId, go::Expr>,
     read: HashSet<LocalId>,
     values: HashSet<LocalId>,
-    closing: HashMap<LocalId, Vec<go::Statement>>,
+    closing: HashMap<LocalId, Closing>,
     after: Vec<go::Statement>,
     scope: Scope,
     changes: Changes,
@@ -752,7 +752,13 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Arguments
         | Kind::Default(_) => Form::Expression,
         Kind::Local(_) => form_by_effect(&source.ty),
+        Kind::MutableBorrow(Lent::Place(place)) if place.is_in_map() => {
+            return Form::ExpressionAfterStatements;
+        }
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
+        Kind::Dereference(operand) if let Some(place) = operand.lent_by_map() => {
+            form_of_place(place)
+        }
         Kind::MutableBorrow(Lent::Value(operand))
         | Kind::Borrow(operand)
         | Kind::Clone(operand)

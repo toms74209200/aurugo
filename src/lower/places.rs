@@ -9,11 +9,11 @@ use crate::lower::statements::Destination;
 use crate::lower::{
     Lifted, Lowering, boxed, converted, inside_box, member, name_of_value, pointee, ty,
 };
-use crate::names::HelperName;
+use crate::names::{HelperName, LocalName};
 use crate::primitive::{Arithmetic, Cut, Integer};
 use crate::program::{
-    Access, Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
-    StoredField, Taking, Type,
+    Access, Change, ChangedBy, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root,
+    Step, Storage, StoredField, Taking, Type,
 };
 
 enum Evaluated<'a> {
@@ -56,18 +56,46 @@ impl Evaluated<'_> {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum Closing {
+    After(Vec<go::Statement>),
+    Stored {
+        place: Box<go::Target>,
+        value: go::Expr,
+    },
+}
+
+impl Closing {
+    pub(super) fn statements(self) -> Vec<go::Statement> {
+        match self {
+            Closing::After(statements) => statements,
+            Closing::Stored { place, value } => {
+                let place = *place;
+                vec![go::Statement::Assign { place, value }]
+            }
+        }
+    }
+}
+
+pub(super) fn value_of_a_map(source: &Expr<Type>) -> Option<&Place<Type>> {
+    let place = source.lent_by_map()?;
+    matches!(place.steps.last(), Some(Step::Value { .. })).then_some(place)
+}
+
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Used {
+pub(super) enum Used<'a> {
     Read,
     Replaced,
     Appended,
     Calculated,
     InPlace,
     Opened,
+    Lent,
+    Named(&'a LocalName),
 }
 
-impl Used {
-    fn after(more: &[Step<Type>], (value, used): (&Type, Used)) -> Self {
+impl Used<'_> {
+    fn after(more: &[Step<Type>], (value, used): (&Type, Self)) -> Self {
         let mut steps = more.iter();
         let is_shared = steps.any(|step| match step {
             Step::Element(_) | Step::Part(_) | Step::Unboxed(_) | Step::Value { .. } => true,
@@ -82,6 +110,7 @@ impl Used {
             (Used::Opened, _) if matches!(changed, Type::HashMap(..)) => Used::InPlace,
             (Used::InPlace, _) => Used::InPlace,
             (used, []) => used,
+            (Used::Lent, [_, ..]) => Used::Lent,
             (_, [_, ..]) => Used::Opened,
         }
     }
@@ -133,9 +162,17 @@ impl Origin {
             | Used::Appended
             | Used::Calculated
             | Used::InPlace
-            | Used::Opened => None,
+            | Used::Opened
+            | Used::Lent
+            | Used::Named(_) => None,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Again {
+    InTheStatement,
+    Later,
 }
 
 #[derive(Clone, Copy)]
@@ -165,7 +202,7 @@ impl Settled<'_> {
 
 struct Start {
     target: go::Target,
-    after: Vec<go::Statement>,
+    closing: Closing,
 }
 
 struct Reached<'a> {
@@ -266,14 +303,18 @@ impl Lowering<'_, '_> {
                 let Lifted { before, value } = self.value(value);
                 let next = slice::from_ref(&value);
                 let reached = self.reached((place, used), steps, before, next);
-                (Vec::new(), self.without_calls(reached), value)
+                (
+                    Vec::new(),
+                    self.without_calls(reached, Again::InTheStatement),
+                    value,
+                )
             }
             _ => {
                 let lifted = self.value(value);
                 let read_at = self.changes.now();
                 let steps = self.evaluated(place);
                 let reached = self.reached((place, used), steps, Vec::new(), &[]);
-                let reached = self.without_calls(reached);
+                let reached = self.without_calls(reached, Again::InTheStatement);
                 let Lifted { before, value } =
                     self.before_place((place, &reached), &value.ty, lifted, read_at);
                 (before, reached, value)
@@ -311,7 +352,7 @@ impl Lowering<'_, '_> {
                 let used = used_by(&method);
                 let reached = self.reached((place, used), steps, before, values(&method));
                 let reached = match used == Used::Calculated {
-                    true => self.without_calls(reached),
+                    true => self.without_calls(reached, Again::InTheStatement),
                     false => reached,
                 };
                 let first_read = reached.first_read();
@@ -375,7 +416,8 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn is_pointer(&self, local: LocalId) -> bool {
-        pointee(&self.locals[local.0].ty).is_some() && !self.values.contains(&local)
+        let is_copy = matches!(self.closing.get(&local), Some(Closing::Stored { .. }));
+        pointee(&self.locals[local.0].ty).is_some() && !self.values.contains(&local) && !is_copy
     }
 
     pub(super) fn root(&self, root: Root) -> go::Target {
@@ -431,7 +473,7 @@ impl Lowering<'_, '_> {
             (Lent::Value(source), None) => return self.value(source),
         };
         let steps = self.evaluated(place);
-        let reached = self.reached((place, Used::Opened), steps, Vec::new(), &[]);
+        let reached = self.reached((place, Used::Lent), steps, Vec::new(), &[]);
         let opened = self.opened(reached.start, reached.steps);
         self.changed(place.root);
         self.after.retain(|stored| !opened.after.contains(stored));
@@ -443,6 +485,18 @@ impl Lowering<'_, '_> {
                 None => go::Expr::from(&opened.target),
             },
         }
+    }
+
+    pub(super) fn copied_from_map(
+        &mut self,
+        place: &Place<Type>,
+        name: &LocalName,
+    ) -> (Vec<go::Statement>, Closing) {
+        let steps = self.evaluated(place);
+        let used = Used::Named(name);
+        let reached = self.reached((place, used), steps, Vec::new(), &[]);
+        self.changed(place.root);
+        (reached.before, reached.start.closing)
     }
 
     pub(super) fn value_of_map(&mut self, place: &Place<Type>) -> Lifted {
@@ -474,11 +528,26 @@ impl Lowering<'_, '_> {
         (built, std::mem::replace(&mut self.after, outside))
     }
 
-    pub(super) fn closing(&self, root: Root) -> Vec<go::Statement> {
-        match root {
-            Root::Itself(_) => Vec::new(),
-            Root::Behind(local) => self.closing.get(&local).cloned().unwrap_or_default(),
-        }
+    pub(super) fn closing(&self, root: Root) -> Closing {
+        let closing = match root {
+            Root::Itself(_) => None,
+            Root::Behind(local) => self.closing.get(&local).cloned(),
+        };
+        closing.unwrap_or(Closing::After(Vec::new()))
+    }
+
+    fn start(&self, place: &Place<Type>, used: Used<'_>) -> Start {
+        let ty = &self.locals[place.root.local().0].ty;
+        let behind = pointee(ty).unwrap_or(ty);
+        let closing = match (
+            self.closing(place.root),
+            Used::after(&place.steps, (behind, used)),
+        ) {
+            (Closing::Stored { .. }, Used::InPlace) => Closing::After(Vec::new()),
+            (closing, _) => closing,
+        };
+        let target = self.root(place.root);
+        Start { target, closing }
     }
 
     fn changing(
@@ -581,7 +650,7 @@ impl Lowering<'_, '_> {
 
     fn reached<'a, 'b>(
         &mut self,
-        (place, used): (&Place<Type>, Used),
+        (place, used): (&Place<Type>, Used<'_>),
         steps: Vec<Evaluated<'a>>,
         before_next: Vec<go::Statement>,
         next: impl IntoIterator<Item = &'b go::Expr>,
@@ -593,10 +662,7 @@ impl Lowering<'_, '_> {
         };
         let start = Reached {
             before: Vec::new(),
-            start: Start {
-                target: self.root(place.root),
-                after: self.closing(place.root),
-            },
+            start: self.start(place, used),
             steps: Vec::new(),
         };
         let usize = Type::Integer(Integer::Usize);
@@ -659,7 +725,7 @@ impl Lowering<'_, '_> {
         &mut self,
         reached: Reached<'a>,
         entry: Entry<'a>,
-        used: Used,
+        used: Used<'_>,
         before_next: &[go::Statement],
     ) -> Reached<'a> {
         let Entry { key, access, value } = entry;
@@ -675,11 +741,23 @@ impl Lowering<'_, '_> {
         let is_named_once = match used {
             Used::Read | Used::InPlace => true,
             Used::Replaced => unread.is_some(),
-            Used::Appended | Used::Calculated | Used::Opened => false,
+            Used::Appended | Used::Calculated | Used::Opened | Used::Lent | Used::Named(_) => false,
+        };
+        let again = match used {
+            Used::Lent | Used::Named(_) => Again::Later,
+            Used::Read
+            | Used::Replaced
+            | Used::Appended
+            | Used::Calculated
+            | Used::InPlace
+            | Used::Opened => Again::InTheStatement,
         };
         let (mut reached, key) = match is_named_once {
             true => (reached, key),
-            false => (self.without_calls(reached), self.once(of, key)),
+            false => (
+                self.without_calls(reached, again),
+                self.once((of, key), again),
+            ),
         };
         let before = key.before.into_iter().chain(before_origin);
         reached.before.extend(before);
@@ -690,7 +768,7 @@ impl Lowering<'_, '_> {
             return reached;
         }
         let is_apart = match used {
-            Used::InPlace | Used::Opened => {
+            Used::InPlace | Used::Opened | Used::Lent | Used::Named(_) => {
                 return self.copied(reached, (of, key), (value, origin), used);
             }
             Used::Replaced | Used::Appended => true,
@@ -713,33 +791,65 @@ impl Lowering<'_, '_> {
         reached: Reached<'a>,
         (of, key): (&Type, go::Expr),
         (ty, origin): (&Type, Origin),
-        used: Used,
+        used: Used<'_>,
     ) -> Reached<'a> {
         let opened = self.opened(reached.start, reached.steps);
         let map = go::Expr::from(&opened.target);
-        let value = self.out_of_map(map, (of, key.clone()), (ty, origin));
-        let before = Vec::new();
-        let (name, copied) = self.stored(name_of_value(ty), ty, Lifted { before, value });
-        let stored = (used == Used::Opened).then(|| go::Statement::Assign {
-            place: go::Target::Element {
-                of: Box::new(opened.target),
-                index: key,
-            },
+        let init = self.out_of_map(map, (of, key.clone()), (ty, origin));
+        let name = match used {
+            Used::Named(name) => name.clone(),
+            Used::Read
+            | Used::Replaced
+            | Used::Appended
+            | Used::Calculated
+            | Used::InPlace
+            | Used::Opened
+            | Used::Lent => self.scope.introduce(name_of_value(ty)),
+        };
+        let copied = go::Statement::Var {
+            name: name.clone(),
+            ty: self::ty(self.support.named, ty),
+            init,
+        };
+        let place = go::Target::Element {
+            of: Box::new(opened.target),
+            index: key,
+        };
+        let stored = Closing::Stored {
+            place: Box::new(place),
             value: go::Expr::Local(name.clone()),
-        });
+        };
+        let closing = match used {
+            Used::Lent | Used::Named(_) => stored,
+            Used::Opened => {
+                let stored = stored.statements().into_iter();
+                Closing::After(stored.chain(opened.after).collect())
+            }
+            Used::Read | Used::Replaced | Used::Appended | Used::Calculated | Used::InPlace => {
+                Closing::After(opened.after)
+            }
+        };
         let before = reached.before.into_iter().chain(opened.before);
         Reached {
-            before: before.chain(copied).collect(),
+            before: before.chain([copied]).collect(),
             start: Start {
                 target: name.into(),
-                after: stored.into_iter().chain(opened.after).collect(),
+                closing,
             },
             steps: Vec::new(),
         }
     }
 
-    fn once(&mut self, of: &Type, key: Lifted) -> Lifted {
-        if key.value.is_path() || key.value.is_constant() {
+    fn may_differ(&self, value: &go::Expr, again: Again) -> bool {
+        match again {
+            Again::InTheStatement => false,
+            Again::Later => self.changes_of(value) > ChangedBy::Nothing,
+        }
+    }
+
+    fn once(&mut self, (of, key): (&Type, Lifted), again: Again) -> Lifted {
+        let is_simple = key.value.is_path() || key.value.is_constant();
+        if is_simple && !self.may_differ(&key.value, again) {
             return key;
         }
         let (name, before) = self.stored("key", of, key);
@@ -770,7 +880,7 @@ impl Lowering<'_, '_> {
         self.helped(helper, None, vec![map, key, argument])
     }
 
-    fn without_calls<'a>(&mut self, reached: Reached<'a>) -> Reached<'a> {
+    fn without_calls<'a>(&mut self, reached: Reached<'a>, again: Again) -> Reached<'a> {
         let start = Reached {
             before: reached.before,
             start: reached.start,
@@ -779,7 +889,7 @@ impl Lowering<'_, '_> {
         let steps = reached.steps.into_iter();
         steps.fold(start, |mut reached, step| {
             let mut once = |value: go::Expr| {
-                if !value.calls() {
+                if !value.calls() && !self.may_differ(&value, again) {
                     return value;
                 }
                 let before = Vec::new();
@@ -798,11 +908,11 @@ impl Lowering<'_, '_> {
         })
     }
 
-    fn opened(&mut self, Start { target, after }: Start, steps: Vec<Settled<'_>>) -> Opened {
+    fn opened(&mut self, Start { target, closing }: Start, steps: Vec<Settled<'_>>) -> Opened {
         let start = Opened {
             before: Vec::new(),
             target,
-            after,
+            after: closing.statements(),
         };
         steps.into_iter().fold(start, |mut opened, step| {
             let (field, ty) = match step {
@@ -2717,6 +2827,210 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; #[derive(Clone, PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn g<T>() -> u8 {{ 1 }}
                 fn f(mut m: HashMap<u8, u8>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<E, E>, o: &mut Option<HashMap<u8, u8>>, mut v: Vec<u8>, b: bool, mut k: u8, mut i: usize) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_let_with_value_of_a_map_then_returns_a_copy_stored_after_each_change() {
+        let cases = [
+            (
+                "let c = m.entry(a).or_insert(0); *c += 1; *c = 2",
+                "var c uint8 = orInsert(m, a, 0)
+                c = add(c, 1)
+                m[a] = c
+                c = 2
+                m[a] = c",
+            ),
+            (
+                "let c = r.entry(1).or_insert(0); *c += 1",
+                "var c uint8 = orInsert(*r, 1, 0)
+                c = add(c, 1)
+                (*r)[1] = c",
+            ),
+            (
+                "let c = m.get_mut(x).unwrap(); *c += 1",
+                "var c uint8 = unwrapOption(getValue(m, x))
+                c = add(c, 1)
+                m[x] = c",
+            ),
+            (
+                "let c = m.entry(a).or_insert(0)",
+                "var c uint8 = orInsert(m, a, 0)
+                _ = c",
+            ),
+            (
+                "let c = m.entry(k).or_insert(0); k += 1; *c = k",
+                "var key uint8 = k
+                var c uint8 = orInsert(m, key, 0)
+                k = add(k, 1)
+                c = k
+                m[key] = c",
+            ),
+            (
+                "let c = w[i].entry(a + 1).or_insert(0); i += 1; *c = 1",
+                "_ = w[i]
+                var index uint = i
+                var key uint8 = add(a, 1)
+                var c uint8 = orInsert(w[index], key, 0)
+                i = add(i, 1)
+                c = 1
+                w[index][key] = c",
+            ),
+            (
+                "let c = w[a as usize].entry(a).or_insert(0); *c = 1",
+                "var c uint8 = orInsert(w[uint(a)], a, 0)
+                c = 1
+                w[uint(a)][a] = c",
+            ),
+            (
+                "let c = l.n.v.entry(1).or_insert(0); *c = 1",
+                "var value M = l.N.Get()
+                var c uint8 = orInsert(value.V, 1, 0)
+                c = 1
+                value.V[1] = c",
+            ),
+            (
+                "let c = v.entry(a).or_default(); c.push(1); c[0] = 2; c.reverse()",
+                "var c []uint8 = orInsert(v, a, []uint8{})
+                c = append(c, 1)
+                v[a] = c
+                c[0] = 2
+                slices.Reverse(c)",
+            ),
+            (
+                "let c = v.entry(a).or_default(); let d = &mut c[0]; *d = 1",
+                "var c []uint8 = orInsert(v, a, []uint8{})
+                var d *uint8 = &c[0]
+                *d = 1",
+            ),
+            (
+                "let c = n.entry(a).or_default(); c.insert(1, 2); *c = HashMap::new(); let d = c.entry(3).or_insert(4); *d += 1",
+                "var c map[uint8]uint8 = orInsert(n, a, map[uint8]uint8{})
+                c[1] = 2
+                c = map[uint8]uint8{}
+                n[a] = c
+                var d uint8 = orInsert(c, 3, 4)
+                d = add(d, 1)
+                c[3] = d",
+            ),
+            (
+                "let c = s.entry(a).or_default(); c.n = 1; c.up(); c.m.insert(1, 2); let d = &mut c.v; d.push(3)",
+                "var c S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}})
+                c.N = 1
+                s[a] = c
+                c.Up()
+                s[a] = c
+                c.M[1] = 2
+                var d *[]uint8 = &c.V
+                *d = append(*d, 3)
+                s[a] = c",
+            ),
+            (
+                "let c = &mut s.entry(a).or_default().v; c.push(1)",
+                "var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}})
+                var c *[]uint8 = &value.V
+                *c = append(*c, 1)
+                s[a] = value",
+            ),
+            (
+                "let c = &mut v.entry(a).or_default()[1..]; c[0] = 1",
+                "var value []uint8 = orInsert(v, a, []uint8{})
+                var c []uint8 = value[1:]
+                c[0] = 1",
+            ),
+            (
+                "let c = m.entry(a).or_insert(0); let d = c; *d += 1",
+                "var c uint8 = orInsert(m, a, 0)
+                var d *uint8 = &c
+                *d = add(*d, 1)
+                m[a] = c",
+            ),
+            (
+                "let c = b.entry(a).or_insert(Box::new(1)); **c += 1; *c = Box::new(2)",
+                "var c *uint8 = orInsert(b, a, new(uint8(1)))
+                *c = add(*c, 1)
+                c = new(uint8(2))
+                b[a] = c",
+            ),
+            (
+                "let c = e.entry(a).or_insert(E::B); if let E::A(d) = c { *d += 1; } *c = E::B",
+                "var c E = orInsert(e, a, E(EB{}))
+                asEA, isEA := c.(EA)
+                if isEA {
+                var d *uint8 = &asEA.Field0
+                *d = add(*d, 1)
+                c = asEA
+                e[a] = c
+                }
+                c = EB{}
+                e[a] = c",
+            ),
+            (
+                "match e.get_mut(&a).unwrap() { E::A(d) => *d += 1, E::B => {} }",
+                "var value E = unwrapOption(getValue(e, a))
+                switch variant := value.(type) {
+                case EA:
+                var d *uint8 = &variant.Field0
+                *d = add(*d, 1)
+                value = variant
+                e[a] = value
+                case EB:
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "let S { n: d, .. } = s.entry(a).or_default(); *d = 1",
+                "var value S = orInsert(s, a, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}})
+                var d *uint8 = &value.N
+                *d = 1
+                s[a] = value",
+            ),
+            (
+                "let c: &u8 = m.entry(a).or_insert(0); let d = *c",
+                "var value uint8 = orInsert(m, a, 0)
+                var c uint8 = value
+                var d uint8 = c
+                _ = d",
+            ),
+            (
+                "let c = m.entry(a).or_insert(0); let d = o.unwrap() + { *c += 1; *c }",
+                "var c uint8 = orInsert(m, a, 0)
+                var value uint8 = unwrapOption(o)
+                var value2 uint8
+                {
+                c = add(c, 1)
+                m[a] = c
+                value2 = c
+                }
+                var d uint8 = add(value, value2)
+                _ = d",
+            ),
+            (
+                "let c = m.entry(a).or_insert(0); let mut g = move |z: u8| *c += z; g(1)",
+                "var c uint8 = orInsert(m, a, 0)
+                var g func(uint8) = func(z uint8) {
+                c = add(c, z)
+                m[a] = c
+                }
+                g(1)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; #[derive(Default)] struct S {{ n: u8, v: Vec<u8>, m: HashMap<u8, u8> }}
+                impl S {{ fn up(&mut self) {{ self.n += 1; }} }} enum E {{ A(u8), B }} struct M {{ l: Option<&'static L>, v: HashMap<u8, u8> }} struct L {{ n: M }}
+                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<u8, E>, mut w: Vec<HashMap<u8, u8>>, mut b: HashMap<u8, Box<u8>>, mut l: L, mut k: u8, mut i: usize, a: u8, x: &u8, o: Option<u8>) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

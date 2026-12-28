@@ -19,7 +19,7 @@ use crate::resolve::inference::maps::Entry;
 use crate::resolve::inference::parts::Searched;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::ranges::MethodOfRange;
-use crate::resolve::inference::references::{Holding, OpenKind, kept};
+use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, field_of_library};
@@ -745,10 +745,7 @@ impl<'a> Inference<'a> {
             })?;
             let arguments = self.arguments(line, rust_name, called, arguments, expected)?;
             if let Some(Type::MutableReference(_)) = signature.result {
-                self.not_in_map(line, &place)?;
-                if self.provenance_of_place(&place).holding > Holding::InPlace {
-                    return Err(kept(line));
-                }
+                self.provenance_of_place(&place).holding.in_place(line)?;
             }
             self.replaced(&place);
             self.uses

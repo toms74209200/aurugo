@@ -54,7 +54,7 @@ use crate::resolve::inference::parsed::parse_into;
 use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::ranges::{end_of_range, without_numbers};
-use crate::resolve::inference::references::{Bound, dereference, unboxed};
+use crate::resolve::inference::references::{Bound, Provenance, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated, First};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{
@@ -293,7 +293,7 @@ struct Inference<'a> {
     replaced_behind: HashSet<LocalId>,
     replaced: Vec<Replaced>,
     bound: Vec<Bound>,
-    copied: HashMap<LocalId, Option<LocalId>>,
+    copied: HashMap<LocalId, Provenance>,
     borrowed: Vec<LocalId>,
     uses: Vec<Inferred>,
     captured: Vec<Captured>,
@@ -766,6 +766,8 @@ pub(super) fn function<'a>(
     };
     let read = inference.reads.into_iter();
     let read: HashSet<LocalId> = read.chain(read_in_copies).collect();
+    let changes = inference.changes.iter().map(|root| root.local());
+    let changed_at_all: HashSet<LocalId> = changes.chain(changed_in_copies.clone()).collect();
     let changed: HashSet<LocalId> = inference
         .changes
         .into_iter()
@@ -789,9 +791,10 @@ pub(super) fn function<'a>(
             (false, true) => Usage::OnlyChanged,
             (false, false) => Usage::NeverRead,
         },
-        changed_by: match shared.contains(&id) {
-            true => ChangedBy::Closures,
-            false => ChangedBy::Statements,
+        changed_by: match (shared.contains(&id), changed_at_all.contains(&id)) {
+            (true, _) => ChangedBy::Closures,
+            (false, true) => ChangedBy::Statements,
+            (false, false) => ChangedBy::Nothing,
         },
     });
     let locals = locals.collect();

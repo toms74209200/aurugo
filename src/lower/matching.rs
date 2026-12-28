@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
+use crate::lower::places::Closing;
 use crate::lower::statements::Destination;
 use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_value, ty};
 use crate::names::{ExportedName, LocalName};
@@ -534,7 +535,7 @@ impl Lowering<'_, '_> {
         };
         let (lifted, after) = self.with_after(|lowering| lowering.pointee(operand));
         let closing = match operand.kind {
-            Kind::Local(local) => self.closing(Root::Behind(local)),
+            Kind::Local(local) => self.closing(Root::Behind(local)).statements(),
             _ => after,
         };
         let assertions = Assertions {
@@ -564,7 +565,7 @@ impl Lowering<'_, '_> {
         if !self.is_pointer(local) {
             return place;
         }
-        self.closing.insert(local, closing());
+        self.closing.insert(local, Closing::After(closing()));
         place.address()
     }
 

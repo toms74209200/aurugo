@@ -1108,7 +1108,7 @@ impl Inference<'_> {
             provenance,
         });
         if provenance.holding > Holding::InPlace {
-            self.copied.insert(local, provenance.root);
+            self.copied.insert(local, provenance);
         }
         Ok(local)
     }

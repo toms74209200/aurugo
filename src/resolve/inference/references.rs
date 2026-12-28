@@ -16,8 +16,26 @@ pub(super) type OpenPlace = Place<Inferred, Unknown>;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Holding {
     InPlace,
+    InMap,
     ByCopy,
     Apart,
+}
+
+impl Holding {
+    pub(super) fn in_place(self, line: usize) -> Result<(), Error> {
+        let construct = match self {
+            Holding::InPlace => return Ok(()),
+            Holding::InMap => {
+                "reference to a value of a HashMap that is returned, stored or the value of a branch"
+            }
+            Holding::ByCopy | Holding::Apart => {
+                "reference that stays longer than the enum it changes is open"
+            }
+        };
+        let name = "&mut".to_string();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -96,28 +114,27 @@ pub(super) fn last_values(expr: &OpenExpr) -> Vec<&OpenExpr> {
     }
 }
 
-pub(super) fn kept(line: usize) -> Error {
-    let construct = "reference that stays longer than the enum it changes is open";
-    let name = "&mut".to_string();
-    let reason = Reason::Meaning { construct, name };
-    Error { line, reason }
-}
-
 impl Inference<'_> {
     fn provenance_of_local(&self, local: LocalId) -> Provenance {
+        let copied = self.copied.get(&local);
         Provenance {
             root: Some(local),
-            holding: match self.copied.contains_key(&local) {
-                true => Holding::ByCopy,
-                false => Holding::InPlace,
-            },
+            holding: copied.map_or(Holding::InPlace, |copied| copied.holding),
         }
     }
 
     pub(super) fn provenance_of_place(&self, place: &OpenPlace) -> Provenance {
-        match place.root {
-            Root::Behind(local) if !place.is_in_box() => self.provenance_of_local(local),
-            Root::Behind(_) | Root::Itself(_) => Provenance::OWN,
+        let steps = place.steps.iter().rev();
+        let mut after_boxes = steps.take_while(|step| !matches!(step, Step::Unboxed(_)));
+        let is_in_map = after_boxes.any(|step| matches!(step, Step::Value { .. }));
+        match (place.root, is_in_map) {
+            (Root::Behind(local), true) => Provenance {
+                root: Some(local),
+                holding: Holding::InMap,
+            },
+            (Root::Itself(_), true) => Provenance::OWN.held(Holding::InMap),
+            (Root::Behind(local), false) if !place.is_in_box() => self.provenance_of_local(local),
+            (Root::Behind(_) | Root::Itself(_), false) => Provenance::OWN,
         }
     }
 
@@ -135,17 +152,12 @@ impl Inference<'_> {
         }
     }
 
-    fn is_copied(&self, expr: &OpenExpr) -> bool {
-        self.provenance(expr).holding > Holding::InPlace
-    }
-
     pub(super) fn leaving(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
-        self.not_lent_by_map(line, value)?;
-        let mut values = last_values(value).into_iter();
-        match self.is_mutable(value.ty) && values.any(|value| self.is_copied(value)) {
-            true => Err(kept(line)),
-            false => Ok(()),
+        if !self.is_mutable(value.ty) {
+            return Ok(());
         }
+        let mut values = last_values(value).into_iter();
+        values.try_for_each(|value| self.provenance(value).holding.in_place(line))
     }
 
     pub(super) fn staying(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
@@ -211,7 +223,6 @@ impl Inference<'_> {
         }
         let place = self.changed(operand);
         let place = place.ok_or_else(|| unsupported("target of the operator"))?;
-        self.not_in_map(line, &place)?;
         let is_unboxed = |step: &_| matches!(step, Step::Unboxed(_));
         let mut steps = place.steps.rsplit(is_unboxed).take(1).flatten();
         let is_boxed =
@@ -456,7 +467,6 @@ impl Inference<'_> {
         if let Kind::Dereference(operand) = &value.kind
             && self.behind_mutable(operand.ty) == Some(self.unknowns.found(ty))
         {
-            self.not_lent_by_map(line, operand)?;
             return Ok(value);
         }
         let borrowed = self.borrow((line, "ref mut"), value)?;
@@ -475,19 +485,22 @@ impl Inference<'_> {
             return Ok(());
         };
         let mut visible = self.visible.iter();
-        let is_used = visible.any(|other| {
-            let copied = self.copied.get(other);
-            copied.is_some_and(|root| *other == local || *root == Some(local))
+        let used = visible.find_map(|other| {
+            let copied = self.copied.get(other)?;
+            (*other == local || copied.root == Some(local)).then_some(copied.holding)
         });
-        match is_used {
-            false => Ok(()),
-            true => {
-                let construct = "new reference while the enum behind the old one is open for";
-                let name = self.locals[local.0].0.clone();
-                let reason = Reason::Meaning { construct, name };
-                Err(Error { line, reason })
+        let construct = match used {
+            None | Some(Holding::InPlace) => return Ok(()),
+            Some(Holding::InMap) => {
+                "new reference while a value of a HashMap behind the old one is in use for"
             }
-        }
+            Some(Holding::ByCopy | Holding::Apart) => {
+                "new reference while the enum behind the old one is open for"
+            }
+        };
+        let name = self.locals[local.0].0.clone();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
     }
 
     pub(super) fn only_read(&self) -> Result<HashSet<Slot>, Error> {
@@ -509,7 +522,7 @@ impl Inference<'_> {
                 Holding::ByCopy if of_same.count() > 1 => {
                     "change through alternatives of an enum of"
                 }
-                Holding::InPlace | Holding::ByCopy => return None,
+                Holding::InPlace | Holding::InMap | Holding::ByCopy => return None,
             };
             let line = bound.line;
             let name = self.locals[bound.local.0].0.clone();
@@ -637,6 +650,41 @@ mod tests {
                 "enum E {{ A(u8), N }} fn f(a: &mut E, d: &mut u8, g: &mut E) {{ {body} }}"
             );
             let construct = "new reference while the enum behind the old one is open for";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            assert_eq!(
+                resolve(&parse(0, &source).unwrap().items.into()),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_reassigned_with_value_of_a_map_behind_it_then_returns_the_name() {
+        let cases = [
+            ("a", "let b = a.entry(1).or_insert(2);\na = c; *b = 1;"),
+            ("a", "let b = a.entry(1).or_insert(2);\na = c;"),
+            (
+                "a",
+                "let b = a.entry(1).or_insert(2); { let b = 1;\na = c; } *b = 1;",
+            ),
+            (
+                "d",
+                "let b = &mut d.get_mut(&1).unwrap().n; if e {\nd = g; } else { *b = 1; }",
+            ),
+            (
+                "d",
+                "let S { n: b } = d.entry(1).or_insert(S { n: 1 });\nd = g; *b = 1;",
+            ),
+        ];
+        for (name, body) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8 }} fn f<'a>(mut a: &'a mut HashMap<u8, u8>, c: &'a mut HashMap<u8, u8>, mut d: &'a mut HashMap<u8, S>, g: &'a mut HashMap<u8, S>, e: bool) {{ {body} }}"
+            );
+            let construct =
+                "new reference while a value of a HashMap behind the old one is in use for";
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });

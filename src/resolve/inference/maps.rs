@@ -1,6 +1,6 @@
 use crate::error::{Error, Reason};
 use crate::program::{Access, Block, Closure, Effect, Expr, Kind, Lent, Place, Root, Step};
-use crate::resolve::inference::references::{OpenPlace, last_values};
+use crate::resolve::inference::references::{Holding, last_values};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Slot, Value};
@@ -46,14 +46,6 @@ impl<'s> Entry<'s> {
             key,
         })
     }
-}
-
-fn kept_in_map(line: usize) -> Error {
-    let construct =
-        "reference to a value of a HashMap that is kept, passed on or the value of a branch";
-    let name = "&mut".to_string();
-    let reason = Reason::Meaning { construct, name };
-    Error { line, reason }
 }
 
 impl Inference<'_> {
@@ -145,7 +137,7 @@ impl Inference<'_> {
     pub(super) fn not_lent_by_map(&self, line: usize, value: &OpenExpr) -> Result<(), Error> {
         let mut values = last_values(value).into_iter();
         match values.any(|value| value.lent_by_map().is_some()) {
-            true => Err(kept_in_map(line)),
+            true => Holding::InMap.in_place(line),
             false => Ok(()),
         }
     }
@@ -154,13 +146,6 @@ impl Inference<'_> {
         match value.kind {
             Kind::Control(_) => self.not_lent_by_map(line, value),
             _ => Ok(()),
-        }
-    }
-
-    pub(super) fn not_in_map(&self, line: usize, place: &OpenPlace) -> Result<(), Error> {
-        match place.is_in_map() {
-            true => Err(kept_in_map(line)),
-            false => Ok(()),
         }
     }
 }
@@ -204,6 +189,13 @@ mod tests {
             "let mut c = HashMap::new(); c.entry(\"a\").or_insert_with(Vec::new).push(1);",
             "o = h; *o.entry(1).or_insert(2) += 1;",
             "*o.entry(1).or_insert(2) += { o = h; 1 };",
+            "let c = m.entry(1).or_insert(2); *c += 1;",
+            "let c = m.get_mut(&1).unwrap(); *c += 1;",
+            "let c = &mut *m.entry(1).or_insert(2);",
+            "let c = &mut s.get_mut(&1).unwrap().n;",
+            "match e.get_mut(&1).unwrap() { E::A(n) => *n = 1, E::B => {} }",
+            "match *e.get_mut(&1).unwrap() { E::A(ref mut n) => *n = 1, E::B => {} }",
+            "let S { n } = s.get_mut(&1).unwrap();",
             "t.entry(1).or_insert(2);",
             "t.get_mut(1).unwrap();",
         ];
@@ -222,10 +214,6 @@ mod tests {
     #[test]
     fn when_value_lent_with_reference_that_stays_then_returns_its_line() {
         let cases = [
-            "let\nc = m.entry(1).or_insert(2); *c += 1;",
-            "let\nc = m.get_mut(&1).unwrap(); *c += 1;",
-            "let c =\n&mut *m.entry(1).or_insert(2);",
-            "let c =\n&mut s.get_mut(&1).unwrap().n;",
             "let c =\nif a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) };",
             "let c = (\nm.entry(1).or_insert(2), 1);",
             "let c =\nif a { m.entry(1).or_insert(2) } else { return; };",
@@ -236,9 +224,13 @@ mod tests {
             "let c = |k: &'a mut HashMap<u8, u8>|\nk.entry(1).or_insert(2);",
             "let c = loop { break\nm.entry(1).or_insert(2); };",
             "s.get_mut(&1).unwrap()\n.p();",
-            "match\ne.get_mut(&1).unwrap() { E::A(n) => *n = 1, E::B => {} }",
-            "match\n*e.get_mut(&1).unwrap() { E::A(ref mut n) => *n = 1, E::B => {} }",
-            "let\nS { n } = s.get_mut(&1).unwrap();",
+            "let c = s.get_mut(&1).unwrap(); c\n.p();",
+            "let c; c =\nm.entry(1).or_insert(2);",
+            "let mut c = &mut 1; let d = m.entry(1).or_insert(2);\nc = d;",
+            "let c = Some(\nm.entry(1).or_insert(2));",
+            "let c = vec![\nm.entry(1).or_insert(2)];",
+            "\nlet c = { let d = m.entry(1).or_insert(2); d };",
+            "let c = |k: &'a mut HashMap<u8, u8>| { let d = k.entry(1).or_insert(2); return\nd; };",
         ];
         for body in cases {
             let source = format!(
@@ -247,7 +239,7 @@ mod tests {
                 fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
                 fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
             );
-            let construct = "reference to a value of a HashMap that is kept, passed on or the value of a branch";
+            let construct = "reference to a value of a HashMap that is returned, stored or the value of a branch";
             let name = "&mut".to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 5, reason });

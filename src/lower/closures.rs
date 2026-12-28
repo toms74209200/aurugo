@@ -2,7 +2,7 @@ use crate::go;
 use crate::lower::loops::Innermost;
 use crate::lower::matching::discard;
 use crate::lower::{Lifted, Lowering, ty};
-use crate::names::{ExportedName, LocalName};
+use crate::names::ExportedName;
 use crate::program::{
     Block, Call, Callee, ChangedBy, Closure, Copied, Invoked, Kind, Lent, Local, Place, Statement,
     Type,
@@ -43,15 +43,15 @@ fn called<'s>(locals: &[Local<Type>], source: &'s Closure<Type>) -> Option<&'s E
 }
 
 impl Lowering<'_, '_> {
+    pub(super) fn changes_of(&self, value: &go::Expr) -> ChangedBy {
+        let read = value.locals();
+        let read = self.names.iter().filter(|(_, name)| read.contains(name));
+        let changed_by = read.map(|(local, _)| self.locals[local.0].changed_by);
+        changed_by.fold(ChangedBy::Nothing, ChangedBy::max)
+    }
+
     pub(super) fn is_shared(&self, value: &go::Expr) -> bool {
-        let is_shared = |name: &LocalName| {
-            let mut named = self.names.iter().filter(|(_, of)| *of == name);
-            named.any(|(local, _)| self.locals[local.0].changed_by == ChangedBy::Closures)
-        };
-        value.any(&|part| match part {
-            go::Expr::Local(name) => is_shared(name),
-            _ => false,
-        })
+        self.changes_of(value) == ChangedBy::Closures
     }
 
     pub(super) fn closure(&mut self, source: &Closure<Type>) -> Lifted {

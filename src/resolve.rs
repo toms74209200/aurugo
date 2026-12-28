@@ -2013,7 +2013,7 @@ mod tests {
                     name: "a".to_string(),
                     ty: ty.clone(),
                     usage: Usage::Read,
-                    changed_by: ChangedBy::Statements,
+                    changed_by: ChangedBy::Nothing,
                 }],
                 result: Some(ty.clone()),
                 body: Block {

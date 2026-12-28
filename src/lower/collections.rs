@@ -16,7 +16,7 @@ pub(super) fn values<'a, Alone, With, WithTwo>(
     method.arguments().iter().map(|(_, value)| value)
 }
 
-pub(super) fn used_by<A>(method: &Changing<A>) -> Used {
+pub(super) fn used_by<A>(method: &Changing<A>) -> Used<'static> {
     match method {
         Changing::Alone(changing::Alone::ToAscii(_) | changing::Alone::TextToAscii(_))
         | Changing::With(

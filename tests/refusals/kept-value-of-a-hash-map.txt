@@ -1,1 +1,0 @@
-line 4: unsupported: reference to a value of a HashMap that is kept, passed on or the value of a branch `&mut`

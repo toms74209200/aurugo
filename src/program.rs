@@ -579,8 +579,9 @@ pub(crate) struct Local<T> {
     pub(crate) changed_by: ChangedBy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ChangedBy {
+    Nothing,
     Statements,
     Closures,
 }
