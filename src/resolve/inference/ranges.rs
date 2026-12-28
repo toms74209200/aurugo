@@ -885,12 +885,14 @@ mod tests {
             "rfold(0, |x, y| x + y)",
             "for_each(|x| {})",
         ];
-        for method in methods {
+        let calls = methods.map(|method| format!("r.{method}; s.r.{method};"));
+        for call in calls.into_iter().chain(["t.into_iter();".to_string()]) {
             let source = format!(
-                "use std::ops::Range; struct S {{ r: Range<u8> }} fn f(r: Range<u8>, s: S) {{ r.{method}; s.r.{method}; }}"
+                "use std::ops::{{Range, RangeFrom}}; struct S {{ r: Range<u8> }}
+                fn f(r: Range<u8>, s: S, t: RangeFrom<u8>) {{ {call} }}"
             );
             let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found.err(), None, "{method}");
+            assert_eq!(found.err(), None, "{call}");
         }
     }
 
