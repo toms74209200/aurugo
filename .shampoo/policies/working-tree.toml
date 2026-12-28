@@ -1,0 +1,5 @@
+text = '''
+All agents, reviewing ones included, share one working tree and one `target/`, and the hooks of each of them check that tree.
+- Nobody makes a clone, a worktree or another copy of the repository: it builds everything again and fills the disk. The only copy is the one that `scripts/try-patch.sh` keeps in memory while its command runs, at most 2 GiB. An agent runs one at a time
+- A change that is not meant to stay, such as a fault that shows whether the tests notice it, is never made in the working tree, where the hooks of other agents fail on it and where it stays when its author is stopped. It is a patch for `scripts/try-patch.sh`, which tries it on a commit of the work so far. The patch is given on the standard input, not applied to the tree first
+- A program that an experiment builds runs under `scripts/limit.sh`, which stops it at the limits of time, memory and file size that the checks have. `scripts/try-patch.sh` does so for what cargo runs'''
