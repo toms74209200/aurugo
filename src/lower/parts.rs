@@ -433,11 +433,20 @@ mod tests {
                 b = textOf(t, value.Start, value.End)
                 }",
             ),
+            (
+                "&p.t[p.next()]",
+                "{
+                var value string = p.T
+                var value2 Range[uint] = p.Next()
+                b = textOf(value, value2.Start, value2.End)
+                }",
+            ),
         ];
         for (value, expected) in cases {
             let source = format!(
-                "fn g() -> std::ops::Range<usize> {{ 0..1 }}
-                fn f(v: &[u8], w: &[Vec<u8>], t: &str) {{ let b = {value}; b; }}"
+                "struct P<'a> {{ t: &'a str }} impl P<'_> {{ fn next(&mut self) -> std::ops::Range<usize> {{ 0..1 }} }}
+                fn g() -> std::ops::Range<usize> {{ 0..1 }}
+                fn f(v: &[u8], w: &[Vec<u8>], t: &str, p: &mut P) {{ let b = {value}; b; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

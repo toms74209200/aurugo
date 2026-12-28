@@ -9,4 +9,5 @@ func main() {
 	sample.Results()
 	sample.Borrows()
 	sample.Conditions()
+	sample.Receivers("abcdefgh", []int32{1, 2, 3}, []int32{4, 5, 6})
 }

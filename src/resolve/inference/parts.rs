@@ -1,6 +1,6 @@
 use crate::error::{Error, Reason};
 use crate::primitive::{Cut, Extent, Integer, Range, Sign};
-use crate::program::{Block, Control, Expr, Kind, Lookup, PartOf};
+use crate::program::{Block, Control, Expr, Kind, Lookup, PartOf, Root};
 use crate::resolve::inference::ranges::again;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Value};
@@ -23,7 +23,9 @@ impl Inference<'_> {
         let kind = match extent {
             Extent::Whole => receiver.kind,
             Extent::Within(range) => {
+                let changes_before = self.changes.len();
                 let cut = self.cut(range)?;
+                self.still_reached(line, &receiver, changes_before)?;
                 let receiver = Box::new(receiver);
                 Kind::Part { of, receiver, cut }
             }
@@ -43,7 +45,9 @@ impl Inference<'_> {
         };
         let line = index.line;
         let usize = Inferred::Value(Value::USIZE);
+        let changes_before = self.changes.len();
         let sought = self.expr(index, Some(usize))?;
+        self.still_reached(line, &receiver, changes_before)?;
         let (0, Value::Range(kind, end)) = self.unknowns.behind(sought.ty) else {
             let (Value::Vec(element) | Value::Slice(element)) = value else {
                 let reason = Reason::Types;
@@ -68,9 +72,9 @@ impl Inference<'_> {
         let Some(before) = before else {
             return Ok(part(receiver, cut));
         };
-        let (first, receiver) = match again(&receiver) {
-            Some(_) => (None, receiver),
-            None => {
+        let (first, receiver) = match (again(&receiver), &self.changes[changes_before..]) {
+            (Some(_), []) => (None, receiver),
+            _ => {
                 let ty = receiver.ty;
                 let (stored, kind) = self.stored(receiver);
                 (Some(stored), Expr { ty, kind })
@@ -82,6 +86,36 @@ impl Inference<'_> {
         };
         let kind = Kind::Control(Control::Block(block));
         Ok(Expr { ty, kind })
+    }
+
+    fn still_reached(
+        &self,
+        line: usize,
+        receiver: &OpenExpr,
+        changes_before: usize,
+    ) -> Result<(), Error> {
+        let mut inside = std::iter::successors(Some(receiver), |part| match &part.kind {
+            Kind::Field { receiver, .. }
+            | Kind::Lookup { receiver, .. }
+            | Kind::Part { receiver, .. }
+            | Kind::Dereference(receiver)
+            | Kind::Unboxed(receiver) => Some(receiver),
+            _ => None,
+        });
+        let replaced = inside.find_map(|part| match part.kind {
+            Kind::Local(local)
+                if self.is_mutable(part.ty)
+                    && self.changes[changes_before..].contains(&Root::Itself(local)) =>
+            {
+                Some(self.locals[local.0].0.clone())
+            }
+            _ => None,
+        });
+        replaced.map_or(Ok(()), |name| {
+            let construct = "index that replaces the reference";
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        })
     }
 
     pub(super) fn unsized_in(&self, ty: Inferred) -> Option<(PartOf, Inferred)> {
@@ -359,6 +393,37 @@ mod tests {
                 _ => &Rc::new(found.ty.clone()),
             };
             assert_eq!(*end, usize, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_at_with_an_index_that_replaces_a_reference_then_returns_its_line_if_it_is_mutable() {
+        let replaced = Some("index that replaces the reference");
+        let cases = [
+            ("m[\n{ m = o; 0 }] = 1;", replaced),
+            ("\nm[{ m = o; 0 }..][0] = 1;", replaced),
+            ("m[\n{ m = o; 0..1 }][0] = 1;", replaced),
+            ("m[..][\n{ m = o; 0 }] = 1;", replaced),
+            ("(*m)[\n{ m = o; 0 }] = 1;", replaced),
+            ("n.v[\n{ n = p; 0 }] = 1;", replaced),
+            ("n.b[0][\n{ n = p; 0 }] = 1;", replaced),
+            ("n.b[\n{ m = o; 0 }][0] = 1;", None),
+            ("m[\n{ n.v[0] = 1; 0 }] = 1;", None),
+            ("r[\n{ r = &n.v; 0 }];", None),
+        ];
+        for (body, construct) in cases {
+            let source = format!(
+                "struct T {{ v: Vec<u8>, b: Box<Vec<Vec<u8>>> }}
+                fn f<'a>(mut m: &'a mut Vec<u8>, o: &'a mut Vec<u8>, mut n: &'a mut T, p: &'a mut T, mut r: &'a Vec<u8>) {{ {body} }}"
+            );
+            let expected = construct.map(|construct| {
+                let name = body.trim_start_matches(['\n', '(', '*']);
+                let name = name[..1].to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 3, reason }
+            });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), expected, "{body}");
         }
     }
 

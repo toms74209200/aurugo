@@ -137,3 +137,52 @@ pub fn conditions() {
     };
     println!("{chosen} {a} {b}");
 }
+
+struct Cursor<'a> {
+    text: &'a str,
+    bytes: &'a [u8],
+    values: &'a Vec<i32>,
+}
+
+impl Cursor<'_> {
+    fn advance(&mut self) -> usize {
+        self.text = &self.text[1..];
+        self.bytes = &self.bytes[1..];
+        0
+    }
+
+    fn part(&mut self) -> std::ops::Range<usize> {
+        let start = self.advance();
+        start..start + 2
+    }
+}
+
+pub fn receivers(text: &str, values: &Vec<i32>, others: &Vec<i32>) {
+    let mut cursor = Cursor {
+        text,
+        bytes: text.as_bytes(),
+        values,
+    };
+    println!("{}", cursor.bytes[cursor.advance()]);
+    println!("{:?}", cursor.bytes.get(cursor.advance()));
+    println!("{}", &cursor.text[cursor.part()]);
+    println!("{:?}", &cursor.bytes[cursor.part()]);
+    println!("{:?}", &cursor.bytes[cursor.advance()..]);
+    let read = cursor.values[{
+        cursor.values = others;
+        1
+    }];
+    println!("{read} {}", cursor.values[1]);
+    let mut slice = &values[..];
+    let read = slice[{
+        slice = others;
+        1
+    }];
+    println!("{read}");
+    let mut slice = &values[..];
+    let read = &slice[{
+        slice = others;
+        0..2
+    }];
+    println!("{read:?} {}", slice[0]);
+}
