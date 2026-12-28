@@ -2826,6 +2826,16 @@ impl Generator {
         })
     }
 
+    fn at_times_traced(&mut self, ty: Type, value: String) -> String {
+        match self.below(3) {
+            0 => {
+                self.calls += 1;
+                format!("trace_{}({}, {value})", ty.in_rust(), self.calls)
+            }
+            _ => value,
+        }
+    }
+
     fn comparison_of_tuples(&mut self, scope: &Scope, depth: u32) -> String {
         let id = self.below(TUPLES.len());
         let id = self.one_of(&[id, PAIR, WITH_STRING, WITH_FLOAT]);
@@ -4169,7 +4179,8 @@ impl Generator {
             Feature::JoinedIterators => self.joined_iterators(scope),
             Feature::Ranges => {
                 let loops = [(); 8].map(|()| self.loop_over_numbers());
-                format!("{{ {} }}", loops.join(" "))
+                let sought = [(); 8].map(|()| self.sought_in_a_range());
+                format!("{{ {} {} }}", loops.join(" "), sought.join(" "))
             }
         }
     }
@@ -4597,9 +4608,14 @@ impl Generator {
                 let counters = vec![call];
                 Joined { counters, ..source }
             }
-            4 => source.searched(&format!(
-                ".filter(|item| trace_bool({call}, *item % 3 != 0))"
-            )),
+            4 => {
+                let method = self.one_of(&[
+                    ".filter(|item| trace_bool(CALL, *item % 3 != 0))",
+                    ".filter(|item| (start / 60..trace_u8(CALL, 90)).contains(item))",
+                    ".filter(|&item| !(2..=start / 9).contains(&trace_u8(CALL, item / 2)))",
+                ]);
+                source.searched(&method.replace("CALL", &call.to_string()))
+            }
             5 => source.searched(&format!(
                 ".filter_map(|item| if item % 5 == 0 {{ None }} else {{ Some(90 / trace_u8({call}, item / 3)) }})"
             )),
@@ -7137,6 +7153,58 @@ impl Generator {
         )
     }
 
+    fn sought_in_a_range(&mut self) -> String {
+        let ty = match self.below(4) {
+            0 => self.one_of(&Type::INTEGERS),
+            1 => Type::Char,
+            _ => self.one_of(&Type::FLOATS),
+        };
+        let near: &[&str] = match (ty, self.below(3)) {
+            (Type::Char, _) => &["'a'", "'b'", r"'\u{d7ff}'", r"'\u{e000}'", "char::MAX"],
+            (Type::F32 | Type::F64, 0) => &["NUMBER::NAN", "0.0NUMBER", "-0.0NUMBER"],
+            (Type::F32 | Type::F64, 1) => {
+                &["NUMBER::INFINITY", "NUMBER::NEG_INFINITY", "NUMBER::MAX"]
+            }
+            (Type::F32 | Type::F64, _) => &[
+                "0.1NUMBER",
+                "0.100000001NUMBER",
+                "0.1000000000000000001NUMBER",
+            ],
+            (_, 0) => &["NUMBER::MIN", "NUMBER::MIN + 1"],
+            (_, 1) => &["NUMBER::MAX - 1", "NUMBER::MAX"],
+            (_, _) => &["0NUMBER", "1NUMBER", "3NUMBER"],
+        };
+        let [start, end, value] = [(); 3].map(|()| {
+            let number = self.one_of(near).replace("NUMBER", &ty.in_rust());
+            self.at_times_traced(ty, number)
+        });
+        let operator = self.one_of(&["..", "..="]);
+        self.calls += 2;
+        let (first, second, name) = (self.calls - 1, self.calls, ty.in_names());
+        match self.below(5) {
+            0 => format!(
+                "{{ let mut held = {start}; \
+                 trace_bool({first}, (held{operator}{end}).contains(&{{ held = {value}; held }})); \
+                 trace_{name}({second}, held); }}"
+            ),
+            1 => format!(
+                "{{ let mut turns = 0u8; while trace_bool({first}, turns < 3) \
+                 && ({start}{operator}{end}).contains(&{{ turns += 1; {value} }}) {{}} \
+                 trace_u8({second}, turns); }}"
+            ),
+            2 => format!(
+                "{{ let near = vec![{value}, {end}]; \
+                 let near = near.iter().filter(|one| ({start}{operator}{end}).contains(*one)); \
+                 trace_usize({second}, near.count()); }}"
+            ),
+            3 => format!(
+                "if trace_bool({first}, true) && !({start}{operator}{end}).contains(&({value})) \
+                 {{ trace_bool({second}, false); }}"
+            ),
+            _ => format!("trace_bool({first}, ({start}{operator}{end}).contains(&({value})));"),
+        }
+    }
+
     fn loop_over_characters(&mut self) -> String {
         let ends = [r"'\u{d7fe}'", r"'\u{d7ff}'", r"'\u{e000}'", r"'\u{e001}'"];
         let [first, last] = [(); 2].map(|()| self.one_of(&ends));
@@ -7404,7 +7472,14 @@ impl Generator {
                 let left = self.expr(operand, Literals::WithSuffix, scope, depth);
                 let operator = self.one_of(&["==", "!=", "<", "<=", ">", ">="]);
                 let right = self.expr(operand, typed, scope, depth);
-                match self.below(3) {
+                match self.below(4) {
+                    3 => {
+                        let ends = [left, right].map(|end| self.at_times_traced(operand, end));
+                        let ends = ends.join(self.one_of(&["..", "..="]));
+                        let value = self.expr(operand, typed, scope, depth);
+                        let value = self.at_times_traced(operand, value);
+                        format!("({ends}).contains(&({value}))")
+                    }
                     0 if operand != Type::Char => {
                         let more = self.expr(operand, typed, scope, depth.min(1));
                         let bitwise = match Type::FLOATS.contains(&operand) {

@@ -1033,17 +1033,17 @@ impl Lowering<'_, '_> {
                 };
             }
             Case::Range(ends) => {
-                let conditions = match ends {
-                    Ends::Integers(range) => within(subject, range, number),
+                let range = match ends {
+                    Ends::Integers(range) => range.map(|end| fixed(end, number)),
                     Ends::Floats(range) => {
-                        within(subject, range, |end| go::Expr::Float(end.clone()))
+                        range.map(|end| fixed(end, |end| go::Expr::Float(end.clone())))
                     }
                     Ends::Characters(range) => {
-                        within(subject, range, |end| go::Expr::Character(*end))
+                        range.map(|end| fixed(end, |end| go::Expr::Character(*end)))
                     }
                 };
                 return Test {
-                    parts: conditions.map(Part::Condition),
+                    parts: within(subject, range).map(Part::Condition),
                     bindings: Vec::new(),
                 };
             }
@@ -1309,15 +1309,11 @@ pub(super) fn joined(operator: Logical, operands: AtLeastOne<go::Expr>) -> go::E
     }
 }
 
-fn within<End>(
-    subject: &go::Expr,
-    range: &Range<Fixed<End>>,
-    expression: impl Fn(&End) -> go::Expr,
-) -> AtLeastOne<go::Expr> {
+pub(super) fn within(subject: &go::Expr, range: Range<go::Expr>) -> AtLeastOne<go::Expr> {
     let compared = |ordering, end| go::Expr::Binary {
         operator: Operator::Ordering(ordering),
         left: Box::new(subject.clone()),
-        right: Box::new(fixed(end, &expression)),
+        right: Box::new(end),
     };
     let from = |start| compared(Ordering::GreaterEqual, start);
     let (start, limit, end) = match range {

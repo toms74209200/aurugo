@@ -43,7 +43,7 @@ impl Check {
     }
 }
 
-fn is_place(source: &Expr<Type>) -> bool {
+pub(super) fn is_place(source: &Expr<Type>) -> bool {
     match &source.kind {
         Kind::Local(_) => true,
         Kind::Field {
