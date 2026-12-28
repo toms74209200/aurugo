@@ -32,7 +32,7 @@ mod tests {
     use crate::decimal::Decimal;
     use crate::error::Reason;
     use crate::primitive::{
-        Arithmetic, Bitwise, Cut, Direction, Division, Ending, Equality, Extent, Limit, Logical,
+        Arithmetic, Bitwise, Direction, Division, Ending, Equality, Extent, Limit, Logical,
         Operator, Ordering, Range, Sign, Stream,
     };
     use crate::syntax::{
@@ -804,8 +804,49 @@ mod tests {
             let found = format!("{:?}", file.items.functions[0].item.body);
             let kind = Kind::Local("a".to_string());
             let start = Box::new(Expr { line: 1, kind });
-            let expected = format!("{:?}", Kind::Range(Cut::From(start)));
+            let expected = format!("{:?}", Kind::Range(Extent::Within(Range::From(start))));
             assert!(found.contains(&expected), "{text}: {found}");
+        }
+    }
+
+    #[test]
+    fn when_parse_with_range_without_a_start_then_returns_its_end() {
+        let end = || {
+            let kind = Kind::Local("a".to_string());
+            Box::new(Expr { line: 1, kind })
+        };
+        let to = |limit| {
+            let start = None;
+            let end = end();
+            Extent::Within(Range::To { start, limit, end })
+        };
+        for (range, extent) in [
+            ("..", Extent::Whole),
+            ("..a", to(Limit::Excluded)),
+            ("..=a", to(Limit::Included)),
+        ] {
+            let expected = format!("{:?}", Kind::Range(extent));
+            for text in [
+                "{ @ }",
+                "{ (@) }",
+                "{ let c = @; c }",
+                "{ return @; }",
+                "{ c(@, 1) }",
+                "{ c.d(@) }",
+                "{ (1, @) }",
+                "{ S { c: @ } }",
+                "{ vec![@] }",
+                "{ (@).c() }",
+                "{ |c| @ }",
+                "{ match (@) {} }",
+                "{ match c { _ => @ } }",
+                "{ match c { _ => @, } }",
+            ] {
+                let text = text.replace('@', range);
+                let file = parse(0, &format!("fn f() {text}")).unwrap();
+                let found = format!("{:?}", file.items.functions[0].item.body);
+                assert!(found.contains(&expected), "{text}: {found}");
+            }
         }
     }
 
@@ -851,7 +892,11 @@ mod tests {
                 pattern,
                 over: Box::new(Expr {
                     line: 1,
-                    kind: Kind::Range(Cut::Between([bound("b"), bound("c")], limit)),
+                    kind: Kind::Range(Extent::Within(Range::To {
+                        start: Some(bound("b")),
+                        limit,
+                        end: bound("c"),
+                    })),
                 }),
             };
             let body = Block {
