@@ -198,6 +198,23 @@ impl Evaluated {
         }
     }
 
+    pub(super) fn changed(&self) -> Option<&OpenPlace> {
+        match (self.statements.last(), &self.end) {
+            (
+                _,
+                End::Value(Expr {
+                    kind: Kind::Taking { place, .. },
+                    ..
+                }),
+            )
+            | (
+                Some(Statement::Change { place, .. } | Statement::Calculate { place, .. }),
+                End::Unit,
+            ) => Some(place),
+            (_, End::Value(_) | End::Unit | End::Never) => None,
+        }
+    }
+
     pub(super) fn ty(&self) -> End<Inferred> {
         match &self.end {
             End::Value(value) => End::Value(value.ty),
