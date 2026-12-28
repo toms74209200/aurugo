@@ -872,6 +872,20 @@ fn form(source: &Expr<Type>) -> Form {
     operands.min(Form::ExpressionAfterStatements)
 }
 
+fn is_read_after_index(receiver: &Expr<Type>, index: &Expr<Type>) -> bool {
+    let (Type::Reference(to) | Type::MutableReference(to)) = &receiver.ty else {
+        return false;
+    };
+    let mut inside = std::iter::successors(Some(receiver), |part| match &part.kind {
+        Kind::Field { receiver, .. } => Some(receiver),
+        Kind::Borrow(operand) | Kind::Dereference(operand) => Some(operand),
+        _ => None,
+    });
+    matches!(**to, Type::Slice(_))
+        && form(index) > Form::Expression
+        && inside.any(|part| matches!(part.kind, Kind::Local(_)))
+}
+
 fn set(field: &StoredField, value: go::Expr) -> (ExportedName, go::Expr) {
     let value = match field.storage {
         Storage::Direct => value,
@@ -1740,7 +1754,15 @@ impl Lowering<'_, '_> {
                 sought,
             } => {
                 let ty = &sought.ty;
-                let (before, [receiver, sought]) = self.pair(receiver, sought);
+                let (before, [receiver, sought]) = match lookup {
+                    Lookup::Element if is_read_after_index(receiver, sought) => {
+                        let index = self.fixed(sought);
+                        let receiver = self.value(receiver);
+                        let before = index.before.into_iter().chain(receiver.before);
+                        (before.collect(), [receiver.value, index.value])
+                    }
+                    Lookup::Element | Lookup::Entry => self.pair(receiver, sought),
+                };
                 let value = match lookup {
                     Lookup::Element => go::Expr::Index {
                         receiver: Box::new(receiver),
@@ -5155,6 +5177,60 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_index_that_changes_something_then_returns_a_slice_read_after_it() {
+        let cases = [
+            (
+                "p.s[p.next()]",
+                "var value uint = p.Next()
+                return p.S[value]",
+            ),
+            (
+                "(*p).s[p.next()]",
+                "var value uint = p.Next()
+                return p.S[value]",
+            ),
+            (
+                "p.v[p.next()]",
+                "var value2 []uint8 = p.V
+                var value uint = p.Next()
+                return value2[value]",
+            ),
+            (
+                "p.w[0][p.next()]",
+                "var value []uint8 = p.W[0]
+                var value2 uint = p.Next()
+                return value[value2]",
+            ),
+            (
+                "match p.o { Some(s) => s[p.next()], None => 0 }",
+                "var option Option[[]uint8] = p.O
+                if option.some {
+                var s []uint8 = option.value
+                var value uint = p.Next()
+                return s[value]
+                } else {
+                return 0
+                }",
+            ),
+        ];
+        for (value, expected) in cases {
+            let source = format!(
+                "struct P<'a> {{ s: &'a [u8], v: &'a Vec<u8>, w: &'a [Vec<u8>], o: Option<&'a [u8]> }} impl P<'_> {{ fn next(&mut self) -> usize {{ 0 }} }}
+                fn f(p: &mut P) -> u8 {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{value}");
         }
     }
 
