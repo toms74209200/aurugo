@@ -1170,12 +1170,13 @@ enum Feature {
     TextMethods,
     TextPatterns,
     TextIterators,
+    ParsedTexts,
     JoinedIterators,
     Ranges,
 }
 
 impl Feature {
-    const ALL: [Feature; 27] = [
+    const ALL: [Feature; 28] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1201,6 +1202,7 @@ impl Feature {
         Feature::TextMethods,
         Feature::TextPatterns,
         Feature::TextIterators,
+        Feature::ParsedTexts,
         Feature::JoinedIterators,
         Feature::Ranges,
     ];
@@ -4238,6 +4240,10 @@ impl Generator {
             Feature::TextMethods => self.changed_texts(scope),
             Feature::TextPatterns => self.searched_texts(scope),
             Feature::TextIterators => self.iterated_texts(scope),
+            Feature::ParsedTexts => {
+                let parsed = [(); 12].map(|()| self.parsed_text());
+                format!("{{ {} }}", parsed.join(" "))
+            }
             Feature::JoinedIterators => self.joined_iterators(scope),
             Feature::Ranges => {
                 let loops = [(); 8].map(|()| self.loop_over_numbers());
@@ -4245,6 +4251,103 @@ impl Generator {
                 format!("{{ {} {} }}", loops.join(" "), sought.join(" "))
             }
         }
+    }
+
+    fn parsed_text(&mut self) -> String {
+        let integers = [
+            "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize",
+        ];
+        let others = ["f32", "f64", "f32", "f64", "bool"];
+        let is_integer = self.below(2) == 0;
+        let ty = match is_integer {
+            true => self.one_of(&integers),
+            false => self.one_of(&others),
+        };
+        let text = self.text_to_parse(ty);
+        self.calls += 1;
+        let call = self.calls;
+        let shown = |value: &str| format!("trace_owned({call}, format!(\"{{:?}}\", {value}))");
+        match self.below(if is_integer { 7 } else { 5 }) {
+            0 => format!("{};", shown(&format!("{text}.parse::<{ty}>()"))),
+            1 => format!(
+                "match {text}.parse::<{ty}>() {{ Ok(n) => {}, \
+                 Err(e) => trace_owned({call}, format!(\"{{e:>45}} {{e:?}}\")) }};",
+                shown("n")
+            ),
+            2 => format!(
+                "if let Ok(n) = {text}.parse() {{ let n: {ty} = n; {}; }}",
+                shown("n")
+            ),
+            3 => {
+                let more = [(); 3].map(|()| self.text_to_parse(ty));
+                format!(
+                    "{{ let texts = vec![{text}, {}]; \
+                     let found: Vec<{ty}> = texts.iter().filter_map(|text| text.parse().ok()).collect(); {}; }}",
+                    more.join(", "),
+                    shown("found")
+                )
+            }
+            4 => {
+                let other = self.text_to_parse(ty);
+                format!(
+                    "{{ let sought = |text: &str| -> Result<({ty}, {ty}), String> {{ \
+                     let first = text.parse().map_err(|e: {error}| e.to_string())?; \
+                     Ok((first, {other}.parse().map_err(|e: {error}| format!(\"{{e:?}}\"))?)) }}; {}; }}",
+                    shown(&format!("sought({text})")),
+                    error = match ty {
+                        "bool" => "std::str::ParseBoolError",
+                        _ if is_integer => "std::num::ParseIntError",
+                        _ => "std::num::ParseFloatError",
+                    }
+                )
+            }
+            5 => format!(
+                "{};",
+                shown(&format!("{text}.parse::<{ty}>().unwrap_or(7)"))
+            ),
+            _ => {
+                let kind = self.one_of(&["Empty", "InvalidDigit", "PosOverflow", "NegOverflow"]);
+                let is_kind = format!("e.kind() == &std::num::IntErrorKind::{kind}");
+                format!(
+                    "{};",
+                    shown(&format!(
+                        "match {text}.parse::<{ty}>() {{ Ok(_) => false, Err(e) => {is_kind} }}"
+                    ))
+                )
+            }
+        }
+    }
+
+    fn text_to_parse(&mut self, ty: &str) -> String {
+        if ty == "bool" {
+            let texts = ["\"true\"", "\"false\"", "\"\"", "\"True\"", "\" true\""];
+            return self.one_of(&texts).to_string();
+        }
+        let sign = self.one_of(&["", "", "", "-", "-", "+", "--"]);
+        let digits = match self.below(4) {
+            0 => {
+                let bits = self.one_of(&[7, 8, 15, 16, 31, 32, 63, 64]);
+                let near = (1u128 << bits) + self.below(4) as u128 - 2;
+                near.to_string()
+            }
+            _ => {
+                let count = self.below(6);
+                let digits = (0..count).map(|_| self.one_of(&["0", "1", "2", "5", "9"]));
+                digits.collect()
+            }
+        };
+        let is_float = ty.starts_with('f');
+        let behind = match self.below(if is_float { 8 } else { 14 }) {
+            0 => ".",
+            1 => ".5",
+            2 => ".0625e3",
+            3 => "e-45",
+            4 => "E+38",
+            5 => self.one_of(&["x", "e", "_1", " ", "é", "٣"]),
+            6 if is_float => self.one_of(&["nan", "inf", "Infinity", "0x1p1"]),
+            _ => "",
+        };
+        format!("\"{sign}{digits}{behind}\"")
     }
 
     fn changed_vectors(&mut self, scope: &Scope) -> String {
