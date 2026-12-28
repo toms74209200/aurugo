@@ -31,12 +31,11 @@ struct Steps<'e> {
     limit: Limit,
     step: &'e Expr<Type>,
     size: StepSize,
-    last: LastStep,
 }
 
 #[derive(Clone, Copy)]
 enum StepSize {
-    Literal,
+    Literal(LastStep),
     MayBeZero,
 }
 
@@ -104,12 +103,10 @@ fn steps(iterator: &Expr<Type>) -> Option<Steps<'_>> {
     let by = literal(step).filter(|by| *by > 0 && Some(*by) <= largest(*of));
     let after_last = by.zip(largest_end).map(|(by, end)| end - left_out + by);
     let has_distances = !of.is_signed() || literal(start) >= Some(0);
-    let (size, last) = match (by, after_last) {
-        (Some(_), Some(after)) if Some(after) <= largest(*of) => {
-            (StepSize::Literal, LastStep::Fits)
-        }
-        (Some(_), _) if has_distances => (StepSize::Literal, LastStep::MayOverflow),
-        (None, _) if *of == Integer::Usize => (StepSize::MayBeZero, LastStep::MayOverflow),
+    let size = match (by, after_last) {
+        (Some(_), Some(after)) if Some(after) <= largest(*of) => StepSize::Literal(LastStep::Fits),
+        (Some(_), _) if has_distances => StepSize::Literal(LastStep::MayOverflow),
+        (None, _) if *of == Integer::Usize => StepSize::MayBeZero,
         _ => return None,
     };
     Some(Steps {
@@ -118,7 +115,6 @@ fn steps(iterator: &Expr<Type>) -> Option<Steps<'_>> {
         limit: *limit,
         step,
         size,
-        last,
     })
 }
 
@@ -392,19 +388,23 @@ impl Lowering<'_, '_> {
         let (counter, copied) = self.counter(name, is_changed, &ty);
         let end = self.count_end(started, "end", end);
         let step = match steps.size {
-            StepSize::Literal => go::CountOperand::InPlace(step),
+            StepSize::Literal(_) => go::CountOperand::InPlace(step),
             StepSize::MayBeZero => {
                 let step = self.helped(HelperName::StepOf, None, vec![step]);
                 go::CountOperand::Saved(self.scope.introduce("step"), step)
             }
         };
-        let limit = match (steps.limit, steps.last) {
-            (Limit::Excluded, LastStep::Fits) => go::StepLimit::Excluded,
-            (Limit::Excluded, LastStep::MayOverflow) => go::StepLimit::ExcludedExtreme,
-            (Limit::Included, LastStep::Fits) => go::StepLimit::Included,
-            (Limit::Included, LastStep::MayOverflow) => go::StepLimit::IncludedExtreme {
-                more: self.scope.introduce("more"),
-            },
+        let limit = match (steps.limit, steps.size) {
+            (Limit::Excluded, StepSize::Literal(LastStep::Fits)) => go::StepLimit::Excluded,
+            (Limit::Included, StepSize::Literal(LastStep::Fits)) => go::StepLimit::Included,
+            (Limit::Excluded, StepSize::Literal(LastStep::MayOverflow) | StepSize::MayBeZero) => {
+                go::StepLimit::ExcludedExtreme
+            }
+            (Limit::Included, StepSize::Literal(LastStep::MayOverflow) | StepSize::MayBeZero) => {
+                go::StepLimit::IncludedExtreme {
+                    more: self.scope.introduce("more"),
+                }
+            }
         };
         let clause = go::Clause::Steps(Box::new(go::Steps {
             counter,
