@@ -133,6 +133,16 @@ impl World {
         &VALUES[first..first + length]
     }
 
+    pub fn ends(&self, place: Place) -> [Value; 2] {
+        let first = [0, place * 16, Value::MAX - 4][self.drawn(place, HABIT) as usize % 3];
+        let start = first + self.drawn(place, LENGTH) % 3;
+        let end = first + self.drawn(place + 1, LENGTH) % 5;
+        let inputs = [(place, start), (place + 1, end)];
+        let inputs = inputs.map(|(place, end)| Input::Count(place, end as usize));
+        self.input.borrow_mut().extend(inputs);
+        [start, end]
+    }
+
     pub fn showing(self: &Rc<Self>, place: Place) -> impl Fn(Value) + 'static + use<> {
         let world = Rc::clone(self);
         move |value| world.happens(Event::Shown(place, value))

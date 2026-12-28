@@ -176,9 +176,12 @@ impl<C: Chain> Program<'_, C> {
             .into_iter()
             .filter(|(_, asked, _)| body.contains(asked));
         let sources = sources.map(|(name, _, ty)| (name, ty));
-        let given = body.split('(').filter_map(|given| given.split_once(')'));
-        let counts = given.filter(|(given, _)| given.starts_with('n'));
-        let counts: BTreeSet<_> = counts.map(|(count, _)| (count, "usize")).collect();
+        let names = body.split(|c: char| !c.is_ascii_alphanumeric());
+        let counts = names.filter(|name| {
+            let place = name.strip_prefix('n');
+            place.is_some_and(|place| place.starts_with(|c: char| c.is_ascii_digit()))
+        });
+        let counts: BTreeSet<_> = counts.map(|count| (count, "usize")).collect();
         let parameters = sources.chain(counts);
         let parameters = parameters.map(|(name, ty)| format!("{name}: {ty}"));
         let parameters = parameters.collect::<Vec<_>>().join(", ");

@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use crate::helpers::{
     Iterate, Next, chain_iter, enumerate_iter, filter_iter, filter_map_iter, flatten_iter,
-    fuse_iter, inspect_iter, iter_option, iter_slice, map_iter, map_while_iter, rev_iter,
-    skip_iter, skip_while_iter, take_iter, take_while_iter, zip_indexed, zip_iter,
+    fuse_iter, inspect_iter, iter_inclusive, iter_option, iter_range, iter_slice, map_iter,
+    map_while_iter, rev_iter, skip_iter, skip_while_iter, take_iter, take_while_iter, zip_indexed,
+    zip_iter,
 };
 use crate::library::{Element, Std, Variable};
 use crate::world::{COUNTS, Count, Place, Value, World, list_in, option_in, paired};
@@ -360,6 +361,42 @@ fn slice(rust: &str, elements: Elements, place: Place) -> OverSource {
         ends: Ends::Counted,
         std: Rc::new(move |world| Std::fused(world.source(place).into_iter())),
         go: Go(Rc::new(Node::Start("iterSlice", Rc::new(start)))),
+    }
+}
+
+fn excluded(place: Place) -> OverSource {
+    let start = move |world: &Rc<World>| {
+        let [start, end] = world.ends(place);
+        iter_range(start, end)
+    };
+    Iterated {
+        rust: format!("(n{place}..n{})", place + 1),
+        elements: Elements::Values,
+        ends: Ends::Counted,
+        std: Rc::new(move |world| Std::fused(range(world, place))),
+        go: Go(Rc::new(Node::Start("iterRange", Rc::new(start)))),
+    }
+}
+
+fn range(world: &World, place: Place) -> std::ops::Range<Value> {
+    let [start, end] = world.ends(place);
+    start..end
+}
+
+fn included(place: Place) -> OverSource {
+    let start = move |world: &Rc<World>| {
+        let [start, end] = world.ends(place);
+        iter_inclusive(start, end)
+    };
+    Iterated {
+        rust: format!("(n{place}..=n{}).into_iter()", place + 1),
+        elements: Elements::Values,
+        ends: Ends::Counted,
+        std: Rc::new(move |world| {
+            let [start, end] = world.ends(place);
+            Std::fused(start..=end)
+        }),
+        go: Go(Rc::new(Node::Start("iterInclusive", Rc::new(start)))),
     }
 }
 
@@ -743,6 +780,24 @@ fn pairs_of_arguments(place: Place) -> OverSource {
     let left = arguments.with(inspected(place + 1));
     left.with(zipped_before(others_shown(place + 2)))
 }
+
+fn pairs_with_a_range(place: Place) -> OverSource {
+    let left = values(place).with(mapped(place + 1));
+    by_index(
+        left.with(zipped_by_index(excluded(place + 2).with(mapped(place + 4)))),
+        move |world| {
+            let left = mapped_slice(world, place);
+            let look = world.showing(place + 4);
+            let shown = move |value| {
+                look(value);
+                value
+            };
+            left.zip(range(world, place + 2).map(shown))
+        },
+    )
+}
+
+pub const OVER_RANGES: [fn(Place) -> OverSource; 2] = [included, pairs_with_a_range];
 
 pub const BASES: [fn(Place) -> OverSource; 8] = [
     values,
