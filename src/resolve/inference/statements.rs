@@ -571,7 +571,7 @@ impl<'a> Inference<'a> {
                 (form, taken_apart.into_iter().collect())
             }
             syntax::LoopForm::For { pattern, over } => {
-                let items = self.expr(over, None)?;
+                let items = self.source(over)?;
                 self.loops.push(enclosing(End::Unit));
                 self.over(over.line, items, pattern)?
             }

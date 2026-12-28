@@ -762,6 +762,10 @@ fn form(source: &Expr<Type>) -> Form {
             let forms = method.arguments().iter().map(|argument| form(argument));
             forms.fold(form(receiver), Form::max)
         }
+        Kind::Counted { cut, .. } => {
+            let forms = cut.ends().iter().map(|end| form(end));
+            forms.fold(Form::Expression, Form::max)
+        }
         Kind::Part { receiver, cut, .. } => {
             let forms = cut.ends().iter().map(|end| form(end));
             forms.fold(form(receiver), Form::max)
@@ -780,11 +784,6 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Repeated {
             value: left,
             count: right,
-        }
-        | Kind::Counted {
-            start: left,
-            end: right,
-            ..
         } => form(left).max(form(right)),
         Kind::Unwrapped {
             receiver, message, ..
@@ -1555,12 +1554,7 @@ impl Lowering<'_, '_> {
                 });
                 Lifted { before, value }
             }
-            Kind::Counted {
-                of,
-                start,
-                limit,
-                end,
-            } => self.numbers(*of, *limit, [start, end]),
+            Kind::Counted { of, cut } => self.numbers(*of, cut),
             Kind::Within { cut, value } => self.within(cut, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
             Kind::Consumed { iterator, consumer } => self.consumed(&source.ty, iterator, consumer),

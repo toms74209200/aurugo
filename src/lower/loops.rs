@@ -1174,6 +1174,18 @@ mod tests {
                 }",
             ),
             (
+                "for b in 1.. { a = b; }",
+                "for b := range valuesOf(iterFrom(uint8(1))) {
+                a = b
+                }",
+            ),
+            (
+                "for _ in a.. { a = 1; }",
+                "for range valuesOf(iterFrom(a)) {
+                a = 1
+                }",
+            ),
+            (
                 "for (b, c) in &m { a = *b; }",
                 "for b := range m {
                 a = b

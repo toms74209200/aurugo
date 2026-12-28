@@ -412,6 +412,8 @@ names_of_go!(
         IterSlice "iterSlice",
         IterRange "iterRange",
         IterInclusive "iterInclusive",
+        IterFrom "iterFrom",
+        IterRunesFrom "iterRunesFrom",
         IterChars "iterChars",
         IterCharIndices "iterCharIndices",
         MapIter "mapIter",
@@ -479,6 +481,7 @@ impl HelperName {
             | HelperName::ProductIter
             | HelperName::IterRange
             | HelperName::IterInclusive
+            | HelperName::IterFrom
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
             | HelperName::IsAlphabetic
@@ -647,6 +650,7 @@ impl HelperName {
             | HelperName::ProgramArgs
             | HelperName::IterSlice
             | HelperName::IterChars
+            | HelperName::IterRunesFrom
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter
@@ -723,6 +727,7 @@ impl HelperName {
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
             HelperName::EscapeChar => &[HelperName::EscapedRunes],
             HelperName::ProgramArgs => &[HelperName::MapIter, HelperName::IterSlice],
+            HelperName::IterFrom => &[HelperName::Add],
             HelperName::SignumFloat => &[HelperName::QuietNan],
             HelperName::ClampFloat => &[HelperName::DebugFloat],
             HelperName::IsNormal => &[HelperName::IsSubnormal],
@@ -893,6 +898,7 @@ impl HelperName {
             | HelperName::IterRange
             | HelperName::IterInclusive
             | HelperName::IterChars
+            | HelperName::IterRunesFrom
             | HelperName::IterCharIndices
             | HelperName::MapIter
             | HelperName::FilterIter

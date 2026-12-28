@@ -11,6 +11,7 @@ use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
 use crate::resolve::from_end::{Follows, FromBothEnds, FromEnd, Order};
 use crate::resolve::generics::{BoundedParameter, Of};
+use crate::resolve::unending::Unending;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -124,7 +125,7 @@ struct AskingId(usize);
 
 enum Asked {
     SameAs(AskingId),
-    Is(Asking),
+    Is(Box<Asking>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -160,6 +161,7 @@ pub(crate) struct Asking {
     pub(crate) at_end: AtEndOfAny,
     pub(crate) from_end: FromEnd<Back>,
     pub(crate) fused: Fused,
+    pub(crate) unending: Unending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,6 +220,7 @@ impl FromEnd<Back> {
 pub(crate) struct AtBothEnds {
     at_end: AtEndOfAny,
     from_end: FromEnd<Follows>,
+    unending: Unending,
 }
 
 impl AtBothEnds {
@@ -226,6 +229,7 @@ impl AtBothEnds {
         AtBothEnds {
             at_end: self.at_end.or(&other.at_end),
             from_end: from_end.map(|(follows, other)| follows.or(other)),
+            unending: self.unending.or(&other.unending),
         }
     }
 }
@@ -244,6 +248,7 @@ impl From<Way> for Asking {
                 }
             })),
             fused: Fused::ByType,
+            unending: Unending::NOTHING,
         }
     }
 }
@@ -253,14 +258,21 @@ impl Asking {
         AtBothEnds {
             at_end: self.at_end.clone(),
             from_end: self.from_end.as_ref().map(|back| back.follows.clone()),
+            unending: self.unending.clone(),
         }
     }
 
-    fn with(self, AtBothEnds { at_end, from_end }: AtBothEnds) -> Self {
+    fn with(self, at_both_ends: AtBothEnds) -> Self {
+        let AtBothEnds {
+            at_end,
+            from_end,
+            unending,
+        } = at_both_ends;
         let from_end = self.from_end.and(from_end);
         Asking {
             at_end,
             from_end: from_end.map(|(back, follows)| Back { follows, ..back }),
+            unending,
             ..self
         }
     }
@@ -329,6 +341,7 @@ impl Asking {
                 ..back.clone()
             }),
             fused: self.fused,
+            unending: self.unending.clone(),
         }
     }
 
@@ -618,7 +631,7 @@ impl<'a> Unknowns<'a> {
     }
 
     fn asked(&mut self, asking: Asking) -> AskingId {
-        self.askings.push(Asked::Is(asking));
+        self.askings.push(Asked::Is(Box::new(asking)));
         AskingId(self.askings.len() - 1)
     }
 
@@ -647,7 +660,7 @@ impl<'a> Unknowns<'a> {
     pub(crate) fn ask(&mut self, running: Running, order: Order) {
         let (id, asking) = self.last_asking(running.asking);
         let asking = asking.clone().each_end(AtEnd::asked).asked_before(order);
-        self.askings[id.0] = Asked::Is(asking);
+        self.askings[id.0] = Asked::Is(Box::new(asking));
     }
 
     fn join(&mut self, first: Running, second: Running) -> Result<(), Mismatch> {
@@ -659,7 +672,7 @@ impl<'a> Unknowns<'a> {
         let of_type = |asking: &Asking| {
             let from_end = asking.from_end.as_ref();
             let from_end = from_end.map(|back| (back.size, back.last_by));
-            (asking.way, from_end, asking.fused)
+            (asking.way, from_end, asking.fused, asking.unending.ends())
         };
         if of_type(asking) != of_type(other) {
             return Err(Mismatch);
@@ -679,7 +692,7 @@ impl<'a> Unknowns<'a> {
         let at_both_ends = asking.at_both_ends().or(&other.at_both_ends());
         let asking = asking.clone().with(at_both_ends);
         self.askings[second.0] = Asked::SameAs(first);
-        self.askings[first.0] = Asked::Is(asking);
+        self.askings[first.0] = Asked::Is(Box::new(asking));
         ran.into_iter()
             .chain(ran_from_end)
             .try_for_each(|ran| match ran {

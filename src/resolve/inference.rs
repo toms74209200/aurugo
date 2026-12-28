@@ -45,7 +45,7 @@ use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
-use crate::resolve::inference::iterators::CloneRun;
+use crate::resolve::inference::iterators::{AskedLess, CloneRun};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
@@ -290,6 +290,7 @@ struct Inference<'a> {
     visible: Vec<LocalId>,
     unknowns: Unknowns<'a>,
     clones_run: Vec<CloneRun>,
+    asked_less: Vec<AskedLess>,
     obligations: Vec<Obligation>,
     totally_ordered: Vec<(usize, Inferred)>,
     casts: Vec<Cast>,
@@ -457,6 +458,7 @@ fn inferred<'a>(
         visible,
         unknowns,
         clones_run: Vec::new(),
+        asked_less: Vec::new(),
         obligations: Vec::new(),
         totally_ordered: Vec::new(),
         casts: Vec::new(),
@@ -598,6 +600,12 @@ pub(super) fn function<'a>(
     for CloneRun { cloned, refused } in std::mem::take(&mut inference.clones_run) {
         let cloned = solution.ty(Inferred::Value(Value::Open(cloned)));
         if context.is_cloned_by_hand(&cloned) {
+            return Err(refused);
+        }
+    }
+    for AskedLess { starts, refused } in std::mem::take(&mut inference.asked_less) {
+        let mut starts = starts.into_iter();
+        if starts.any(|start| start.reaches_the_largest(&solution)) {
             return Err(refused);
         }
     }

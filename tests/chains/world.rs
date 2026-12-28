@@ -133,6 +133,13 @@ impl World {
         &VALUES[first..first + length]
     }
 
+    pub fn start(&self, place: Place) -> Value {
+        let start = place * 16 + self.drawn(place, LENGTH) % 3;
+        let count = Input::Count(place, start as usize);
+        self.input.borrow_mut().push(count);
+        start
+    }
+
     pub fn ends(&self, place: Place) -> [Value; 2] {
         let first = [0, place * 16, Value::MAX - 4][self.drawn(place, HABIT) as usize % 3];
         let start = first + self.drawn(place, LENGTH) % 3;

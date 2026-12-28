@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use crate::helpers::{
     Iterate, Next, chain_iter, enumerate_iter, filter_iter, filter_map_iter, flatten_iter,
-    fuse_iter, inspect_iter, iter_inclusive, iter_option, iter_range, iter_slice, map_iter,
-    map_while_iter, rev_iter, skip_iter, skip_while_iter, take_iter, take_while_iter, zip_indexed,
-    zip_iter,
+    fuse_iter, inspect_iter, iter_from, iter_inclusive, iter_option, iter_range, iter_slice,
+    map_iter, map_while_iter, rev_iter, skip_iter, skip_while_iter, take_iter, take_while_iter,
+    zip_indexed, zip_iter,
 };
 use crate::library::{Element, Std, Variable};
 use crate::world::{COUNTS, Count, Place, Value, World, list_in, option_in, paired};
@@ -797,7 +797,57 @@ fn pairs_with_a_range(place: Place) -> OverSource {
     )
 }
 
-pub const OVER_RANGES: [fn(Place) -> OverSource; 2] = [included, pairs_with_a_range];
+fn without_an_end(place: Place) -> OverSource {
+    let start = move |world: &Rc<World>| iter_from(world.start(place), world.showing(place));
+    Iterated {
+        rust: format!("(n{place}..)"),
+        elements: Elements::Values,
+        ends: Ends::Front,
+        std: Rc::new(move |world| Std::fused_forwards(asked_without_an_end(world, place))),
+        go: Go(Rc::new(Node::Start("iterFrom", Rc::new(start)))),
+    }
+}
+
+fn asked_without_an_end(world: &Rc<World>, place: Place) -> impl Iterator<Item = Value> + use<> {
+    let look = world.showing(place);
+    let ask = move |value| {
+        look(value);
+        value
+    };
+    (world.start(place)..).map(ask)
+}
+
+fn at_once<I: Iterator<Item: Element + Copy> + 'static>(
+    composed: OverSource,
+    std: impl Fn(&Rc<World>) -> I + 'static,
+) -> OverSource {
+    let std = Rc::new(move |world: &Rc<World>| Std::fused_forwards(std(world)));
+    Iterated { std, ..composed }
+}
+
+fn numbered_from(place: Place) -> OverSource {
+    let mapped = values(place + 1).with(mapped(place + 2));
+    let right = mapped.with(zipped_before(without_an_end(place + 3)));
+    let left = without_an_end(place);
+    at_once(left.with(zipped_before(right)), move |world| {
+        let left = asked_without_an_end(world, place);
+        let right = mapped_slice(world, place + 1);
+        left.zip(right.zip(asked_without_an_end(world, place + 3)))
+    })
+}
+
+fn before_numbered(place: Place) -> OverSource {
+    let left = without_an_end(place + 1);
+    let right = left.with(zipped_before(others(place + 2)));
+    at_once(values(place).with(zipped_before(right)), move |world| {
+        let left = asked_without_an_end(world, place + 1);
+        let right = left.zip(world.slice(place + 2).iter().copied());
+        world.slice(place).iter().copied().zip(right)
+    })
+}
+
+pub const OVER_RANGES: [fn(Place) -> OverSource; 4] =
+    [included, pairs_with_a_range, numbered_from, before_numbered];
 
 pub const BASES: [fn(Place) -> OverSource; 8] = [
     values,

@@ -11,7 +11,7 @@ use crate::program::{Chain, Program};
 
 type Failure = Box<dyn std::error::Error>;
 
-const REFUSALS: [&str; 10] = [
+const REFUSALS: [&str; 11] = [
     "zip or map_while that is asked at its end twice by",
     "take that may give no values over a skip, take, flat_map or flatten before",
     "skip or take over a zip or map_while that is asked after its end by",
@@ -22,6 +22,7 @@ const REFUSALS: [&str; 10] = [
     "take, chain, flat_map or flatten over a skip, take or zip that is asked from both ends by",
     "closure before a skip or zip inside a zip before",
     "closure before a skip that precedes",
+    "range without an end in a zip that is asked one time less by",
 ];
 
 pub struct Translator {

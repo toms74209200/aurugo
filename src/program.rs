@@ -943,9 +943,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Iterated(Walk, Box<Expr<T, I>>),
     Counted {
         of: Counted<I>,
-        start: Box<Expr<T, I>>,
-        limit: Limit,
-        end: Box<Expr<T, I>>,
+        cut: Cut<Box<Expr<T, I>>>,
     },
     Within {
         cut: Cut<Box<Expr<T, I>>>,
@@ -2181,12 +2179,11 @@ impl<T, I> Expr<T, I> {
             | Kind::Repeated {
                 value: left,
                 count: right,
-            }
-            | Kind::Counted {
-                start: left,
-                end: right,
-                ..
             } => right.fold(left.fold(found, add), add),
+            Kind::Counted { cut, .. } => {
+                let ends = cut.ends().iter();
+                ends.fold(found, |found, end| end.fold(found, add))
+            }
             Kind::Within { cut, value } => {
                 let operands = cut.ends().iter().chain([value]);
                 operands.fold(found, |found, operand| operand.fold(found, add))
@@ -2461,19 +2458,12 @@ impl<T, I> Expr<T, I> {
             Kind::Iterated(walk, source) => {
                 Kind::Iterated(walk, Box::new(source.map(ty, integer, read)))
             }
-            Kind::Counted {
-                of,
-                start,
-                limit,
-                end,
-            } => Kind::Counted {
+            Kind::Counted { of, cut } => Kind::Counted {
                 of: match of {
                     Counted::Integers(of) => Counted::Integers(integer(of)),
                     Counted::Chars => Counted::Chars,
                 },
-                start: Box::new(start.map(ty, integer, read)),
-                limit,
-                end: Box::new(end.map(ty, integer, read)),
+                cut: cut.map(|end| Box::new(end.map(ty, integer, read))),
             },
             Kind::Within { cut, value } => Kind::Within {
                 cut: cut.map(|end| Box::new(end.map(ty, integer, read))),

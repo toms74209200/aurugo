@@ -2,25 +2,21 @@ use crate::go;
 use crate::library::LastBy;
 use crate::lower::integers::typed;
 use crate::lower::loops::may_reach_surrogates;
-use crate::lower::{Lifted, Lowering};
+use crate::lower::{Lifted, Lowering, converted, type_argument};
 use crate::method::Method;
 use crate::names::{ExportedName, HelperName};
-use crate::primitive::{Derived, Extreme, Integer, Limit};
+use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
     Counted, Expr, InTurn, Seeking, Total, Type,
 };
 
 impl Lowering<'_, '_> {
-    pub(super) fn numbers(
-        &mut self,
-        of: Counted<Integer>,
-        limit: Limit,
-        [start, end]: [&Expr<Type>; 2],
-    ) -> Lifted {
-        let helper = match limit {
-            Limit::Excluded => HelperName::IterRange,
-            Limit::Included => HelperName::IterInclusive,
+    pub(super) fn numbers(&mut self, of: Counted<Integer>, cut: &Cut<Box<Expr<Type>>>) -> Lifted {
+        let (start, end, helper) = match cut {
+            Cut::From(start) => return self.numbers_from(of, start),
+            Cut::Between([start, end], Limit::Excluded) => (start, end, HelperName::IterRange),
+            Cut::Between([start, end], Limit::Included) => (start, end, HelperName::IterInclusive),
         };
         let (before, ends) = self.pair(start, end);
         let value = match of {
@@ -37,6 +33,22 @@ impl Lowering<'_, '_> {
                     }
                     false => numbers,
                 }
+            }
+        };
+        Lifted { before, value }
+    }
+
+    fn numbers_from(&mut self, of: Counted<Integer>, start: &Expr<Type>) -> Lifted {
+        let Lifted { before, value } = self.value(start);
+        let value = match of {
+            Counted::Chars => self.helped(HelperName::IterRunesFrom, None, vec![value]),
+            Counted::Integers(of) => {
+                let ty = type_argument(&go::Type::Integer(of), std::slice::from_ref(&value));
+                let start = match ty {
+                    Some(ty) => converted(value, ty),
+                    None => value,
+                };
+                self.helped(HelperName::IterFrom, None, vec![start])
             }
         };
         Lifted { before, value }
@@ -514,6 +526,20 @@ mod tests {
             ),
             ("('a'..='z').count()", "countIter(iterInclusive('a', 'z'))"),
             ("(c..'z').count()", "countIter(iterRange(c, 'z'))"),
+            ("(n..).count()", "countIter(iterFrom(n))"),
+            ("(0..).count()", "countIter(iterFrom(int32(0)))"),
+            ("(-3i64..).count()", "countIter(iterFrom(int64(-3)))"),
+            (
+                "(u8::MAX..).count()",
+                "countIter(iterFrom(uint8(math.MaxUint8)))",
+            ),
+            ("(n + 1..).count()", "countIter(iterFrom(add(n, 1)))"),
+            ("('a'..).count()", "countIter(iterRunesFrom('a'))"),
+            ("(c..).count()", "countIter(iterRunesFrom(c))"),
+            (
+                "v.iter().map(|a| a).zip(1..).count()",
+                "countIter(zipIter(mapIter(iterSlice(v), func(a uint8) uint8 { return a }), iterFrom(int32(1))))",
+            ),
             (
                 "(c..=char::MAX).count()",
                 "countIter(filterIter(iterInclusive(c, '\\U0010ffff'), utf8.ValidRune))",

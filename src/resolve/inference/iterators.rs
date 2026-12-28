@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::at_least_one::AtLeastOne;
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
@@ -13,6 +15,7 @@ use crate::resolve::inference::postponed::{Gathered, Postponed};
 use crate::resolve::inference::references::{OpenKind, is_temporary};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
+use crate::resolve::unending::{Ends, Start, Unending};
 use crate::resolve::unknowns::{
     Asking, Back, Fused, Inferred, Origin, Ran, Running, Size, Slot, Value, Way,
 };
@@ -86,6 +89,11 @@ pub(super) struct Asked {
 
 pub(super) struct CloneRun {
     pub(super) cloned: Slot,
+    pub(super) refused: Error,
+}
+
+pub(super) struct AskedLess {
+    pub(super) starts: BTreeSet<Start>,
     pub(super) refused: Error,
 }
 
@@ -329,6 +337,7 @@ impl Inference<'_> {
                             way,
                             from_end: (asking.from_end.counted()).map(|back| back.following(taken)),
                             at_end: asking.at_end.each(|at_end| at_end.taken(passed)),
+                            unending: asking.unending.cut_short(),
                             ..asking
                         };
                         (asking, AdapterWith::Take)
@@ -344,7 +353,7 @@ impl Inference<'_> {
                 let line_of_other = other.line;
                 let other = self.iterated(&method.name, other)?;
                 let least = asking.way.min(other.asking.way);
-                let (item, way, at_end, from_end, adapter) = match name {
+                let (item, way, at_end, from_end, unending, adapter) = match name {
                     "zip" => {
                         self.zipped(line, &asking, &other.asking)?;
                         let pair = self.pair(line, [item, other.item].map(open));
@@ -358,15 +367,20 @@ impl Inference<'_> {
                             | Way::Ranged
                             | Way::Owned => AdapterWith::Zip,
                         };
+                        let unending = asking.unending.zipped(&other.asking.unending, least);
+                        let way_at_end = match asking.unending.has_starts() {
+                            true => Way::Stepped,
+                            false => least,
+                        };
                         let at_end = (asking.at_end).with(&other.asking.at_end, |left, right| {
-                            left.zipped(right, least)
+                            left.zipped(right, way_at_end)
                         });
                         let sides = [&asking, &other.asking];
                         let ran = sides.map(|side| (side.for_each, side.for_skipped));
                         let counted = asking.from_end.counted();
                         let both = counted.and(other.asking.from_end.counted());
                         let from_end = both.map(|both| self.pairs_from_end(line, least, both, ran));
-                        (pair, least, at_end, from_end, adapter)
+                        (pair, least, at_end, from_end, unending, adapter)
                     }
                     _ => {
                         self.same(line_of_other, open(other.item), open(item))?;
@@ -379,7 +393,9 @@ impl Inference<'_> {
                                 first.chained(second, from_start)
                             })
                         });
-                        (open(item), way, at_end, from_end, AdapterWith::Chain)
+                        let unending = asking.unending.chained(&other.asking.unending);
+                        let item = open(item);
+                        (item, way, at_end, from_end, unending, AdapterWith::Chain)
                     }
                 };
                 let asking = Asking {
@@ -392,6 +408,7 @@ impl Inference<'_> {
                         [Fused::ByType, Fused::ByType] => Fused::ByType,
                         [Fused::Never, _] | [_, Fused::Never] => Fused::Never,
                     },
+                    unending,
                 };
                 let made_of = [itself, other.iterator.ty];
                 let adapter = Adapter::With(adapter, Box::new(other.iterator));
@@ -411,7 +428,7 @@ impl Inference<'_> {
                 (last, Method::Alone(ConsumerAlone::NextBack(back.last_by)))
             }
             (_, written @ ([] | [_]), []) if let Some(total) = Total::named(name) => {
-                unasked.by((line, name), Asks::AtOnce)?;
+                self.at_once((line, name), unasked, Asks::AtOnce)?;
                 let into = self.gathered_into(line, total.name(), written, expected)?;
                 let item = open(item);
                 self.asked(Postponed::Total(total, Gathered { line, item, into }))?;
@@ -419,6 +436,7 @@ impl Inference<'_> {
             }
             ("collect", written @ ([] | [_]), []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
+                self.kept_in_memory((line, name), &asking)?;
                 if asking.way == Way::Owned {
                     self.without(asking.for_skipped, Unequal::after_skip(line, "collect"))?;
                 }
@@ -428,19 +446,19 @@ impl Inference<'_> {
                 (into, Method::Alone(ConsumerAlone::Collect))
             }
             ("count", [], []) => {
-                unasked.by((line, name), Asks::Counting)?;
+                self.at_once((line, name), unasked, Asks::Counting)?;
                 let ty = Inferred::Value(Value::USIZE);
                 (ty, Method::Alone(ConsumerAlone::Count))
             }
             ("last", [], []) => {
-                unasked.by((line, name), Asks::AtOnce)?;
+                self.at_once((line, name), unasked, Asks::AtOnce)?;
                 let of = "Option";
                 let last = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(last));
                 (ty, Method::Alone(ConsumerAlone::Last))
             }
             (_, [], []) if let Some(extreme) = Extreme::named(name) => {
-                unasked.by((line, name), Asks::NextThenAtOnce)?;
+                self.at_once((line, name), unasked, Asks::NextThenAtOnce)?;
                 self.totally_ordered.push((line, open(item)));
                 let of = "Option";
                 let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
@@ -450,7 +468,7 @@ impl Inference<'_> {
             (_, [], [function])
                 if let Some(extreme) = name.strip_suffix("_by_key").and_then(Extreme::named) =>
             {
-                unasked.by((line, name), Asks::NextThenAtOnce)?;
+                self.at_once((line, name), unasked, Asks::NextThenAtOnce)?;
                 let of = match extreme {
                     Extreme::Min => "min_by_key",
                     Extreme::Max => "max_by_key",
@@ -474,7 +492,7 @@ impl Inference<'_> {
                 (ty, Method::With(ConsumerWith::Nth, Box::new(number)))
             }
             ("fold" | "rfold", [], [start, function]) => {
-                unasked.by((line, name), Asks::AtOnce)?;
+                self.at_once((line, name), unasked, Asks::AtOnce)?;
                 let of = match name {
                     "fold" => "fold",
                     _ => "rfold",
@@ -487,7 +505,7 @@ impl Inference<'_> {
                 (into, Method::WithTwo(ConsumerWithTwo::Fold, arguments))
             }
             ("for_each", [], [function]) => {
-                unasked.by((line, name), Asks::AtOnce)?;
+                self.at_once((line, name), unasked, Asks::AtOnce)?;
                 let function = self.function(line, function, (vec![open(item)], None))?;
                 self.uses.push(itself);
                 let consumer = Method::With(ConsumerWith::ForEach, Box::new(function));
@@ -552,6 +570,49 @@ impl Inference<'_> {
         }
     }
 
+    fn at_once(&mut self, by: (usize, &str), unasked: Unasked, asks: Asks) -> Result<(), Error> {
+        let asking = unasked.by(by, asks)?;
+        self.asked_less(by, &asking.unending);
+        Ok(())
+    }
+
+    fn asked_less(&mut self, (line, name): (usize, &str), unending: &Unending) {
+        let construct = "range without an end in a zip that is asked one time less by";
+        let name = name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        self.asked_less.push(AskedLess {
+            starts: unending.asked_less().clone(),
+            refused: Error { line, reason },
+        });
+    }
+
+    pub(super) fn kept_in_memory(
+        &mut self,
+        (line, name): (usize, &str),
+        asking: &Asking,
+    ) -> Result<(), Error> {
+        match (asking.unending.ends(), asking.way) {
+            (Ends::Never, _) => {
+                let construct = "range without an end before";
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                return Err(Error { line, reason });
+            }
+            (Ends::AtSomePoint, Way::Stepped) => {}
+            (
+                Ends::AtSomePoint,
+                Way::Borrowed
+                | Way::Reversed
+                | Way::Taken
+                | Way::Chained
+                | Way::Ranged
+                | Way::Owned
+                | Way::ByIndex,
+            ) => self.asked_less((line, name), &asking.unending),
+        }
+        Ok(())
+    }
+
     fn left_by(&mut self, unasked: Unasked, iterator: &OpenExpr, order: Order) -> Unasked {
         match is_temporary(iterator) {
             true => unasked,
@@ -564,6 +625,7 @@ impl Inference<'_> {
         self.unknowns.ask(running, order);
         let asking = Asking {
             way: asking.way.min(Way::Borrowed),
+            unending: asking.unending.clone().lent(),
             ..asking.each_end(AtEnd::lent).asked_before(order)
         };
         Unasked { asking, running }
@@ -708,12 +770,17 @@ impl Inference<'_> {
             let asking = stepped(AtEnd::searched);
             Asking {
                 from_end: asking.from_end.map(Back::with_unknown_size),
+                unending: asking.unending.searched(),
                 ..asking
             }
         };
-        let only_forwards = |step| Asking {
-            from_end: FromEnd::Never,
-            ..stepped(step)
+        let cut_short = |step| {
+            let asking = stepped(step);
+            Asking {
+                from_end: FromEnd::Never,
+                unending: asking.unending.cut_short(),
+                ..asking
+            }
         };
         let (asking, adapter) = match by {
             ByClosure::Map | ByClosure::FlatMap => {
@@ -725,13 +792,19 @@ impl Inference<'_> {
             }
             ByClosure::Filter => (searched(), AdapterWith::Filter),
             ByClosure::FilterMap => (searched(), AdapterWith::FilterMap),
-            ByClosure::SkipWhile => (only_forwards(AtEnd::searched), AdapterWith::SkipWhile),
-            ByClosure::TakeWhile => (only_forwards(AtEnd::mapped), AdapterWith::TakeWhile),
+            ByClosure::SkipWhile => {
+                let asking = Asking {
+                    from_end: FromEnd::Never,
+                    ..searched()
+                };
+                (asking, AdapterWith::SkipWhile)
+            }
+            ByClosure::TakeWhile => (cut_short(AtEnd::mapped), AdapterWith::TakeWhile),
             ByClosure::Inspect => (stepped(AtEnd::mapped), AdapterWith::Inspect),
             ByClosure::MapWhile => {
                 let asking = Asking {
                     fused: Fused::Never,
-                    ..only_forwards(AtEnd::mapped_while)
+                    ..cut_short(AtEnd::mapped_while)
                 };
                 (asking, AdapterWith::MapWhile)
             }
@@ -796,6 +869,7 @@ impl Inference<'_> {
             }),
             from_end,
             fused,
+            unending: inner.unending.or(&asking.unending),
             ..Asking::from(Way::Stepped)
         };
         Ok(Expr {
@@ -960,7 +1034,11 @@ impl Inference<'_> {
             by_clone: "clone on the left side of a zip over",
             name,
         };
-        self.without(left.for_each, on_the_left)?;
+        let ran_on_the_left = match right.unending.ends() {
+            Ends::Never => left.for_skipped,
+            Ends::AtSomePoint => left.for_each,
+        };
+        self.without(ran_on_the_left, on_the_left)?;
         let on_the_right = Unequal {
             line,
             by_closure: "closure before a skip on the right side of a zip over",
