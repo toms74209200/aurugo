@@ -2350,7 +2350,7 @@ impl HelperName {
 }"#,
             ),
             HelperName::PointFirst => (
-                "returns a number with its point before the first digit that counts.\n// strconv reads only five digits of an exponent, which a long text may need to be small.",
+                "returns a number with its point before the first digit that counts.\n// strconv reads only five digits of an exponent, which a long text may need to be small.\n// The exponent stops growing at 1<<16 because the standard library of Rust stops there too.",
                 r#"(text string) string {
 	number, exponent, _ := strings.Cut(strings.ToLower(text), "e")
 	whole, fraction, _ := strings.Cut(strings.TrimLeft(number, "+-"), ".")
