@@ -123,11 +123,12 @@ impl Inference<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::{Error, Reason};
     use crate::parse::parse;
     use crate::program::Type;
     use crate::resolve::{Integer, resolve};
-    use std::rc::Rc;
 
     #[test]
     fn when_part_with_each_receiver_then_returns_a_slice_of_its_elements() {
