@@ -52,7 +52,7 @@ use crate::resolve::inference::matching::{FloatTest, Repeats};
 use crate::resolve::inference::parsed::parse_into;
 use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
-use crate::resolve::inference::ranges::{end_of_range, field_of_library, without_numbers};
+use crate::resolve::inference::ranges::{end_of_range, without_numbers};
 use crate::resolve::inference::references::{Bound, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated, First};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -100,6 +100,17 @@ fn positions(parts: TupleSlots) -> Vec<OpenField> {
         ty,
     });
     parts.collect()
+}
+
+fn field_of_library(receiver: OpenExpr, field: &str, ty: Inferred) -> OpenExpr {
+    let kind = Kind::Field {
+        receiver: Box::new(receiver),
+        field: StoredField {
+            name: ExportedName::from(field),
+            storage: Storage::Direct,
+        },
+    };
+    Expr { ty, kind }
 }
 
 enum OpenVariant {
