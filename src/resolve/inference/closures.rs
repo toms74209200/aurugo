@@ -33,7 +33,7 @@ impl Due {
 pub(super) struct Captured {
     line: usize,
     capturing: Capturing,
-    copied: Copied,
+    pub(super) copied: Copied,
     usage: Usage,
     changes_inside: Range<usize>,
     replaced_until: usize,

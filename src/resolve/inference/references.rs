@@ -484,10 +484,15 @@ impl Inference<'_> {
         let Root::Itself(local) = place.root else {
             return Ok(());
         };
-        let mut visible = self.visible.iter();
-        let used = visible.find_map(|other| {
-            let copied = self.copied.get(other)?;
-            (*other == local || copied.root == Some(local)).then_some(copied.holding)
+        let holding = |other: &LocalId| Some(self.copied.get(other)?.holding);
+        let captured = self.captured.iter().map(|captured| &captured.copied.of);
+        let captured = captured.filter(|other| holding(other) == Some(Holding::InMap));
+        let mut used = self.visible.iter().chain(captured);
+        let used = used.find_map(|other| {
+            let holding = holding(other)?;
+            let mut roots =
+                std::iter::successors(Some(*other), |other| self.copied.get(other)?.root);
+            roots.any(|root| root == local).then_some(holding)
         });
         let construct = match used {
             None | Some(Holding::InPlace) => return Ok(()),
@@ -669,6 +674,14 @@ mod tests {
             (
                 "a",
                 "let b = a.entry(1).or_insert(2); { let b = 1;\na = c; } *b = 1;",
+            ),
+            (
+                "a",
+                "let mut b; { let e = a.entry(1).or_insert(2); b = move || *e += 1; }\na = c; b();",
+            ),
+            (
+                "d",
+                "let mut b; { let e = d.get_mut(&1).unwrap(); let n = &mut e.n; b = move || *n += 1; }\nd = g; b();",
             ),
             (
                 "d",
