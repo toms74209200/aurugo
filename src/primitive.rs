@@ -126,15 +126,6 @@ pub(crate) enum Limit {
     Included,
 }
 
-impl std::fmt::Display for Limit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Limit::Excluded => "..",
-            Limit::Included => "..=",
-        })
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Counting {
     Up,
@@ -204,6 +195,13 @@ impl RangeKind {
         }
     }
 
+    pub(crate) fn operator(self) -> &'static str {
+        match self {
+            RangeKind::From | RangeKind::Excluded => "..",
+            RangeKind::Included => "..=",
+        }
+    }
+
     pub(crate) fn named(name: &str) -> Option<Self> {
         RangeKind::ALL.into_iter().find(|kind| kind.name() == name)
     }
@@ -238,11 +236,8 @@ impl<A> Cut<A> {
         }
     }
 
-    pub(crate) fn operator(&self) -> String {
-        match self {
-            Cut::From(_) => Limit::Excluded.to_string(),
-            Cut::Between(_, limit) => limit.to_string(),
-        }
+    pub(crate) fn operator(&self) -> &'static str {
+        self.kind().operator()
     }
 }
 

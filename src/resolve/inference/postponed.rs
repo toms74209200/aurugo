@@ -22,7 +22,7 @@ pub(super) enum Postponed {
 
 pub(super) struct WithinEnds {
     pub(super) line: usize,
-    pub(super) operator: String,
+    pub(super) operator: &'static str,
     pub(super) ty: Inferred,
 }
 
@@ -92,7 +92,7 @@ impl Inference<'_> {
                     ) => Ok(()),
                     _ => {
                         let construct = "range without numbers or chars";
-                        let name = operator;
+                        let name = operator.to_string();
                         let reason = Reason::Meaning { construct, name };
                         Err(Error { line, reason })
                     }

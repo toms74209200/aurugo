@@ -3682,6 +3682,18 @@ func (it *inclusiveIter[T]) Next() Option[T] {
 	return Some(next)
 }"#,
             ),
+            HelperName::IterRangeOf => (
+                "returns an iterator over the numbers of r.",
+                r#"[T integer](r Range[T]) Iterator[T] {
+	return iterRange(r.Start, r.End)
+}"#,
+            ),
+            HelperName::IterInclusiveOf => (
+                "returns an iterator over the numbers of r.",
+                r#"[T integer](r RangeInclusive[T]) Iterator[T] {
+	return iterInclusive(r.Start, r.End)
+}"#,
+            ),
             HelperName::IterFrom => (
                 "returns an iterator over the numbers from start on, which panics when asked for the largest of T.",
                 r#"[T integer](start T) Iterator[T] {
@@ -7659,6 +7671,9 @@ func F() {
             (HelperName::DebugSlices, "debugSlices"),
             (HelperName::DebugMaps, "debugMaps"),
             (HelperName::DebugBoxes, "debugBoxes"),
+            (HelperName::DebugRanges, "debugRanges"),
+            (HelperName::DebugInclusiveRanges, "debugInclusiveRanges"),
+            (HelperName::DebugRangesFrom, "debugRangesFrom"),
             (HelperName::EscapeChar, "escapeChar"),
             (HelperName::Same, "same"),
             (HelperName::EqualSlices, "equalSlices"),
@@ -7685,6 +7700,8 @@ func F() {
             (HelperName::IterSlice, "iterSlice"),
             (HelperName::IterRange, "iterRange"),
             (HelperName::IterInclusive, "iterInclusive"),
+            (HelperName::IterRangeOf, "iterRangeOf"),
+            (HelperName::IterInclusiveOf, "iterInclusiveOf"),
             (HelperName::IterFrom, "iterFrom"),
             (HelperName::IterRunesFrom, "iterRunesFrom"),
             (HelperName::MapIter, "mapIter"),

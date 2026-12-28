@@ -415,6 +415,8 @@ names_of_go!(
         IterSlice "iterSlice",
         IterRange "iterRange",
         IterInclusive "iterInclusive",
+        IterRangeOf "iterRangeOf",
+        IterInclusiveOf "iterInclusiveOf",
         IterFrom "iterFrom",
         IterRunesFrom "iterRunesFrom",
         IterChars "iterChars",
@@ -484,6 +486,8 @@ impl HelperName {
             | HelperName::ProductIter
             | HelperName::IterRange
             | HelperName::IterInclusive
+            | HelperName::IterRangeOf
+            | HelperName::IterInclusiveOf
             | HelperName::IterFrom
             | HelperName::DebugInteger => true,
             HelperName::StrictAnd
@@ -725,6 +729,8 @@ impl HelperName {
                 HelperName::FormatFloat,
                 HelperName::FormatDecimals,
             ],
+            HelperName::IterRangeOf => &[HelperName::IterRange],
+            HelperName::IterInclusiveOf => &[HelperName::IterInclusive],
             HelperName::ZipIndexed => &[HelperName::LenOf],
             HelperName::RevIter => &[HelperName::NextBack],
             HelperName::RpositionIter => &[HelperName::LenOf, HelperName::NextBack],

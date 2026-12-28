@@ -6,9 +6,10 @@ use crate::program::{Counted, Expr, Kind, Storage, StoredField};
 use crate::resolve::at_end::AtEnd;
 use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::postponed::{Postponed, WithinEnds};
+use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unending::{Start, Unending};
-use crate::resolve::unknowns::{Asking, Inferred, Origin, Unknown, Value, Way};
+use crate::resolve::unknowns::{Asking, Inferred, Slot, Unknown, Value, Way};
 use crate::syntax;
 
 pub(super) fn end_of_range(kind: RangeKind, field: &str) -> Option<&'static str> {
@@ -30,12 +31,41 @@ pub(super) fn field_of_range(range: OpenExpr, field: &str, ty: Inferred) -> Open
     Expr { ty, kind }
 }
 
+pub(super) fn is_of_value(method: &str) -> bool {
+    matches!(method, "clone" | "to_owned")
+}
+
+fn asks_in_place(method: &str) -> bool {
+    matches!(
+        method,
+        "next"
+            | "next_back"
+            | "nth"
+            | "nth_back"
+            | "by_ref"
+            | "any"
+            | "all"
+            | "find"
+            | "find_map"
+            | "position"
+            | "rfind"
+            | "rposition"
+    )
+}
+
+fn asked_in_place(line: usize, name: &str) -> Error {
+    let construct = "range asked in place";
+    let name = name.to_string();
+    let reason = Reason::Meaning { construct, name };
+    Error { line, reason }
+}
+
 impl Inference<'_> {
     fn counted_by(
         &mut self,
         line: usize,
         ty: Inferred,
-        operator: String,
+        operator: &'static str,
     ) -> Result<Counted<Unknown>, Error> {
         let construct = match self.unknowns.behind(ty) {
             (0, Value::Integer(integer)) => {
@@ -46,7 +76,7 @@ impl Inference<'_> {
             (_, Value::Open(_)) => "range without a known type",
             _ => "range without integers or chars",
         };
-        let name = operator;
+        let name = operator.to_string();
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
     }
@@ -87,7 +117,11 @@ impl Inference<'_> {
     ) -> Result<(Counted<Unknown>, [OpenExpr; 2]), Error> {
         let (first, last) = (self.expr(start, None)?, self.expr(end, None)?);
         self.coerce(end.line, last.ty, first.ty)?;
-        let of = self.counted_by(start.line, first.ty, limit.to_string())?;
+        let kind = match limit {
+            Limit::Excluded => RangeKind::Excluded,
+            Limit::Included => RangeKind::Included,
+        };
+        let of = self.counted_by(start.line, first.ty, kind.operator())?;
         Ok((of, [first, last]))
     }
 
@@ -117,37 +151,76 @@ impl Inference<'_> {
     }
 
     pub(super) fn source(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
-        let syntax::Kind::Range(cut) = &source.kind else {
-            return self.expr(source, None);
+        let line = match &source.kind {
+            syntax::Kind::Range(Cut::From(start) | Cut::Between([start, _], _)) => start.line,
+            _ => source.line,
         };
-        let line = source.line;
-        let (of, cut, asking) = match cut {
-            Cut::From(start) => {
-                let first = self.expr(start, None)?;
-                let of = self.counted_by(start.line, first.ty, cut.operator())?;
-                let origin = Origin { line, of: ".." };
-                let ty = self.unknowns.slot(origin, Some(first.ty));
-                let asking = Asking {
-                    from_end: FromEnd::Never,
-                    unending: Unending::from(Start::of(&first.kind, ty)),
-                    ..Asking::from(Way::Ranged).each_end(AtEnd::mapped)
-                };
-                (of, Cut::From(first), asking)
-            }
-            Cut::Between([start, end], limit) => {
-                let (of, ends) = self.counted((start, *limit, end))?;
-                let way = match (of, limit) {
-                    (Counted::Integers(_), Limit::Excluded) => Way::ByIndex,
-                    (Counted::Integers(_), Limit::Included) | (Counted::Chars, _) => Way::Ranged,
-                };
-                (of, Cut::Between(ends, *limit), way.into())
-            }
+        let value = self.expr(source, None)?;
+        match self.unknowns.behind(value.ty) {
+            (0, Value::Range(kind, end)) => self.numbers_of(line, value, (kind, end)),
+            (_, Value::Range(..)) if self.is_mutable(value.ty) => Err(asked_in_place(line, "&mut")),
+            _ => Ok(value),
+        }
+    }
+
+    fn numbers_of(
+        &mut self,
+        line: usize,
+        range: OpenExpr,
+        (kind, end): (RangeKind, Slot),
+    ) -> Result<OpenExpr, Error> {
+        let ty = Inferred::Value(Value::Open(end));
+        let of = self.counted_by(line, ty, kind.operator())?;
+        let way = |limit| match (of, limit) {
+            (Counted::Integers(_), Limit::Excluded) => Way::ByIndex,
+            (Counted::Integers(_), Limit::Included) | (Counted::Chars, _) => Way::Ranged,
         };
-        let (Cut::From(start) | Cut::Between([start, _], _)) = &cut;
-        let ty = self.unknowns.iterator(line, start.ty, &[], asking);
-        let cut = cut.map(Box::new);
-        let kind = Kind::Counted { of, cut };
+        let from = |start: Box<OpenExpr>| {
+            let asking = Asking {
+                from_end: FromEnd::Never,
+                unending: Unending::from(Start::of(&start.kind, end)),
+                ..Asking::from(Way::Ranged).each_end(AtEnd::mapped)
+            };
+            let cut = Cut::From(start);
+            (Kind::Counted { of, cut }, asking)
+        };
+        let value = |limit, range| (Kind::Ranged(limit, Box::new(range)), way(limit).into());
+        let written = range.ty;
+        let (kind, asking) = match (range.kind, kind) {
+            (Kind::Range(Cut::From(start)), _) => from(start),
+            (Kind::Range(Cut::Between(ends, limit)), _) => {
+                let cut = Cut::Between(ends, limit);
+                (Kind::Counted { of, cut }, way(limit).into())
+            }
+            (kind, RangeKind::From) => {
+                let range = Expr { ty: written, kind };
+                from(Box::new(field_of_range(range, START, ty)))
+            }
+            (kind, RangeKind::Excluded) => value(Limit::Excluded, Expr { ty: written, kind }),
+            (kind, RangeKind::Included) => value(Limit::Included, Expr { ty: written, kind }),
+        };
+        let ty = self.unknowns.iterator(line, ty, &[], asking);
         Ok(Expr { ty, kind })
+    }
+
+    pub(super) fn numbers_asked(
+        &mut self,
+        (line, name): (usize, &str),
+        (range, layers): (OpenExpr, &[Inferred]),
+        of: (RangeKind, Slot),
+    ) -> Result<OpenExpr, Error> {
+        let mut references = layers.iter();
+        let is_lent = references.any(|layer| matches!(layer, Inferred::MutableReference(_)));
+        if is_lent || (asks_in_place(name) && !is_temporary(&range)) {
+            return Err(asked_in_place(line, name));
+        }
+        if !layers.is_empty() {
+            let construct = "method of a reference or a Box";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
+        self.numbers_of(line, range, of)
     }
 }
 
@@ -473,14 +546,136 @@ mod tests {
     }
 
     #[test]
+    fn when_numbers_of_with_value_then_returns_the_way_of_the_range_that_made_it() {
+        let on_the_left = "closure on the left side of a zip over";
+        let cases = [
+            ("Range", "u8", false),
+            ("Range", "u64", false),
+            ("Range", "char", true),
+            ("RangeInclusive", "u8", true),
+            ("RangeInclusive", "char", true),
+            ("RangeFrom", "u8", false),
+        ];
+        let values = [
+            "r",
+            "s.r",
+            "t.1",
+            "g(r)",
+            "r.clone()",
+            "if d { r } else { s.r }",
+        ];
+        for (range, ty, is_refused) in cases {
+            for value in values {
+                let source = format!(
+                    "use std::ops::{range}; struct S {{ r: {range}<{ty}> }}
+                    fn g(r: {range}<{ty}>) -> {range}<{ty}> {{ r }}
+                    fn f(v: &[u8], d: bool, r: {range}<{ty}>, s: S, t: (u8, {range}<{ty}>)) {{
+                    v.iter().map(|x| x).zip({value}); }}"
+                );
+                let expected = is_refused.then(|| {
+                    let (construct, name) = (on_the_left, "range".to_string());
+                    let reason = Reason::Meaning { construct, name };
+                    Error { line: 4, reason }
+                });
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), expected, "{value} of {range}<{ty}>");
+            }
+        }
+    }
+
+    #[test]
+    fn when_numbers_of_with_value_without_an_end_then_returns_error_for_every_start() {
+        let source = "fn f(v: &[u8]) { let r = 0u64..;\nr.zip(v).count(); }";
+        let written = "fn f(v: &[u8]) {\n(0u64..).zip(v).count(); }";
+        let construct = "range without an end in a zip that is asked one time less by";
+        let name = "count".to_string();
+        let reason = Reason::Meaning { construct, name };
+        let refused = Some(Error { line: 2, reason });
+        for (source, expected) in [(source, refused), (written, None)] {
+            let found = resolve(&parse(0, source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_asked_with_a_range_that_stays_then_returns_its_method_with_its_line() {
+        let in_place = "range asked in place";
+        let around = "method of a reference or a Box";
+        let cases = [
+            ("let mut r = 0..a;\nr.next();", in_place, "next"),
+            ("let mut r = 0..a;\nr.next_back();", in_place, "next_back"),
+            ("let mut r = 0..a;\nr.nth(1);", in_place, "nth"),
+            ("let mut r = 0..a;\nr.nth_back(1);", in_place, "nth_back"),
+            ("let mut r = 0..a;\nr.by_ref();", in_place, "by_ref"),
+            ("let mut r = 0..a;\nr.any(|x| x == 1);", in_place, "any"),
+            ("let mut r = 0..a;\nr.all(|x| x == 1);", in_place, "all"),
+            ("let mut r = 0..a;\nr.find(|x| *x == 1);", in_place, "find"),
+            (
+                "let mut r = 0..a;\nr.find_map(|x| Some(x));",
+                in_place,
+                "find_map",
+            ),
+            (
+                "let mut r = 0..a;\nr.position(|x| x == 1);",
+                in_place,
+                "position",
+            ),
+            (
+                "let mut r = 0..a;\nr.rfind(|x| *x == 1);",
+                in_place,
+                "rfind",
+            ),
+            (
+                "let mut r = 0..a;\nr.rposition(|x| x == 1);",
+                in_place,
+                "rposition",
+            ),
+            ("b.0\n.next();", in_place, "next"),
+            ("c\n.next();", in_place, "next"),
+            ("c\n.map(|x| x);", in_place, "map"),
+            ("d\n.next();", in_place, "next"),
+            ("d\n.count();", around, "count"),
+            ("for i in\nc {}", in_place, "&mut"),
+            ("let mut r = 0..a; for i in\n&mut r {}", in_place, "&mut"),
+            ("(0..a).zip(\nc);", in_place, "&mut"),
+            ("(0..a).chain(\nc);", in_place, "&mut"),
+            ("let mut v = vec![a]; v.extend(\nc);", in_place, "&mut"),
+        ];
+        for (body, construct, name) in cases {
+            let source = format!(
+                "use std::ops::Range; fn f(a: u8, mut b: (Range<u8>, u8), c: &mut Range<u8>, mut d: Box<Range<u8>>) {{ {body} }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_asked_with_a_range_that_nothing_keeps_then_returns_program() {
+        for value in ["g(r)", "r.clone()", "(0..a)", "Some(r).unwrap()"] {
+            for method in ["next()", "any(|x| x == 1)", "sum::<u8>()"] {
+                let source = format!(
+                    "use std::ops::Range; fn g(r: Range<u8>) -> Range<u8> {{ r }} fn f(a: u8, r: Range<u8>) {{ {value}.{method}; }}"
+                );
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), None, "{value}.{method}");
+            }
+        }
+    }
+
+    #[test]
     fn when_source_with_what_chains_do_not_do_then_returns_its_name_with_its_line() {
         for (range, method) in [
             ("(0..=a)", "is_empty()"),
             ("(0..a)", "len()"),
-            ("(0..a)", "clone()"),
             ("(0..a)", "step_by(2)"),
+            ("r", "step_by(2)"),
+            ("r", "clone(2)"),
+            ("r.clone()", "by_ref()"),
         ] {
-            let source = format!("fn f(a: u8) {{ {range}\n.{method}; }}");
+            let source = format!("fn f(a: u8, r: std::ops::Range<u8>) {{ {range}\n.{method}; }}");
             let construct = "method of a range";
             let name = method.split('(').next().unwrap().to_string();
             let reason = Reason::Meaning { construct, name };

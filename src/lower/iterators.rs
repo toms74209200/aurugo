@@ -25,17 +25,33 @@ impl Lowering<'_, '_> {
                 let has_surrogates = may_reach_surrogates(&ends[0], &ends[1]);
                 let numbers = self.helped(helper, None, ends.into());
                 match has_surrogates {
-                    true => {
-                        let is_char = go::UnicodeFunction::IsValid;
-                        self.support.packages.insert(is_char.package());
-                        let arguments = vec![numbers, go::Expr::Unicode(is_char)];
-                        self.helped(HelperName::FilterIter, None, arguments)
-                    }
+                    true => self.only_chars(numbers),
                     false => numbers,
                 }
             }
         };
         Lifted { before, value }
+    }
+
+    pub(super) fn numbers_of(&mut self, limit: Limit, range: &Expr<Type>) -> Lifted {
+        let Lifted { before, value } = self.value(range);
+        let helper = match limit {
+            Limit::Excluded => HelperName::IterRangeOf,
+            Limit::Included => HelperName::IterInclusiveOf,
+        };
+        let numbers = self.helped(helper, None, vec![value]);
+        let value = match &range.ty {
+            Type::Range(_, end) if **end == Type::Char => self.only_chars(numbers),
+            _ => numbers,
+        };
+        Lifted { before, value }
+    }
+
+    fn only_chars(&mut self, runes: go::Expr) -> go::Expr {
+        let is_char = go::UnicodeFunction::IsValid;
+        self.support.packages.insert(is_char.package());
+        let arguments = vec![runes, go::Expr::Unicode(is_char)];
+        self.helped(HelperName::FilterIter, None, arguments)
     }
 
     fn numbers_from(&mut self, of: Counted<Integer>, start: &Expr<Type>) -> Lifted {
@@ -575,6 +591,52 @@ mod tests {
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
             assert_eq!(found.join(" "), format!("return {expected}"), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_of_with_value_then_returns_an_iterator_over_a_copy() {
+        let cases = [
+            ("r.count()", "return countIter(iterRangeOf(r))"),
+            (
+                "r.clone().rev().count()",
+                "return countIter(revIter(iterRangeOf(r)))",
+            ),
+            ("r.into_iter().count()", "return countIter(iterRangeOf(r))"),
+            ("i.count()", "return countIter(iterInclusiveOf(i))"),
+            ("s.count()", "return countIter(iterFrom(s.Start))"),
+            ("t.count()", "return countIter(iterRunesFrom(t.Start))"),
+            (
+                "c.count()",
+                "return countIter(filterIter(iterRangeOf(c), utf8.ValidRune))",
+            ),
+            (
+                "(1..n).clone().count()",
+                "return countIter(iterRangeOf(Range[uint8]{Start: 1, End: n}))",
+            ),
+            ("g(s).count()", "return countIter(iterFrom(G(s).Start))"),
+            (
+                "{ let mut r = r; let a = r.clone().map(|a| a); r = 1..2; a.count() }",
+                "var r2 Range[uint8] = r var a Iterator[uint8] = mapIter(iterRangeOf(r2), func(a uint8) uint8 { return a }) r2 = Range[uint8]{Start: 1, End: 2} return countIter(a)",
+            ),
+            (
+                "{ for a in r { g(a..); } 1 }",
+                "for a := range valuesOf(iterRangeOf(r)) { G(RangeFrom[uint8]{Start: a}) } return 1",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::ops::{{Range, RangeFrom, RangeInclusive}}; fn g(s: RangeFrom<u8>) -> RangeFrom<u8> {{ s }}
+                fn f(n: u8, r: Range<u8>, i: RangeInclusive<u8>, s: RangeFrom<u8>, t: RangeFrom<char>, c: Range<char>) -> usize {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            assert_eq!(found.join(" "), expected, "{body}");
         }
     }
 

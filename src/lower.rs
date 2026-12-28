@@ -738,7 +738,8 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Field {
             receiver: operand, ..
         }
-        | Kind::Iterated(_, operand) => form(operand),
+        | Kind::Iterated(_, operand)
+        | Kind::Ranged(_, operand) => form(operand),
         Kind::Consumed { iterator, consumer } => {
             let forms = consumer.arguments().iter().map(|argument| form(argument));
             forms.fold(form(iterator), Form::max)
@@ -1570,6 +1571,7 @@ impl Lowering<'_, '_> {
                 let value = go::Expr::Struct { item, fields };
                 Lifted { before, value }
             }
+            Kind::Ranged(limit, range) => self.numbers_of(*limit, range),
             Kind::Counted { of, cut } => self.numbers(*of, cut),
             Kind::Within { cut, value } => self.within(cut, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),

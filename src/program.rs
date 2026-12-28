@@ -946,6 +946,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Arguments,
     Iterated(Walk, Box<Expr<T, I>>),
     Range(Cut<Box<Expr<T, I>>>),
+    Ranged(Limit, Box<Expr<T, I>>),
     Counted {
         of: Counted<I>,
         cut: Cut<Box<Expr<T, I>>>,
@@ -2156,7 +2157,8 @@ impl<T, I> Expr<T, I> {
                 receiver: operand, ..
             }
             | Kind::Try { operand, .. }
-            | Kind::Iterated(_, operand) => operand.fold(found, add),
+            | Kind::Iterated(_, operand)
+            | Kind::Ranged(_, operand) => operand.fold(found, add),
             Kind::Consumed { iterator, consumer } => {
                 let arguments = consumer.arguments().iter();
                 arguments.fold(iterator.fold(found, add), |found, argument| {
@@ -2462,6 +2464,9 @@ impl<T, I> Expr<T, I> {
             Kind::Arguments => Kind::Arguments,
             Kind::Iterated(walk, source) => {
                 Kind::Iterated(walk, Box::new(source.map(ty, integer, read)))
+            }
+            Kind::Ranged(limit, range) => {
+                Kind::Ranged(limit, Box::new(range.map(ty, integer, read)))
             }
             Kind::Range(cut) => Kind::Range(cut.map(|end| Box::new(end.map(ty, integer, read)))),
             Kind::Counted { of, cut } => Kind::Counted {

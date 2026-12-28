@@ -275,7 +275,9 @@ impl Inference<'_> {
                 .into());
             }
             ("rev", [], []) => return Ok((*iterator).into()),
-            ("into_iter", [], []) if let Kind::Counted { .. } = iterator.kind => {
+            ("into_iter", [], [])
+                if let Kind::Counted { .. } | Kind::Ranged(..) = iterator.kind =>
+            {
                 return Ok((*iterator).into());
             }
             ("enumerate", [], []) => {
@@ -540,7 +542,7 @@ impl Inference<'_> {
             }
             _ => {
                 let construct = match iterator.kind {
-                    Kind::Counted { .. } => "method of a range",
+                    Kind::Counted { .. } | Kind::Ranged(..) => "method of a range",
                     _ => "method of an iterator",
                 };
                 let name = name.to_string();
