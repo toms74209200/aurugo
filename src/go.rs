@@ -3820,7 +3820,7 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
                 r#"[K comparable, V any](debugKey func(key K, f debugFormat) string, debug func(value V, f debugFormat) string) func(values map[K]V, f debugFormat) string {
 	return func(values map[K]V, f debugFormat) string {
 		var parts []string
-		for key, value := range values {
+		for key, value := range inOrder(values) {
 			parts = append(parts, debugKey(key, f)+": "+debug(value, f))
 		}
 		return f.joined("{", parts, "}")
@@ -3914,7 +3914,7 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 		if len(a) != len(b) {
 			return false
 		}
-		for key, value := range a {
+		for key, value := range inOrder(a) {
 			if other, found := b[key]; !found || !equal(value, other) {
 				return false
 			}
@@ -5078,7 +5078,7 @@ func (it *untilErrIter[T, E]) Next() Option[T] {
                 r#"[K comparable, V any](clone func(value V) V) func(values map[K]V) map[K]V {
 	return func(values map[K]V) map[K]V {
 		cloned := make(map[K]V, len(values))
-		for key, value := range values {
+		for key, value := range inOrder(values) {
 			cloned[key] = clone(value)
 		}
 		return cloned
