@@ -1203,37 +1203,34 @@ impl<'a> Inference<'a> {
                 let line_of_value = value.line;
                 let changes_before = self.changes.len();
                 let (_, value) = self.calculated(line, written, (*operator, ty), value)?;
-                let still_behind = match place.root {
-                    Root::Itself(_) => Ok(()),
-                    Root::Behind(local) => {
-                        let construct = "value that replaces the reference";
-                        self.still_behind((line_of_value, construct), local, changes_before)
-                    }
-                };
-                self.changes.push(place.root);
-                let types = [ty, value.ty].map(|ty| self.unknowns.found(ty));
-                let (statements, value) = match types {
-                    [Inferred::Value(Value::String), _]
-                    | [
+                let [of_place, of_value] = [ty, value.ty].map(|ty| self.unknowns.found(ty));
+                let (statements, value) = match (of_place, of_value) {
+                    (Inferred::Value(Value::String), _)
+                    | (
                         _,
-                        Inferred::Reference(_) | Inferred::Value(Value::Parameter(_)),
-                    ] => {
-                        still_behind?;
-                        (before, value)
-                    }
-                    [_, Inferred::Value(Value::Open(_))] => {
-                        still_behind?;
-                        if !before.is_empty() && !matches!(value.kind, Kind::Local(_)) {
-                            let line = line_of_value;
-                            let construct = "value without a known type for";
-                            let name = written.to_string();
-                            let reason = Reason::Meaning { construct, name };
-                            return Err(Error { line, reason });
+                        Inferred::Reference(_)
+                        | Inferred::Value(Value::Parameter(_) | Value::Open(_)),
+                    ) => {
+                        if let Root::Behind(local) = place.root {
+                            let construct = "value that replaces the reference";
+                            self.still_behind((line_of_value, construct), local, changes_before)?;
                         }
-                        self.value_first(before, value)
+                        let is_open = matches!(of_value, Inferred::Value(Value::Open(_)));
+                        match value.kind {
+                            Kind::Local(_) if is_open => self.value_first(before, value),
+                            _ if is_open && !before.is_empty() => {
+                                let line = line_of_value;
+                                let construct = "value without a known type for";
+                                let name = written.to_string();
+                                let reason = Reason::Meaning { construct, name };
+                                return Err(Error { line, reason });
+                            }
+                            _ => (before, value),
+                        }
                     }
                     _ => self.value_first(before, value),
                 };
+                self.changes.push(place.root);
                 let operator = *operator;
                 let calculate = Statement::Calculate {
                     place,
