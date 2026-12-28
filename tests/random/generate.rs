@@ -606,6 +606,9 @@ fn shortened(mut span: Range<u8>, by: u8) -> Range<u8> {
 fn part_of<T>(items: &[T], places: Range<usize>) -> &[T] {
     &items[places]
 }
+fn places_of(from: usize, to: usize) -> Range<usize> {
+    from..to
+}
 fn applied<T, U>(value: T, change: impl Fn(T) -> U) -> U {
     change(value)
 }
@@ -5717,7 +5720,8 @@ impl Generator {
             ninth,
         ] = values;
         let steps = (0..4 + self.below(6)).map(|_| {
-            let step = match self.below(5) {
+            let step = match self.below(7) {
+                5 | 6 => self.step_of_missing_parts(element),
                 0 => self.step_of_parts_of_texts(),
                 1 | 2 => self.step_of_mutable_parts(element),
                 _ => self.step_of_parts(element),
@@ -5928,6 +5932,86 @@ impl Generator {
             ),
         };
         format!("let size = text.len(); {step}")
+    }
+
+    fn range_that_may_miss(&mut self) -> String {
+        let [low, high] = [(); 2].map(|()| {
+            let end = match self.below(30) {
+                0 => "usize::MAX".to_string(),
+                1 => "start as usize".to_string(),
+                2 | 3 => "len".to_string(),
+                _ => self.below(5).to_string(),
+            };
+            self.traced_usize(&end)
+        });
+        match self.below(9) {
+            0 => "..".to_string(),
+            1 => format!("{low}.."),
+            2 => format!("..{high}"),
+            3 => format!("..={high}"),
+            4 | 5 => format!("{low}..={high}"),
+            6 => format!("places_of({low}, {high})"),
+            _ => format!("{low}..{high}"),
+        }
+    }
+
+    fn step_of_missing_parts(&mut self, element: Element) -> String {
+        let row = format!("rows[{}]", self.below(2));
+        let places = self.shuffled(&["first", "second", row.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        let text = self.one_of(&["text", "wide", "\"aé\"", "wide[1..]"]);
+        let [range, more, last] = [(); 3].map(|()| self.range_that_may_miss());
+        let [low, high] = [(); 2].map(|()| self.below(4));
+        let value = self.element_of_vector(element);
+        self.calls += 1;
+        let call = self.calls;
+        let step = match self.below(14) {
+            0 => format!("trace_owned({call}, format!(\"{{:?}}\", {place}.get({range})));"),
+            1 | 2 => format!(
+                "trace_owned({call}, format!(\"{{:?}} {{:?}}\", {text}.get({range}), wide.get({more})));"
+            ),
+            3 => format!(
+                "if let Some(part) = {place}.get({range}) {{ trace_usize({call}, part.len()); }} \
+                 else if let Some(part) = {text}.get({more}) {{ trace_owned({call}, part.to_string()); }}"
+            ),
+            4 => format!("trace_bool({call}, {place}.get({range}) == {other}.get({more}));"),
+            5 => format!(
+                "trace_owned({call}, format!(\"{{:?}} {{}}\", {place}.get({range}).unwrap_or(&{other}[..]), \
+                 {text}.get({more}).unwrap_or(\"none\")));"
+            ),
+            6 => format!(
+                "let kept = {place}.get({range}).map(|part| part.to_vec()); {place}.push({value}); \
+                 {place}.truncate(6); trace_owned({call}, format!(\"{{kept:?}}\"));"
+            ),
+            7 => format!(
+                "trace_usize({call}, match {text}.get({range}) {{ Some(\"\") => 7, Some(\"a\" | \"é\") => 8, \
+                 Some(part) => part.len(), None => 9 }});"
+            ),
+            8 => format!(
+                "let held = {low}..{high}; trace_owned({call}, format!(\"{{:?}} {{:?}} {{:?}}\", \
+                 {text}.get(held.clone()), {place}.get(held.clone()), held));"
+            ),
+            9 => format!(
+                "let held = {low}..={high}; trace_owned({call}, format!(\"{{:?}} {{:?}}\", \
+                 {place}.get(held.clone()), {text}.get(held)));"
+            ),
+            10 => format!(
+                "let mut at = {low}; while let Some(pair) = {place}.get(at..at + 2) {{ \
+                 trace_owned({call}, format!(\"{{pair:?}}\")); at += 1; }}"
+            ),
+            11 => format!(
+                "let found = {place}.get({range}).and_then(|part| part.get({more})).and_then(|part| part.get({last})); \
+                 trace_owned({call}, format!(\"{{:?}} {{}}\", found, found.is_some()));"
+            ),
+            12 => format!(
+                "let sizes = |part: std::ops::Range<usize>| {text}.get(part).map(|part| part.len()); \
+                 trace_owned({call}, format!(\"{{:?}} {{:?}}\", sizes({low}..{high}), sizes({high}..{low})));"
+            ),
+            _ => format!(
+                "trace_owned({call}, format!(\"{{:?}}\", rows.get({range}).map(|part| part.len())));"
+            ),
+        };
+        format!("let len = {place}.len(); let wide = \"é€😀a\"; {step}")
     }
 
     fn matched_with_constants(&mut self) -> String {
