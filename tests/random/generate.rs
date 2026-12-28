@@ -1452,6 +1452,10 @@ impl Joined {
     }
 
     fn skipped_by_nth(self, count: &str) -> Self {
+        self.passing_over().with(&format!(".skip({count})"))
+    }
+
+    fn passing_over(self) -> Self {
         let after = match self.after {
             AfterEnd::Shortened | AfterEnd::Goes | AfterEnd::Counted => AfterEnd::Unequal,
             _ => self.after,
@@ -1481,7 +1485,30 @@ impl Joined {
             ends: self.ends.counted(self.asked, self.runs),
             ..self
         }
-        .with(&format!(".skip({count})"))
+    }
+
+    fn spaced(self, step: &str) -> Self {
+        let is_heard = self.asked == Asked::InSteps || self.runs != Runs::Nothing;
+        let after = match (self.after, is_heard) {
+            (AfterEnd::Quiet, true) => AfterEnd::Runs,
+            (after, _) => after,
+        };
+        let ends = match (self.ends, is_heard) {
+            (Ends::CountedOnce | Ends::TakenOnce, _) => Ends::Front,
+            (Ends::Counted, true) => Ends::TakenOnce,
+            (ends, _) => ends,
+        };
+        let heard = Joined {
+            after,
+            ends,
+            ..self
+        };
+        let spaced = heard.by_nth().passing_over();
+        let asked = match spaced.asked {
+            Asked::ByIndexOfOwned | Asked::InSteps | Asked::ByLength => Asked::InSteps,
+            Asked::ByIndex => Asked::ByLength,
+        };
+        Joined { asked, ..spaced }.with(&format!(".step_by({step})"))
     }
 
     fn taken(self, count: &str) -> Self {
@@ -4911,10 +4938,13 @@ impl Generator {
 
     fn limited(&mut self, joined: Joined) -> Joined {
         let count = self.below(5).to_string();
-        let count = self.traced_usize(&count);
-        match self.below(2) {
-            0 => joined.skipped(&count),
-            _ => joined.taken(&count),
+        match self.below(5) {
+            0 | 1 => joined.skipped(&self.traced_usize(&count)),
+            2 | 3 => joined.taken(&self.traced_usize(&count)),
+            _ => {
+                let step = self.one_of(&["1", "2", "2", "3", "3", "4", "300", "start as usize"]);
+                joined.spaced(&self.traced_usize(step))
+            }
         }
     }
 
@@ -7479,11 +7509,16 @@ impl Generator {
                 self.one_of(&["", ".rev()", ".rev()"]),
             ),
         };
+        let step = self.one_of(&["1", "2", "3", "100", "127", "200", "300", "usize::MAX", "0"]);
+        let steps = match self.below(2) {
+            0 => format!(".step_by({})", self.traced_usize(step)),
+            _ => String::new(),
+        };
         let (pattern, change) = self.one_of(&[("one", ""), ("mut one", "one /= 2; ")]);
         self.calls += 1;
         let call = self.calls;
         format!(
-            "{{ let mut turns = 0; for {pattern} in {range}{reversed} {{ \
+            "{{ let mut turns = 0; for {pattern} in {range}{reversed}{steps} {{ \
              turns += 1; if turns > 5 {{ break; }} {change}trace_{name}({call}, one); \
              if turns == 2 {{ continue; }} trace_{name}({call}, one / 2); }} }}"
         )
