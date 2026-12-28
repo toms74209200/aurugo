@@ -172,24 +172,11 @@ impl Inference<'_> {
         Err(Error { line, reason })
     }
 
-    pub(super) fn range_value(
-        &mut self,
-        cut: &Cut<Box<syntax::Expr>>,
-        expected: Option<Inferred>,
-    ) -> Result<OpenExpr, Error> {
+    pub(super) fn range_value(&mut self, cut: &Cut<Box<syntax::Expr>>) -> Result<OpenExpr, Error> {
         let kind = cut.kind();
-        let expected = expected.and_then(|ty| match self.unknowns.found(ty) {
-            Inferred::Value(Value::Range(found, end)) if found == kind => {
-                Some(Inferred::Value(Value::Open(end)))
-            }
-            _ => None,
-        });
         let (Cut::From(start) | Cut::Between([start, _], _)) = cut;
         let line = start.line;
-        let start = match expected {
-            Some(ty) => self.typed(start, ty)?,
-            None => self.expr(start, None)?,
-        };
+        let start = self.expr(start, None)?;
         let (
             0,
             Value::Integer(_)

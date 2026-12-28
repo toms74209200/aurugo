@@ -2291,7 +2291,7 @@ impl<'a> Inference<'a> {
                 };
                 Ok(Expr { ty: bool, kind })
             }
-            syntax::Kind::Range(cut) => self.range_value(cut, expected),
+            syntax::Kind::Range(cut) => self.range_value(cut),
             syntax::Kind::Path { path, fields }
                 if self.called_local(path, fields).is_none()
                     && self.called_function(path, fields).is_none() =>
