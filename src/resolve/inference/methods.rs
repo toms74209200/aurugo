@@ -13,6 +13,7 @@ use crate::program::{
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
+use crate::resolve::inference::parts::Searched;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::ranges::MethodOfRange;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
@@ -306,6 +307,13 @@ impl<'a> Inference<'a> {
                     value: Expr { ty, kind },
                 };
                 return Ok(change.into());
+            }
+            (Value::Vec(element) | Value::Slice(element), "get", [sought]) => {
+                let searched = Searched::Elements(element);
+                return self.found_at(line, (receiver, searched), sought);
+            }
+            (Value::String | Value::Str, "get", [sought]) => {
+                return self.found_at(line, (receiver, Searched::Text), sought);
             }
             (Value::Vec(_) | Value::HashMap(..) | Value::String, "clear", []) => {
                 let ty = receiver.ty;

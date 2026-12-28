@@ -4,7 +4,7 @@ use crate::lower::chars::to_ascii;
 use crate::lower::{Lifted, Lowering, ty};
 use crate::method::Method;
 use crate::names::{HelperName, Package};
-use crate::primitive::{Derived, Equality, Integer, Operator, Sign};
+use crate::primitive::{Derived, Equality, Integer, Limit, Operator, PartOf, Sign};
 use crate::program::{Expr, Type};
 
 pub(super) type Argument<'a> = (&'a Type, go::Expr);
@@ -87,15 +87,33 @@ impl Lowering<'_, '_> {
                         return Lifted { before, value };
                     }
                     reading::With::Element => HelperName::GetElement,
+                    reading::With::PartFrom(PartOf::Elements) => HelperName::GetSliceFrom,
+                    reading::With::PartFrom(PartOf::Text) => HelperName::GetTextFrom,
                     reading::With::Value => HelperName::GetValue,
                     reading::With::HasKey => HelperName::HasKey,
                 };
                 let value = self.helped(helper, None, vec![receiver, argument]);
                 Lifted { before, value }
             }
-            Reading::WithTwo(reading::WithTwo::ReplacedText(by), [sought, with]) => {
-                let (before, operands) = self.operands([receiver, sought, with]);
-                let value = self.replaced_text(by, operands);
+            Reading::WithTwo(method, [first, second]) => {
+                let (before, operands) = self.operands([receiver, first, second]);
+                let helper = match method {
+                    reading::WithTwo::ReplacedText(by) => {
+                        let value = self.replaced_text(by, operands);
+                        return Lifted { before, value };
+                    }
+                    reading::WithTwo::Part(PartOf::Elements, Limit::Excluded) => {
+                        HelperName::GetSliceOf
+                    }
+                    reading::WithTwo::Part(PartOf::Elements, Limit::Included) => {
+                        HelperName::GetSliceThrough
+                    }
+                    reading::WithTwo::Part(PartOf::Text, Limit::Excluded) => HelperName::GetTextOf,
+                    reading::WithTwo::Part(PartOf::Text, Limit::Included) => {
+                        HelperName::GetTextThrough
+                    }
+                };
+                let value = self.helped(helper, None, operands);
                 Lifted { before, value }
             }
         }

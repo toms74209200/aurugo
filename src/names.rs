@@ -328,6 +328,12 @@ names_of_go!(
         SplitFunc "splitFunc",
         IsAnyOf "isAnyOf",
         GetElement "getElement",
+        GetSliceFrom "getSliceFrom",
+        GetSliceOf "getSliceOf",
+        GetSliceThrough "getSliceThrough",
+        GetTextFrom "getTextFrom",
+        GetTextOf "getTextOf",
+        GetTextThrough "getTextThrough",
         LastElement "lastElement",
         ContainsElement "containsElement",
         JoinSlices "joinSlices",
@@ -579,6 +585,12 @@ impl HelperName {
             | HelperName::SplitFunc
             | HelperName::IsAnyOf
             | HelperName::GetElement
+            | HelperName::GetSliceFrom
+            | HelperName::GetSliceOf
+            | HelperName::GetSliceThrough
+            | HelperName::GetTextFrom
+            | HelperName::GetTextOf
+            | HelperName::GetTextThrough
             | HelperName::LastElement
             | HelperName::ContainsElement
             | HelperName::JoinSlices
@@ -775,6 +787,9 @@ impl HelperName {
             HelperName::TextOf => &[HelperName::CheckEdge],
             HelperName::TextThrough => &[HelperName::CheckEdge, HelperName::TextOf],
             HelperName::CheckEdge => &[HelperName::DebugChar],
+            HelperName::GetSliceFrom | HelperName::GetSliceThrough => &[HelperName::GetSliceOf],
+            HelperName::GetTextFrom | HelperName::GetTextThrough => &[HelperName::GetTextOf],
+            HelperName::GetTextOf => &[HelperName::IsCharBoundary],
             HelperName::RemoveChar => &[HelperName::TextFrom],
             HelperName::InsertText => &[HelperName::IsCharBoundary],
             HelperName::TruncateText => &[HelperName::IsCharBoundary],
@@ -854,6 +869,7 @@ impl HelperName {
             | HelperName::SliceFrom
             | HelperName::SliceOf
             | HelperName::GetElement
+            | HelperName::GetSliceOf
             | HelperName::LastElement
             | HelperName::ContainsElement
             | HelperName::JoinSlices

@@ -51,10 +51,6 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
             let method = Reading::With(reading::With::Contains, Parameter::Sought);
             Called::Reading(method, Returned::Bool)
         }
-        "get" => {
-            let method = Reading::With(reading::With::Element, Parameter::Index);
-            Called::Reading(method, Returned::OptionOfReference)
-        }
         "push" => return changed(changing::With::Push, Parameter::Element),
         "insert" => {
             let parameters = [Parameter::Index, Parameter::Element];

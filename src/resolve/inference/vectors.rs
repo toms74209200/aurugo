@@ -165,18 +165,7 @@ impl Inference<'_> {
             ty: open,
         };
         let (argument, expected) = match (parameter, &argument.kind) {
-            (Parameter::Index, _) => {
-                let usize = Inferred::Value(Value::USIZE);
-                let index = self.expr(argument, Some(usize))?;
-                if let (0, Value::Range(kind, _)) = self.unknowns.behind(index.ty) {
-                    let construct = "range as the argument of a method";
-                    let name = kind.operator().to_string();
-                    let reason = Reason::Meaning { construct, name };
-                    return Err(Error { line, reason });
-                }
-                self.coerce(line, index.ty, usize)?;
-                return Ok(Box::new(index));
-            }
+            (Parameter::Index, _) => (argument, Inferred::Value(Value::USIZE)),
             (Parameter::Element, _) => (argument, open),
             (Parameter::Sought, kind) => {
                 self.obligations.push(required(Derived::Equality));
@@ -401,12 +390,6 @@ mod tests {
             ("s\n.append(&mut v);", of_slice, "append"),
             ("s\n.retain(|x| true);", of_slice, "retain"),
             ("v.clone()\n.extend(&v);", target, "extend"),
-            ("v.get(\n0..1);", "range as the argument of a method", ".."),
-            (
-                "v.get(\n0..=1);",
-                "range as the argument of a method",
-                "..=",
-            ),
             ("v.clone()\n.retain(|x| true);", target, "retain"),
             ("v.extend(\nSome(1));", argument, "extend"),
             ("v.extend(\n&mut s.iter());", argument, "extend"),
