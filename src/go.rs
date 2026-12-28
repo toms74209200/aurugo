@@ -2281,6 +2281,46 @@ impl HelperName {
 	}
 }"#,
             ),
+            HelperName::ParseInt => (
+                "returns the integer that a text says in decimal, or the first reason why it says none.",
+                r#"[T integer](text string) Result[T, ParseIntError] {
+	refused := func(kind IntErrorKind) Result[T, ParseIntError] {
+		return Err[T](ParseIntError{Kind: kind})
+	}
+	if text == "" {
+		return refused(IntErrorKindEmpty)
+	}
+	var value, one T = 0, 1
+	digits, isNegative := text, false
+	switch {
+	case text[0] == '+':
+		digits = text[1:]
+	case text[0] == '-' && -one < 0:
+		digits, isNegative = text[1:], true
+	}
+	if digits == "" {
+		return refused(IntErrorKindInvalidDigit)
+	}
+	for _, c := range []byte(digits) {
+		if c < '0' || c > '9' {
+			return refused(IntErrorKindInvalidDigit)
+		}
+		tens, digit := value*10, T(c-'0')
+		isTooLarge := tens/10 != value
+		switch {
+		case isNegative && (isTooLarge || tens-digit > tens):
+			return refused(IntErrorKindNegOverflow)
+		case isNegative:
+			value = tens - digit
+		case isTooLarge || tens+digit < tens:
+			return refused(IntErrorKindPosOverflow)
+		default:
+			value = tens + digit
+		}
+	}
+	return Ok[ParseIntError](value)
+}"#,
+            ),
             HelperName::QuietNan => (
                 "returns the NaN of Rust, which has other bits than math.NaN().",
                 r#"[F float32 | float64]() F {
@@ -7981,6 +8021,7 @@ func F() {
             (HelperName::Pow, "pow"),
             (HelperName::RemEuclid, "remEuclid"),
             (HelperName::FromBool, "fromBool"),
+            (HelperName::ParseInt, "parseInt"),
             (HelperName::FromFloat, "fromFloat"),
             (HelperName::QuietNan, "quietNaN"),
             (HelperName::Abs32, "abs32"),

@@ -1,4 +1,10 @@
 use crate::names::ExportedName;
+use crate::primitive::Integer;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Parsed {
+    Integer(Integer),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ParseError {

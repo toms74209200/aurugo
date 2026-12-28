@@ -2006,6 +2006,7 @@ mod tests {
                 type_parameters: vec![],
                 functions: BTreeSet::new(),
                 defaults: vec![],
+                parsed: vec![],
                 receiver: None,
                 parameters: vec![LocalId(0)],
                 locals: vec![Local {

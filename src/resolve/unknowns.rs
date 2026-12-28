@@ -5,9 +5,11 @@ use std::rc::Rc;
 
 use crate::at_least_one::AtLeastOne;
 use crate::library::LastBy;
-use crate::parsed::ParseError;
+use crate::parsed::{ParseError, Parsed};
 use crate::primitive::{Ability, Float, Integer, RangeKind};
-use crate::program::{Constraint, Effect, ParameterId, TooManyParts, TraitId, Type, TypeId};
+use crate::program::{
+    Constraint, Effect, ParameterId, ParsedId, TooManyParts, TraitId, Type, TypeId,
+};
 use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
 use crate::resolve::from_end::{Follows, FromBothEnds, FromEnd, Order};
@@ -383,6 +385,14 @@ pub(crate) struct Unknowns<'a> {
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
     pub(crate) ranges: Vec<RangeEnds>,
+    parses: Vec<Parse>,
+    parses_into_unknown: Vec<ParsedId>,
+}
+
+struct Parse {
+    line: usize,
+    into: Slot,
+    error: Slot,
 }
 
 pub(crate) struct RangeEnds {
@@ -435,6 +445,13 @@ fn solved<N: Copy>(findings: &[Finding<N>], fallback: N) -> Vec<N> {
     })
 }
 
+fn parsed(into: &Type) -> Option<Parsed> {
+    match into {
+        Type::Integer(integer) => Some(Parsed::Integer(*integer)),
+        _ => None,
+    }
+}
+
 struct Argument<'a> {
     origin: Origin<'a>,
     ty: Option<Inferred>,
@@ -475,10 +492,12 @@ pub(crate) enum Unsolved<'a> {
     Closure(Origin<'a>),
     Iterator(Origin<'a>),
     MutableReference(Origin<'a>),
+    Parsed { line: usize, into: Rc<Type> },
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Solution {
+    pub(crate) parsed: Vec<Parsed>,
     known: Known,
     slots: Vec<Rc<Type>>,
 }
@@ -1011,7 +1030,53 @@ impl<'a> Unknowns<'a> {
             .collect()
     }
 
+    pub(crate) fn parse(
+        &mut self,
+        line: usize,
+        (into, error): (Slot, Slot),
+    ) -> Result<ParsedId, Mismatch> {
+        let id = ParsedId(self.parses.len());
+        self.parses.push(Parse { line, into, error });
+        self.parses_into_unknown.push(id);
+        self.errors_of_parses()?;
+        Ok(id)
+    }
+
+    pub(crate) fn refused_parse(&self, ParsedId(id): ParsedId) -> Option<Rc<Type>> {
+        let into = self.parses[id].into;
+        let closed = &mut HashMap::new();
+        let into = self.closed(&self.known(None), closed, into, Type::MOST_PARTS);
+        into.ok().filter(|into| parsed(into).is_none())
+    }
+
+    pub(crate) fn is_error_of_open_parse(&self, slot: Slot) -> bool {
+        let slot = self.last(slot);
+        let mut open = self.parses_into_unknown.iter();
+        open.any(|id| self.last(self.parses[id.0].error) == slot)
+    }
+
+    fn errors_of_parses(&mut self) -> Result<(), Mismatch> {
+        let parses = std::mem::take(&mut self.parses_into_unknown);
+        parses.into_iter().try_for_each(|id| {
+            let Parse { into, error, .. } = self.parses[id.0];
+            let found = match self.found(Inferred::Value(Value::Open(into))) {
+                Inferred::Value(Value::Integer(_) | Value::OpenInteger(_)) => ParseError::Integer,
+                _ => {
+                    self.parses_into_unknown.push(id);
+                    return Ok(());
+                }
+            };
+            let error = Inferred::Value(Value::Open(error));
+            self.unify(error, Inferred::Value(Value::ParseError(found)))
+        })
+    }
+
     pub(crate) fn equate(&mut self, left: Inferred, right: Inferred) -> Result<(), Mismatch> {
+        self.unify(left, right)?;
+        self.errors_of_parses()
+    }
+
+    fn unify(&mut self, left: Inferred, right: Inferred) -> Result<(), Mismatch> {
         match (self.found(left), self.found(right)) {
             (left, right) if left == right => Ok(()),
             (
@@ -1128,7 +1193,7 @@ impl<'a> Unknowns<'a> {
         let [older_type, newer_type] =
             [older, newer].map(|slot| self.found(Inferred::Value(Value::Open(slot))));
         self.assign(newer, Inferred::Value(Value::Open(older)))?;
-        self.equate(older_type, newer_type)
+        self.unify(older_type, newer_type)
     }
 
     fn last(&self, slot: Slot) -> Slot {
@@ -1162,12 +1227,13 @@ impl<'a> Unknowns<'a> {
         &self,
         itself: Option<(ParameterId, Type)>,
     ) -> Result<Solution, Unsolved<'a>> {
-        let known = Known {
-            integers: solved(&self.integers, Integer::FALLBACK),
-            floats: solved(&self.floats, Float::FALLBACK),
-            itself,
-        };
+        let known = self.known(itself);
         let mut closed = HashMap::new();
+        let parsed = self.parses.iter().map(|Parse { line, into, .. }| {
+            let into = self.closed(&known, &mut closed, *into, Type::MOST_PARTS)?;
+            parsed(&into).ok_or(Unsolved::Parsed { line: *line, into })
+        });
+        let parsed = parsed.collect::<Result<_, _>>()?;
         let slots = (0..self.slots.len()).map(Slot);
         let slots = slots.map(|slot| {
             let ty = self.closed(&known, &mut closed, slot, Type::MOST_PARTS)?;
@@ -1189,7 +1255,19 @@ impl<'a> Unknowns<'a> {
             }
         });
         let slots = slots.collect::<Result<_, _>>()?;
-        Ok(Solution { known, slots })
+        Ok(Solution {
+            parsed,
+            known,
+            slots,
+        })
+    }
+
+    fn known(&self, itself: Option<(ParameterId, Type)>) -> Known {
+        Known {
+            integers: solved(&self.integers, Integer::FALLBACK),
+            floats: solved(&self.floats, Float::FALLBACK),
+            itself,
+        }
     }
 
     fn closed(

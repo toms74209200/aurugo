@@ -11,6 +11,7 @@ mod matching;
 mod messages;
 mod methods;
 mod options;
+mod parsed;
 mod parts;
 mod postponed;
 mod ranges;
@@ -48,6 +49,7 @@ use crate::resolve::inference::defaults::Defaulted;
 use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::iterators::{AskedLess, CloneRun};
 use crate::resolve::inference::matching::{FloatTest, Repeats};
+use crate::resolve::inference::parsed::parse_into;
 use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::ranges::{end_of_range, field_of_library, without_numbers};
@@ -563,6 +565,7 @@ pub(super) fn function<'a>(
         Itself::Provided { owner, .. } => Some((owner.implementor(), owner.of.itself())),
         Itself::Nothing | Itself::Type(_) | Itself::Owner(_) | Itself::Implementor(_) => None,
     };
+    let context = inference.context();
     let solution = inference.unknowns.solve(itself).map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
             Unsolved::Argument(Origin { line, of }) => (line, "type argument of", of.to_string()),
@@ -571,6 +574,7 @@ pub(super) fn function<'a>(
             }
             Unsolved::Closure(Origin { line, of }) => (line, "closure inside", of.to_string()),
             Unsolved::Iterator(Origin { line, of }) => (line, "iterator inside", of.to_string()),
+            Unsolved::Parsed { line, into } => return parse_into(context, line, &into),
             Unsolved::MutableReference(Origin { line, of }) => {
                 (line, "mutable reference inside", of.to_string())
             }
@@ -578,7 +582,6 @@ pub(super) fn function<'a>(
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     })?;
-    let context = inference.context();
     let misfit = inference.unknowns.demands.iter().find_map(|demand| {
         let ty = solution.ty(demand.ty);
         let misfit = context.misfit(&demand.constraint, &ty)?;
@@ -791,6 +794,7 @@ pub(super) fn function<'a>(
         parameters,
         functions,
         defaults,
+        parsed: solution.parsed,
         locals,
         result: signature.result.clone(),
         body,
@@ -1507,7 +1511,14 @@ impl<'a> Inference<'a> {
             });
             return Ok(());
         }
-        let equated = self.unknowns.equate(found, expected);
+        let equated = match (found, expected) {
+            (Inferred::Value(Value::Open(error)), Inferred::Value(Value::Defined(..)))
+                if self.unknowns.is_error_of_open_parse(error) =>
+            {
+                Err(Mismatch)
+            }
+            _ => self.unknowns.equate(found, expected),
+        };
         equated.map_err(|Mismatch| {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
@@ -2467,11 +2478,16 @@ impl<'a> Inference<'a> {
                     }
                     (
                         Inferred::Value(Value::Result(value, error)),
-                        Some(Inferred::Value(Value::Result(missing, expected))),
+                        Some(Inferred::Value(Value::Result(missing, failed))),
                     ) => {
                         let missing = Inferred::Value(Value::Open(missing));
                         let found = Inferred::Value(Value::Open(error));
-                        let into = self.unknowns.found(Inferred::Value(Value::Open(expected)));
+                        if let Some(ty) = expected
+                            && self.unknowns.is_error_of_open_parse(error)
+                        {
+                            self.same(*line, Inferred::Value(Value::Open(value)), ty)?;
+                        }
+                        let into = self.unknowns.found(Inferred::Value(Value::Open(failed)));
                         let by = match into {
                             Inferred::Value(Value::Defined(into, _)) => {
                                 let refused = ("conversion of the error by", "?");
@@ -2482,7 +2498,7 @@ impl<'a> Inference<'a> {
                         match by {
                             Some(by) => (value, Failure::Converted { missing, by }),
                             None => {
-                                self.same_error(*line, error, expected)?;
+                                self.same_error(*line, error, failed)?;
                                 (value, Failure::Err(missing))
                             }
                         }

@@ -13,7 +13,7 @@ use crate::library::{Constructor, LastBy, LibraryType, TupleSize};
 use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
-use crate::parsed::ParseError;
+use crate::parsed::{ParseError, Parsed};
 use crate::primitive::{
     Ability, Arithmetic, Counting, Cut, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
     Padding, PartOf, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
@@ -265,6 +265,7 @@ pub(crate) struct Function {
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) functions: PassedFunctions,
     pub(crate) defaults: Vec<Expr<Type>>,
+    pub(crate) parsed: Vec<Parsed>,
     pub(crate) locals: Vec<Local<Type>>,
     pub(crate) result: Option<Type>,
     pub(crate) body: Block<Type>,
@@ -652,6 +653,9 @@ pub(crate) struct Message<T, I = Integer> {
 pub(crate) struct DefaultId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ParsedId(pub(crate) usize);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ArgumentId(pub(crate) usize);
 
 #[derive(Debug, PartialEq)]
@@ -901,6 +905,10 @@ pub(crate) enum Kind<T, I = Integer> {
     },
     EmptyMap,
     Default(DefaultId),
+    Parsed {
+        text: Box<Expr<T, I>>,
+        into: ParsedId,
+    },
     Taking {
         place: Place<T, I>,
         taking: Taking<T, I>,
@@ -2141,6 +2149,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Repeated { .. }
             | Kind::EmptyMap
             | Kind::Default(..)
+            | Kind::Parsed { .. }
             | Kind::Taking { .. }
             | Kind::Read { .. }
             | Kind::Is { .. }
@@ -2269,6 +2278,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Field {
                 receiver: operand, ..
             }
+            | Kind::Parsed { text: operand, .. }
             | Kind::Try { operand, .. }
             | Kind::Iterated(_, operand)
             | Kind::Ranged(_, operand)
@@ -2472,6 +2482,10 @@ impl<T, I> Expr<T, I> {
             Kind::Clone(operand) => Kind::Clone(Box::new(operand.map(ty, integer, read))),
             Kind::EmptyMap => Kind::EmptyMap,
             Kind::Default(id) => Kind::Default(id),
+            Kind::Parsed { text, into } => Kind::Parsed {
+                text: Box::new(text.map(ty, integer, read)),
+                into,
+            },
             Kind::Reserved(count) => Kind::Reserved(Box::new(count.map(ty, integer, read))),
             Kind::Repeated { value, count } => Kind::Repeated {
                 value: Box::new(value.map(ty, integer, read)),

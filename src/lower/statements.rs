@@ -571,6 +571,36 @@ func F(a Option[uint8]) Option[bool] {
     }
 
     #[test]
+    fn when_body_with_parse_then_returns_the_function_for_the_type() {
+        let cases = [
+            ("s.parse::<i8>().ok()", "okOption(parseInt[int8](s))"),
+            ("s.parse::<i16>().ok()", "okOption(parseInt[int16](s))"),
+            ("s.parse::<u32>().ok()", "okOption(parseInt[uint32](s))"),
+            ("t.parse::<i64>().ok()", "okOption(parseInt[int64](t))"),
+            ("t.parse::<usize>().ok()", "okOption(parseInt[uint](t))"),
+            (
+                "s.trim().parse::<isize>().ok()",
+                "okOption(parseInt[int](strings.TrimSpace(s)))",
+            ),
+            (
+                "\"1\".parse::<u8>().ok()",
+                "okOption(parseInt[uint8](\"1\"))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let (_, of) = body.split_once('<').unwrap();
+            let (of, _) = of.split_once('>').unwrap();
+            let source = format!("fn f(s: &str, t: &String) -> Option<{of}> {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}\n}}\n");
+            assert!(file.ends_with(&expected), "{body}: {file}");
+        }
+    }
+
+    #[test]
     fn when_whole_body_with_exit_at_its_end_then_returns_a_panic_that_ends_it_for_go() {
         let cases = [
             ("exit(2)", "os.Exit(2)\npanic(\"unreachable\")"),

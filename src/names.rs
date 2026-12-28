@@ -240,6 +240,7 @@ names_of_go!(
         Pow "pow",
         RemEuclid "remEuclid",
         FromBool "fromBool",
+        ParseInt "parseInt",
         FromFloat "fromFloat",
         QuietNan "quietNaN",
         Abs32 "abs32",
@@ -497,6 +498,7 @@ impl HelperName {
             | HelperName::Pow
             | HelperName::RemEuclid
             | HelperName::FromBool
+            | HelperName::ParseInt
             | HelperName::FromFloat
             | HelperName::Shl
             | HelperName::Shr
@@ -860,6 +862,7 @@ impl HelperName {
             | HelperName::Pow
             | HelperName::RemEuclid
             | HelperName::FromBool
+            | HelperName::ParseInt
             | HelperName::FromFloat
             | HelperName::IsInRanges
             | HelperName::AlphabeticRunes

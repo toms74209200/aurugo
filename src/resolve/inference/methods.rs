@@ -256,6 +256,9 @@ impl<'a> Inference<'a> {
             Error { line, reason }
         };
         let (_, value) = self.unknowns.behind(receiver.ty);
+        if let (Value::Str | Value::String, "parse") = (value, method.name.text.as_str()) {
+            return Ok(self.parsed(method, receiver, arguments, expected)?.into());
+        }
         let of_range = MethodOfRange::named(&method.name.text);
         match (method.arguments.as_slice(), value, of_range) {
             ([], _, _) | (_, Value::Iterator(..), _) | (_, Value::Range(..), None) => {}
