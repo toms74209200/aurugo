@@ -1199,6 +1199,7 @@ impl<'a> Inference<'a> {
                 value,
             } => {
                 let written = assigning(*operator);
+                let changes_of_place = self.changes.len();
                 let (before, place, ty) = self.place(place, written)?;
                 let line_of_value = value.line;
                 let changes_before = self.changes.len();
@@ -1216,8 +1217,11 @@ impl<'a> Inference<'a> {
                             self.still_behind((line_of_value, construct), local, changes_before)?;
                         }
                         let is_open = matches!(of_value, Inferred::Value(Value::Open(_)));
+                        let by_place = &self.changes[changes_of_place..changes_before];
                         match value.kind {
-                            Kind::Local(_) if is_open => self.value_first(before, value),
+                            Kind::Local(local) if !by_place.contains(&Root::Itself(local)) => {
+                                (before, value)
+                            }
                             _ if is_open && !before.is_empty() => {
                                 let line = line_of_value;
                                 let construct = "value without a known type for";
@@ -1610,6 +1614,14 @@ mod tests {
             ("*g(a) +=\nq[0];", Some("+=")),
             ("*g(a) -=\n{ a.len(); q[0] };", Some("-=")),
             ("let mut h = |x| *g(a) +=\nx; h(1);", None),
+            (
+                "let mut h = |mut x, y| *g({ x = y; a }) +=\nx; h(1, 2);",
+                Some("+="),
+            ),
+            (
+                "let mut h = |x, mut y| *g({ y = x; a }) +=\nx; h(1, 2);",
+                None,
+            ),
             ("a[0] +=\nq[0];", None),
             ("*g(a) +=\nw[0];", None),
             (
