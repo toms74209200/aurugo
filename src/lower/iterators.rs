@@ -8,7 +8,7 @@ use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Expr, InTurn, Seeking, Total, Type,
+    Counted, Expr, InTurn, LentRange, Seeking, Total, Type,
 };
 
 fn numbers_between(limit: Limit) -> HelperName {
@@ -47,6 +47,16 @@ impl Lowering<'_, '_> {
             Type::Range(_, end) if **end == Type::Char => self.only_chars(numbers),
             _ => numbers,
         };
+        Lifted { before, value }
+    }
+
+    pub(super) fn numbers_lent(&mut self, lent: LentRange, range: &Expr<Type>) -> Lifted {
+        let Lifted { before, value } = self.value(range);
+        let helper = match lent {
+            LentRange::Excluded => HelperName::LendRange,
+            LentRange::From => HelperName::LendFrom,
+        };
+        let value = self.helped(helper, None, vec![value]);
         Lifted { before, value }
     }
 
@@ -645,6 +655,142 @@ mod tests {
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
             assert_eq!(found.join(" "), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_lent_with_each_place_then_returns_an_iterator_over_the_range_itself() {
+        let cases = [
+            ("r.count()", "return countIter(iterRangeOf(r))"),
+            ("r.by_ref().count()", "return countIter(lendRange(&r))"),
+            ("(&mut r).count()", "return countIter(lendRange(&r))"),
+            ("s.r.by_ref().count()", "return countIter(lendRange(&s.R))"),
+            ("m.count()", "return countIter(lendRange(m))"),
+            (
+                "b.0.by_ref().count()",
+                "return countIter(lendRange(&b.Field0))",
+            ),
+            (
+                "v[i()].by_ref().count()",
+                "return countIter(lendRange(&v[I()]))",
+            ),
+            (
+                "q.by_ref().take(2).count()",
+                "return countIter(takeIter(lendFrom(&q), 2))",
+            ),
+            ("{ r.next(); 1 }", "lendRange(&r).Next() return 1"),
+            (
+                "{ s.r.next_back(); 1 }",
+                "nextBack(lendRange(&s.R)) return 1",
+            ),
+            ("{ q.next(); 1 }", "lendFrom(&q).Next() return 1"),
+            (
+                "{ for a in r.by_ref() { h(a, 1); } 1 }",
+                "for a := range valuesOf(lendRange(&r)) { H(a, 1) } return 1",
+            ),
+            (
+                "{ for a in m { h(a, 1); } 1 }",
+                "for a := range valuesOf(lendRange(m)) { H(a, 1) } return 1",
+            ),
+            (
+                "{ let mut a = || r.next(); a(); 1 }",
+                "var a func() Option[uint8] = func() Option[uint8] { return lendRange(&r).Next() } _ = a() return 1",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::ops::{{Range, RangeFrom}}; struct S {{ r: Range<u8> }} fn i() -> usize {{ 0 }} fn h(a: u8, b: u8) {{}}
+                fn f(mut r: Range<u8>, mut q: RangeFrom<u8>, s: &mut S, m: &mut Range<u8>, mut b: (Range<u8>, u8), mut v: Vec<Range<u8>>) -> usize {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            assert_eq!(found.join(" "), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_consumed_with_a_lent_range_then_returns_values_in_the_order_of_rust() {
+        let cases = [
+            (
+                "let a = (r.start, r.next(), r.start);",
+                "var value uint8 = r.Start
+                var option Option[uint8] = lendRange(r).Next()
+                var a Tuple3[uint8, Option[uint8], uint8] = Tuple3[uint8, Option[uint8], uint8]{Field0: value, Field1: option, Field2: r.Start}
+                _ = a",
+            ),
+            (
+                "g(r.next(), r.next());",
+                "var option Option[uint8] = lendRange(r).Next()
+                var option2 Option[uint8] = lendRange(r).Next()
+                G(option, option2)",
+            ),
+            (
+                "let a = r.next() == Some(r.start);",
+                "var option Option[uint8] = lendRange(r).Next()
+                var a bool = option == Some(r.Start)
+                _ = a",
+            ),
+            (
+                "let a = r.start + r.by_ref().sum::<u8>();",
+                "var value2 uint8 = r.Start
+                var value uint8 = sumIter(lendRange(r))
+                var a uint8 = add(value2, value)
+                _ = a",
+            ),
+            (
+                "let a = r.start > 1 && r.any(|x| x == 1);",
+                "var a bool
+                if r.Start > 1 {
+                a = anyIter(lendRange(r), func(x uint8) bool { return x == 1 })
+                } else {
+                a = false
+                }
+                _ = a",
+            ),
+            (
+                "v[i(1)] = r.by_ref().sum();",
+                "var value uint8 = sumIter(lendRange(r))
+                (*v)[I(1)] = value",
+            ),
+            (
+                "let mut a = r.by_ref().map(|x| x); g(a.next(), a.next());",
+                "var a Iterator[uint8] = mapIter(lendRange(r), func(x uint8) uint8 { return x })
+                var option Option[uint8] = a.Next()
+                var option2 Option[uint8] = a.Next()
+                G(option, option2)",
+            ),
+            (
+                "if let E::A(a) = e { a.next(); g(a.next_back(), None); }",
+                "asEA, isEA := (*e).(EA)
+                if isEA {
+                var a *Range[uint8] = &asEA.Field0
+                lendRange(a).Next()
+                *e = asEA
+                var option Option[uint8] = nextBack(lendRange(a))
+                *e = asEA
+                G(option, None[uint8]())
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::ops::Range; enum E {{ A(Range<u8>), N }} fn g(a: Option<u8>, b: Option<u8>) {{}} fn i(a: usize) -> usize {{ a }}
+                fn f(r: &mut Range<u8>, v: &mut Vec<u8>, e: &mut E) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 

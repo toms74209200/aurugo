@@ -4,11 +4,12 @@ use crate::method::Method;
 use crate::names::ExportedName;
 use crate::primitive::{Cut, Limit, Operator, Ordering, RangeKind};
 use crate::program::{
-    ConsumerAlone, Counted, Expr, Kind, Leaves, Let, Statement, Storage, StoredField,
+    ConsumerAlone, Counted, Expr, Kind, Leaves, LentRange, Let, Seeking, Statement, Storage,
+    StoredField,
 };
 use crate::resolve::at_end::AtEnd;
 use crate::resolve::from_end::FromEnd;
-use crate::resolve::inference::iterators::consumed;
+use crate::resolve::inference::iterators::{OpenConsumer, consumed};
 use crate::resolve::inference::references::is_temporary;
 use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
 use crate::resolve::inference::{Inference, OpenExpr};
@@ -90,25 +91,46 @@ pub(super) fn again(place: &OpenExpr) -> Option<OpenExpr> {
     Some(Expr { ty, kind })
 }
 
-pub(super) enum Kept {
-    Nowhere,
-    InPlace,
-    Behind,
+enum Takes {
+    Reference,
+    Some,
+    All,
 }
 
-pub(super) fn taken_whole(
-    (line, name): (usize, &str),
-    kept: Kept,
-    evaluated: Evaluated,
-) -> Result<Evaluated, Error> {
-    let leaves = match (evaluated.statements.as_slice(), &evaluated.end) {
-        (
-            [],
-            End::Value(Expr {
-                kind: Kind::Adapted { .. } | Kind::Counted { .. } | Kind::Ranged(..),
-                ..
-            }),
-        ) => Leaves::Nothing,
+impl Takes {
+    fn of(method: &str) -> Self {
+        match (method, Seeking::named(method)) {
+            ("by_ref", _) => Takes::Reference,
+            ("next" | "next_back" | "nth" | "nth_back" | "rfind" | "rposition", _)
+            | (_, Some(_)) => Takes::Some,
+            (_, None) => Takes::All,
+        }
+    }
+}
+
+enum Reached {
+    Itself,
+    ByReference,
+}
+
+fn reached((line, name): (usize, &str), layers: &[Inferred]) -> Result<Reached, Error> {
+    let mut references = layers.iter();
+    match layers {
+        [] => Ok(Reached::Itself),
+        _ if references.all(|layer| matches!(layer, Inferred::MutableReference(_))) => {
+            Ok(Reached::ByReference)
+        }
+        _ => {
+            let construct = "method of a reference or a Box";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+    }
+}
+
+fn consumer(evaluated: &Evaluated) -> Option<&OpenConsumer> {
+    match (evaluated.statements.as_slice(), &evaluated.end) {
         (
             [],
             End::Value(Expr {
@@ -124,29 +146,37 @@ pub(super) fn taken_whole(
                 }),
             ],
             _,
-        ) => consumer.leaves(),
-        _ => Leaves::Rest,
+        ) => Some(consumer),
+        _ => None,
+    }
+}
+
+fn taken_whole((line, name): (usize, &str), evaluated: Evaluated) -> Result<Evaluated, Error> {
+    let leaves = match (consumer(&evaluated), &evaluated.end) {
+        (Some(consumer), _) => consumer.leaves(),
+        (
+            None,
+            End::Value(Expr {
+                kind: Kind::Adapted { .. } | Kind::Counted { .. } | Kind::Ranged(..),
+                ..
+            }),
+        ) => Leaves::Nothing,
+        (None, _) => Leaves::Rest,
     };
-    let construct = match (kept, leaves) {
-        (Kept::Nowhere, _) | (Kept::InPlace, Leaves::Nothing) => return Ok(evaluated),
-        (Kept::InPlace | Kept::Behind, Leaves::Rest) => return Err(asked_in_place(line, name)),
-        (Kept::Behind, Leaves::Nothing) => "method of a reference or a Box",
-    };
-    let name = name.to_string();
-    let reason = Reason::Meaning { construct, name };
-    Err(Error { line, reason })
+    match leaves {
+        Leaves::Nothing => Ok(evaluated),
+        Leaves::Rest => {
+            let construct = "range asked in place by";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Err(Error { line, reason })
+        }
+    }
 }
 
 pub(super) fn without_numbers(line: usize, kind: RangeKind) -> Error {
     let construct = "range without numbers or chars";
     let name = kind.operator().to_string();
-    let reason = Reason::Meaning { construct, name };
-    Error { line, reason }
-}
-
-fn asked_in_place(line: usize, name: &str) -> Error {
-    let construct = "range asked in place";
-    let name = name.to_string();
     let reason = Reason::Meaning { construct, name };
     Error { line, reason }
 }
@@ -334,8 +364,54 @@ impl Inference<'_> {
         let value = self.expr(source, None)?;
         match self.unknowns.behind(value.ty) {
             (0, Value::Range(kind, end)) => self.numbers_of(line, value, (kind, end)),
-            (_, Value::Range(..)) if self.is_mutable(value.ty) => Err(asked_in_place(line, "&mut")),
+            (1, Value::Range(kind, end)) if self.is_mutable(value.ty) => {
+                let lent = self.lent_by((line, "&mut"), (kind, end))?;
+                self.leaving(line, &value)?;
+                Ok(self.numbers_lent(line, value, (lent, end)))
+            }
             _ => Ok(value),
+        }
+    }
+
+    fn lent_by(
+        &mut self,
+        (line, name): (usize, &str),
+        (kind, end): (RangeKind, Slot),
+    ) -> Result<LentRange, Error> {
+        let ty = Inferred::Value(Value::Open(end));
+        let construct = match (self.counted_by(line, ty, kind.operator())?, kind) {
+            (Counted::Integers(_), RangeKind::Excluded) => return Ok(LentRange::Excluded),
+            (Counted::Integers(_), RangeKind::From) => return Ok(LentRange::From),
+            (Counted::Integers(_), RangeKind::Included) => "inclusive range asked in place by",
+            (Counted::Chars, _) => "range of chars asked in place by",
+        };
+        let name = name.to_string();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
+    }
+
+    fn numbers_lent(
+        &mut self,
+        line: usize,
+        reference: OpenExpr,
+        (lent, end): (LentRange, Slot),
+    ) -> OpenExpr {
+        let asking = match lent {
+            LentRange::Excluded => Asking::from(Way::ByIndex).each_end(AtEnd::of_reversed_range),
+            LentRange::From => Asking {
+                from_end: FromEnd::Never,
+                unending: Unending::from(Start::Anywhere),
+                ..Way::Ranged.into()
+            },
+        };
+        let asking = Asking {
+            way: Way::Borrowed,
+            ..asking.each_end(AtEnd::lent)
+        };
+        let ty = Inferred::Value(Value::Open(end));
+        Expr {
+            ty: self.unknowns.iterator_behind(line, ty, asking),
+            kind: Kind::LentRange(lent, Box::new(reference)),
         }
     }
 
@@ -382,30 +458,52 @@ impl Inference<'_> {
     pub(super) fn numbers_asked(
         &mut self,
         (line, name): (usize, &str),
-        (range, layers): (OpenExpr, &[Inferred]),
-        of: (RangeKind, Slot),
-    ) -> Result<(Kept, OpenExpr), Error> {
-        let mut references = layers.iter();
-        if references.any(|layer| matches!(layer, Inferred::MutableReference(_))) {
-            return Err(asked_in_place(line, name));
+        (range, of): (OpenExpr, (RangeKind, Slot)),
+        layers: &[Inferred],
+        ask: impl FnOnce(&mut Self, OpenExpr) -> Result<Evaluated, Error>,
+    ) -> Result<Evaluated, Error> {
+        match (Takes::of(name), reached((line, name), layers)?) {
+            (Takes::Reference, _) => return Ok(self.borrow((line, name), range)?.into()),
+            (Takes::Some, Reached::Itself) if is_temporary(&range) => {
+                let numbers = self.numbers_of(line, range, of)?;
+                return ask(self, numbers);
+            }
+            (Takes::All, Reached::Itself) => {
+                let numbers = self.numbers_of(line, range, of)?;
+                return taken_whole((line, name), ask(self, numbers)?);
+            }
+            (Takes::Some, Reached::Itself) | (Takes::Some | Takes::All, Reached::ByReference) => {}
         }
-        let kept = match layers {
-            [] if is_temporary(&range) => Kept::Nowhere,
-            [] => Kept::InPlace,
-            [_, ..] => Kept::Behind,
-        };
-        Ok((kept, self.numbers_of(line, range, of)?))
+        let (_, end) = of;
+        let lent = self.lent_by((line, name), of)?;
+        let range = self.behind(range.into());
+        let reference = self.borrow((line, name), range)?;
+        let leaving = self.leaving(line, &reference);
+        let numbers = self.numbers_lent(line, reference, (lent, end));
+        let evaluated = ask(self, numbers)?;
+        match consumer(&evaluated) {
+            Some(_) => {}
+            None => leaving?,
+        }
+        Ok(evaluated)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::hash::{BuildHasher, RandomState};
     use std::rc::Rc;
 
     use crate::error::{Error, Reason};
+    use crate::library::LastBy;
+    use crate::method::Method;
     use crate::parse::parse;
-    use crate::primitive::RangeKind;
-    use crate::program::Type;
+    use crate::primitive::{Cut, RangeKind};
+    use crate::program::{
+        ConsumerAlone, Counted, Effect, Expr, Kind, LentRange, Let, Statement, Type,
+    };
+    use crate::resolve::inference::ranges::taken_whole;
+    use crate::resolve::unknowns::Unknowns;
     use crate::resolve::{Integer, resolve};
 
     #[test]
@@ -782,57 +880,239 @@ mod tests {
     }
 
     #[test]
-    fn when_numbers_asked_with_a_range_that_stays_then_returns_its_method_with_its_line() {
-        let in_place = "range asked in place";
-        let around = "method of a reference or a Box";
+    fn when_numbers_asked_with_a_range_that_stays_then_returns_an_iterator_over_the_range_itself() {
+        let places = ["r", "b.0", "c", "s.r", "v[0]", "(&mut r)", "r.by_ref()"];
+        let methods = [
+            "next()",
+            "next_back()",
+            "any(|x| x == 1)",
+            "all(|x| x == 1)",
+            "find(|x| *x == 1)",
+            "find_map(|x| Some(x))",
+            "position(|x| x == 1)",
+        ];
+        for (range, value, lent) in [
+            ("Range", "0..a", LentRange::Excluded),
+            ("RangeFrom", "a..", LentRange::From),
+        ] {
+            for (place, method) in places
+                .iter()
+                .flat_map(|place| methods.map(|method| (*place, method)))
+                .filter(|(_, method)| *method != "next_back()" || lent == LentRange::Excluded)
+            {
+                let source = format!(
+                    "use std::ops::{range}; struct S {{ r: {range}<u8> }}
+                    fn f(a: u8, mut b: ({range}<u8>, u8), c: &mut {range}<u8>, s: &mut S, mut v: Vec<{range}<u8>>) {{
+                    let mut r = {value}; let d = {place}.{method}; }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let byte = Rc::new(Type::Integer(Integer::U8));
+                let expected = Type::Iterator(byte, Effect::Behind);
+                let is_lent = matches!(
+                    program.functions[0].body.statements.as_slice(),
+                    [_, Statement::Let(Let { init: Some(Expr { kind: Kind::Consumed { iterator, .. }, .. }), .. })]
+                        if iterator.ty == expected
+                            && matches!(iterator.kind, Kind::LentRange(found, _) if found == lent)
+                );
+                assert!(is_lent, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_numbers_asked_with_a_range_that_stays_then_returns_the_type_of_its_numbers() {
+        let (int, long) = (Integer::I32, Integer::U64);
         let cases = [
-            ("let mut r = 0..a;\nr.next();", in_place, "next"),
-            ("let mut r = 0..a;\nr.next_back();", in_place, "next_back"),
-            ("let mut r = 0..a;\nr.nth(1);", in_place, "nth"),
-            ("let mut r = 0..a;\nr.nth_back(1);", in_place, "nth_back"),
-            ("let mut r = 0..a;\nr.by_ref();", in_place, "by_ref"),
-            ("let mut r = 0..a;\nr.any(|x| x == 1);", in_place, "any"),
-            ("let mut r = 0..a;\nr.all(|x| x == 1);", in_place, "all"),
-            ("let mut r = 0..a;\nr.find(|x| *x == 1);", in_place, "find"),
+            ("let mut r = 0..3; let b = r.next().unwrap();", int),
+            ("let mut r = 0..3; let b = r.next().unwrap(); g(b);", long),
             (
-                "let mut r = 0..a;\nr.find_map(|x| Some(x));",
-                in_place,
-                "find_map",
+                "let mut r = 0..; let b = r.next().unwrap(); g(r.start);",
+                long,
             ),
             (
-                "let mut r = 0..a;\nr.position(|x| x == 1);",
-                in_place,
-                "position",
+                "let mut r = 0..n; let b = r.by_ref().last().unwrap();",
+                long,
             ),
             (
-                "let mut r = 0..a;\nr.rfind(|x| *x == 1);",
-                in_place,
-                "rfind",
+                "let mut r = 0..3; let b = 1; for x in &mut r { g(x); } r.contains(&b);",
+                long,
             ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn g(a: u64) {{}} fn f(n: u64) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions[1].locals.iter();
+            let found = locals.find(|local| local.name == "b").unwrap();
+            assert_eq!(found.ty, Type::Integer(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_asked_with_a_range_that_is_not_lent_then_returns_its_method_with_its_line() {
+        let inclusive = "inclusive range asked in place by";
+        let of_chars = "range of chars asked in place by";
+        let around = "method of a reference or a Box";
+        let open = "reference that stays longer than the enum it changes is open";
+        let without_a_type = "range without a known type";
+        let cases = [
+            ("i\n.next();", inclusive, "next"),
+            ("i\n.any(|x| x == 1);", inclusive, "any"),
+            ("i.by_ref()\n.count();", inclusive, "count"),
+            ("(&mut i)\n.map(|x| x);", inclusive, "map"),
+            ("for x in\n&mut i {}", inclusive, "&mut"),
+            ("(0..a).zip(\n&mut i);", inclusive, "&mut"),
+            ("c\n.next();", of_chars, "next"),
+            ("c.by_ref()\n.count();", of_chars, "count"),
+            ("for x in\n&mut c {}", of_chars, "&mut"),
+            ("let mut c = 'a'..;\nc.next();", of_chars, "next"),
+            ("b\n.next();", around, "next"),
+            ("b\n.count();", around, "count"),
+            ("b\n.by_ref();", around, "by_ref"),
+            ("(&r)\n.next();", around, "next"),
+            ("let d = &mut b; d\n.next();", around, "next"),
+            ("if let E::A(d) = e { d\n.count(); d.next(); }", "", ""),
             (
-                "let mut r = 0..a;\nr.rposition(|x| x == 1);",
-                in_place,
-                "rposition",
+                "if let E::A(d) = e { d\n.map(|x| x).count(); }",
+                open,
+                "&mut",
             ),
-            ("b.0\n.next();", in_place, "next"),
-            ("c\n.next();", in_place, "next"),
-            ("c\n.map(|x| x);", in_place, "map"),
-            ("d\n.next();", in_place, "next"),
-            ("d\n.count();", around, "count"),
-            ("for i in\nc {}", in_place, "&mut"),
-            ("let mut r = 0..a; for i in\n&mut r {}", in_place, "&mut"),
-            ("(0..a).zip(\nc);", in_place, "&mut"),
-            ("(0..a).chain(\nc);", in_place, "&mut"),
-            ("let mut v = vec![a]; v.extend(\nc);", in_place, "&mut"),
+            ("if let E::A(d) = e { for x in\nd {} }", open, "&mut"),
+            (
+                "|x, y| { let mut r = x..y;\nr.next(); };",
+                without_a_type,
+                "..",
+            ),
         ];
         for (body, construct, name) in cases {
             let source = format!(
-                "use std::ops::Range; fn f(a: u8, mut b: (Range<u8>, u8), c: &mut Range<u8>, mut d: Box<Range<u8>>) {{ {body} }}"
+                "use std::ops::{{Range, RangeInclusive}}; enum E {{ A(Range<u8>), B }} fn f(a: u8, mut r: Range<u8>, mut i: RangeInclusive<u8>, mut c: Range<char>, mut b: Box<Range<u8>>, e: &mut E) {{ {body} }}"
             );
-            let name = name.to_string();
-            let reason = Reason::Meaning { construct, name };
+            let expected = (!construct.is_empty()).then(|| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
             let found = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+            assert_eq!(found.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_numbers_asked_with_number_of_a_range_that_stays_then_returns_error_if_it_may_be_reversed()
+     {
+        let reversed = "range in place that may be reversed and is asked by number by";
+        let cases = [
+            ("R\n.nth(0);", Some("nth")),
+            ("R\n.nth(1);", Some("nth")),
+            ("R\n.nth_back(0);", Some("nth_back")),
+            ("R\n.nth_back(1);", Some("nth_back")),
+            ("R.by_ref()\n.nth(1);", Some("nth")),
+            ("R.by_ref()\n.skip(1).next();", Some("skip")),
+            ("R.by_ref()\n.skip(1).count();", Some("skip")),
+            ("R.by_ref()\n.skip(0).count();", None),
+            ("R.by_ref().rev()\n.nth(1);", Some("nth")),
+            ("R.by_ref().map(|x| x).rev()\n.nth(1);", None),
+            ("R.by_ref().take(2)\n.rev().next();", Some("rev")),
+            ("R.by_ref().take(2)\n.next();", None),
+            ("R.by_ref().filter(|x| true)\n.nth(1);", None),
+            ("R.by_ref().rev()\n.count();", None),
+            ("Q\n.nth(1);", None),
+            ("Q.by_ref().skip(1)\n.next();", None),
+            ("Q.by_ref().take(2)\n.count();", None),
+        ];
+        for (body, refused) in cases {
+            for (place, from) in [("r", "q"), ("s.r", "s.q"), ("m", "n")] {
+                let body = body.replace('R', place).replace('Q', from);
+                let source = format!(
+                    "use std::ops::{{Range, RangeFrom}}; struct S {{ r: Range<u8>, q: RangeFrom<u8> }} fn f(mut r: Range<u8>, mut q: RangeFrom<u8>, s: &mut S, m: &mut Range<u8>, n: &mut RangeFrom<u8>) {{ {body} }}"
+                );
+                let expected = refused.map(|name| {
+                    let (construct, name) = (reversed, name.to_string());
+                    let reason = Reason::Meaning { construct, name };
+                    Error { line: 2, reason }
+                });
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), expected, "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_source_with_a_lent_range_then_returns_what_rust_does_with_every_borrowed_iterator() {
+        let without_an_end = "range without an end before";
+        let cases = [
+            (
+                "r.by_ref()\n.zip(v);",
+                Some(("borrowed iterator on the left side of", "zip")),
+            ),
+            ("v.iter()\n.zip(&mut r);", None),
+            ("v.iter()\n.zip(&mut q);", None),
+            ("(0..3)\n.chain(&mut r);", None),
+            (
+                "v.iter().map(|x| x)\n.zip(&mut r);",
+                Some(("closure on the left side of a zip over", "&mut")),
+            ),
+            (
+                "q.by_ref()\n.collect::<Vec<u8>>();",
+                Some((without_an_end, "collect")),
+            ),
+            (
+                "let mut w = vec![1]; w\n.extend(&mut q);",
+                Some((without_an_end, "extend")),
+            ),
+            ("let mut w = vec![1]; w\n.extend(&mut r);", None),
+            (
+                "vec![&mut r]\n.into_iter().flatten();",
+                Some(("iterator over", "&mut")),
+            ),
+        ];
+        for (body, refused) in cases {
+            let source = format!(
+                "use std::ops::{{Range, RangeFrom}}; fn f(v: &[u8], mut r: Range<u8>, mut q: RangeFrom<u8>) {{ {body} }}"
+            );
+            let expected = refused.map(|(construct, name)| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_taken_whole_with_what_leaves_a_rest_then_returns_its_method_with_its_line() {
+        let line = RandomState::new().hash_one("line") as usize;
+        let mut unknowns = Unknowns::default();
+        let ty = unknowns.open(line);
+        let of_kind = |kind| Expr { ty, kind };
+        let numbers = || {
+            let cut = Cut::From(Box::new(of_kind(Kind::Arguments)));
+            of_kind(Kind::Counted {
+                of: Counted::Chars,
+                cut,
+            })
+        };
+        let consumed = |alone| {
+            let (iterator, consumer) = (Box::new(numbers()), Method::Alone(alone));
+            of_kind(Kind::Consumed { iterator, consumer })
+        };
+        let cases = [
+            (numbers(), false),
+            (consumed(ConsumerAlone::Count), false),
+            (consumed(ConsumerAlone::Next), true),
+            (consumed(ConsumerAlone::NextBack(LastBy::Asking)), true),
+            (of_kind(Kind::Arguments), true),
+        ];
+        for (value, is_refused) in cases {
+            let expected = is_refused.then(|| {
+                let construct = "range asked in place by";
+                let name = "m".to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line, reason }
+            });
+            let found = taken_whole((line, "m"), value.into());
+            assert_eq!(found.err(), expected);
         }
     }
 

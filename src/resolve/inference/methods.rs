@@ -14,7 +14,7 @@ use crate::program::{
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::postponed::Postponed;
-use crate::resolve::inference::ranges::{MethodOfRange, taken_whole};
+use crate::resolve::inference::ranges::MethodOfRange;
 use crate::resolve::inference::references::{Holding, OpenKind, kept};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -440,16 +440,14 @@ impl<'a> Inference<'a> {
             }
             (Value::ExitCode, _, _) => return Err(unsupported("method of an ExitCode")),
             (Value::Range(kind, end), name, _) => {
-                let Some(of_range) = of_range else {
-                    let by = (line, name);
-                    let range = (receiver, layers.as_slice());
-                    let (stays, numbers) = self.numbers_asked(by, range, (kind, end))?;
-                    let receiver = (numbers, Vec::new(), read_before);
-                    let evaluated = self.method_of(receiver, method, arguments, expected)?;
-                    return taken_whole(by, stays, evaluated);
-                };
                 let range = (receiver, (kind, end));
-                return self.method_of_range((line, of_range), range, arguments);
+                if let Some(of_range) = of_range {
+                    return self.method_of_range((line, of_range), range, arguments);
+                }
+                return self.numbers_asked((line, name), range, &layers, |inference, numbers| {
+                    let receiver = (numbers, Vec::new(), read_before);
+                    inference.method_of(receiver, method, arguments, expected)
+                });
             }
             (Value::Function(..), _, _) => return Err(unsupported("method of a closure")),
             (Value::Unit | Value::Tuple(_), _, _) => return Err(unsupported("method of a tuple")),

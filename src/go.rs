@@ -1099,6 +1099,7 @@ impl Display for SharedFile<'_> {
                 Length::Slice => LENGTH_OF_SLICE,
                 Length::Range => LENGTH_OF_RANGE,
                 Length::Inclusive => LENGTH_OF_INCLUSIVE,
+                Length::LentRange => LENGTH_OF_LENT_RANGE,
                 Length::Mapped => LENGTH_OF_MAPPED,
                 Length::Enumerated => LENGTH_OF_ENUMERATED,
                 Length::Skipped => LENGTH_OF_SKIPPED,
@@ -1111,6 +1112,7 @@ impl Display for SharedFile<'_> {
                 Back::Slice => BACK_OF_SLICE,
                 Back::Range => BACK_OF_RANGE,
                 Back::Inclusive => BACK_OF_INCLUSIVE,
+                Back::LentRange => BACK_OF_LENT_RANGE,
                 Back::Chars => BACK_OF_CHARS,
                 Back::CharIndices => BACK_OF_CHAR_INDICES,
                 Back::Split => BACK_OF_SPLIT,
@@ -1180,6 +1182,16 @@ func (it *inclusiveIter[T]) Len() uint {
 		return 0
 	}
 	return uint(it.end) - uint(it.start) + 1
+}
+";
+
+const LENGTH_OF_LENT_RANGE: &str = "
+// Len returns how many numbers are left.
+func (it *lentRangeIter[T]) Len() uint {
+	if it.Start >= it.End {
+		return 0
+	}
+	return uint(it.End) - uint(it.Start)
 }
 ";
 
@@ -1267,6 +1279,17 @@ func (it *inclusiveIter[T]) NextBack() Option[T] {
 	it.isDone = it.start == it.end
 	it.end--
 	return Some(last)
+}
+"#;
+
+const BACK_OF_LENT_RANGE: &str = r#"
+// NextBack takes the last of the numbers out of the range.
+func (it *lentRangeIter[T]) NextBack() Option[T] {
+	if it.Start >= it.End {
+		return None[T]()
+	}
+	it.End--
+	return Some(it.End)
 }
 "#;
 
@@ -3707,6 +3730,37 @@ type fromIter[T integer] struct {
 func (it *fromIter[T]) Next() Option[T] {
 	next := it.start
 	it.start = add(next, 1)
+	return Some(next)
+}"#,
+            ),
+            HelperName::LendRange => (
+                "returns an iterator that takes its numbers out of r, so that r holds those that are left.",
+                r#"[T integer](r *Range[T]) Iterator[T] {
+	return (*lentRangeIter[T])(r)
+}
+
+type lentRangeIter[T integer] Range[T]
+
+func (it *lentRangeIter[T]) Next() Option[T] {
+	if it.Start >= it.End {
+		return None[T]()
+	}
+	next := it.Start
+	it.Start++
+	return Some(next)
+}"#,
+            ),
+            HelperName::LendFrom => (
+                "returns an iterator that takes its numbers out of r, so that r holds those that are left. It panics when asked for the largest of T.",
+                r#"[T integer](r *RangeFrom[T]) Iterator[T] {
+	return (*lentFromIter[T])(r)
+}
+
+type lentFromIter[T integer] RangeFrom[T]
+
+func (it *lentFromIter[T]) Next() Option[T] {
+	next := it.Start
+	it.Start = add(next, 1)
 	return Some(next)
 }"#,
             ),
@@ -7703,6 +7757,8 @@ func F() {
             (HelperName::IterRangeOf, "iterRangeOf"),
             (HelperName::IterInclusiveOf, "iterInclusiveOf"),
             (HelperName::IterFrom, "iterFrom"),
+            (HelperName::LendRange, "lendRange"),
+            (HelperName::LendFrom, "lendFrom"),
             (HelperName::IterRunesFrom, "iterRunesFrom"),
             (HelperName::MapIter, "mapIter"),
             (HelperName::FilterIter, "filterIter"),
@@ -7996,6 +8052,12 @@ func F() {
                 "*inclusiveIter[T]",
             ),
             (
+                Length::LentRange,
+                "lenOfLentRangeIter",
+                HelperName::LendRange,
+                "*lentRangeIter[T]",
+            ),
+            (
                 Length::Mapped,
                 "lenOfMappedIter",
                 HelperName::MapIter,
@@ -8071,6 +8133,12 @@ func F() {
                 "nextBackOfInclusiveIter",
                 HelperName::IterInclusive,
                 "*inclusiveIter[T]",
+            ),
+            (
+                Back::LentRange,
+                "nextBackOfLentRangeIter",
+                HelperName::LendRange,
+                "*lentRangeIter[T]",
             ),
             (
                 Back::Chars,

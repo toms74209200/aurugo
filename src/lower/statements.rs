@@ -1,5 +1,6 @@
 use crate::go;
 use crate::lower::matching::impossible;
+use crate::lower::places::Taken;
 use crate::lower::{Form, Lifted, Lowering, converted, form, is_changing, ty};
 use crate::names::Package;
 use crate::primitive::{Integer, Logical, Operator};
@@ -299,15 +300,11 @@ impl Lowering<'_, '_> {
             Kind::Try { .. } | Kind::Done(_) if matches!(destination, Destination::Discard) => {
                 self.value(source).before
             }
-            Kind::Call(call)
-                if is_changing(call) && matches!(destination, Destination::Discard) =>
-            {
-                let called = self.call(call);
-                let (callee, arguments) = (called.callee, called.arguments);
-                let value = go::Expr::Call { callee, arguments };
+            _ if is_changing(source) && matches!(destination, Destination::Discard) => {
+                let Taken { lifted, after } = self.unstored(source);
+                let Lifted { before, value } = lifted;
                 let received = destination.receive(value, ty(self.support.named, &source.ty));
-                let received = called.before.into_iter().chain([received]);
-                received.chain(called.after).collect()
+                before.into_iter().chain([received]).chain(after).collect()
             }
             _ => {
                 let lifted = self.immediate(source);
@@ -316,7 +313,7 @@ impl Lowering<'_, '_> {
                         let (name, before) = self.local(&source.ty, lifted);
                         (before, go::Expr::Local(name))
                     }
-                    Kind::Call(call) if is_changing(call) && destination.has_index() => {
+                    _ if is_changing(source) && destination.has_index() => {
                         let (name, before) = self.local(&source.ty, lifted);
                         (before, go::Expr::Local(name))
                     }

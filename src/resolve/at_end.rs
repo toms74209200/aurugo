@@ -41,6 +41,13 @@ impl AtEnd {
         one_by_one: OneByOne::ALIKE,
     };
 
+    pub(crate) fn of_reversed_range(self) -> Self {
+        AtEnd {
+            one_by_one: self.one_by_one.of_reversed_range(),
+            ..self
+        }
+    }
+
     pub(crate) fn lent(self) -> Self {
         AtEnd {
             after: self.after.heard(),

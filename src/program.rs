@@ -359,6 +359,7 @@ pub(crate) enum Effect {
     Nothing,
     OnlyItself,
     Outside,
+    Behind,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -947,6 +948,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Iterated(Walk, Box<Expr<T, I>>),
     Range(Cut<Box<Expr<T, I>>>),
     Ranged(Limit, Box<Expr<T, I>>),
+    LentRange(LentRange, Box<Expr<T, I>>),
     Counted {
         of: Counted<I>,
         cut: Cut<Box<Expr<T, I>>>,
@@ -971,6 +973,12 @@ pub(crate) enum Walk {
     Enumerated,
     Chars,
     CharIndices,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LentRange {
+    Excluded,
+    From,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2188,7 +2196,8 @@ impl<T, I> Expr<T, I> {
             }
             | Kind::Try { operand, .. }
             | Kind::Iterated(_, operand)
-            | Kind::Ranged(_, operand) => operand.fold(found, add),
+            | Kind::Ranged(_, operand)
+            | Kind::LentRange(_, operand) => operand.fold(found, add),
             Kind::Consumed { iterator, consumer } => {
                 let arguments = consumer.arguments().iter();
                 arguments.fold(iterator.fold(found, add), |found, argument| {
@@ -2497,6 +2506,9 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Ranged(limit, range) => {
                 Kind::Ranged(limit, Box::new(range.map(ty, integer, read)))
+            }
+            Kind::LentRange(lent, range) => {
+                Kind::LentRange(lent, Box::new(range.map(ty, integer, read)))
             }
             Kind::Range(cut) => Kind::Range(cut.map(|end| Box::new(end.map(ty, integer, read)))),
             Kind::Counted { of, cut } => Kind::Counted {

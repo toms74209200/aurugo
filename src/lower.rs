@@ -674,17 +674,25 @@ enum Form {
 fn form_by_effect(ty: &Type) -> Form {
     match ty {
         Type::Function {
-            effect: Effect::Outside,
+            effect: Effect::Outside | Effect::Behind,
             ..
         }
-        | Type::Iterator(_, Effect::Outside) => Form::ExpressionAfterStatements,
+        | Type::Iterator(_, Effect::Outside | Effect::Behind) => Form::ExpressionAfterStatements,
         _ => Form::Expression,
     }
 }
 
-fn is_changing(call: &Call<Type>) -> bool {
-    let mut operands = call.operands().into_iter();
-    operands.any(|operand| matches!(operand.ty, Type::MutableReference(_)))
+fn is_changing(source: &Expr<Type>) -> bool {
+    match &source.kind {
+        Kind::Call(call) => {
+            let mut operands = call.operands().into_iter();
+            operands.any(|operand| matches!(operand.ty, Type::MutableReference(_)))
+        }
+        Kind::Consumed { iterator, .. } => {
+            matches!(iterator.ty, Type::Iterator(_, Effect::Behind))
+        }
+        _ => false,
+    }
 }
 
 fn form_of_place(place: &Place<Type>) -> Form {
@@ -739,7 +747,11 @@ fn form(source: &Expr<Type>) -> Form {
             receiver: operand, ..
         }
         | Kind::Iterated(_, operand)
-        | Kind::Ranged(_, operand) => form(operand),
+        | Kind::Ranged(_, operand)
+        | Kind::LentRange(_, operand) => form(operand),
+        _ if is_changing(source) => {
+            return Form::ExpressionAfterStatements;
+        }
         Kind::Consumed { iterator, consumer } => {
             let forms = consumer.arguments().iter().map(|argument| form(argument));
             forms.fold(form(iterator), Form::max)
@@ -817,7 +829,6 @@ fn form(source: &Expr<Type>) -> Form {
             }
             (_, right) => form(left).max(right),
         },
-        Kind::Call(call) if is_changing(call) => return Form::ExpressionAfterStatements,
         Kind::Call(call) => {
             let forms = call.operands().into_iter().map(form);
             forms.max().unwrap_or(Form::Expression)
@@ -1544,7 +1555,7 @@ impl Lowering<'_, '_> {
                 }
             },
             Kind::Control(_) | Kind::Taking { .. } => self.held(source),
-            Kind::Call(call) if is_changing(call) => self.held(source),
+            _ if is_changing(source) => self.held(source),
             Kind::Closure(closure) => self.closure(closure),
             Kind::Arguments => plain(self.helped(HelperName::ProgramArgs, None, Vec::new())),
             Kind::Iterated(walk, source) => {
@@ -1572,6 +1583,7 @@ impl Lowering<'_, '_> {
                 Lifted { before, value }
             }
             Kind::Ranged(limit, range) => self.numbers_of(*limit, range),
+            Kind::LentRange(lent, range) => self.numbers_lent(*lent, range),
             Kind::Counted { of, cut } => self.numbers(*of, cut),
             Kind::Within { cut, value } => self.within(cut, value),
             Kind::Adapted { iterator, adapter } => self.adapted(&source.ty, iterator, adapter),
@@ -1880,8 +1892,8 @@ impl Lowering<'_, '_> {
         }
     }
 
-    fn immediate(&mut self, source: &Expr<Type>) -> Lifted {
-        let Taken { lifted, after } = match &source.kind {
+    fn unstored(&mut self, source: &Expr<Type>) -> Taken {
+        match &source.kind {
             Kind::Taking { place, taking } => self.taken(place, taking),
             Kind::Call(call) => {
                 let called = self.call(call);
@@ -1894,8 +1906,20 @@ impl Lowering<'_, '_> {
                     after: called.after,
                 }
             }
-            _ => return self.value(source),
-        };
+            Kind::Consumed { iterator, consumer } => {
+                let (lifted, after) =
+                    self.with_after(|lowering| lowering.consumed(&source.ty, iterator, consumer));
+                Taken { lifted, after }
+            }
+            _ => {
+                let (lifted, after) = (self.value(source), Vec::new());
+                Taken { lifted, after }
+            }
+        }
+    }
+
+    fn immediate(&mut self, source: &Expr<Type>) -> Lifted {
+        let Taken { lifted, after } = self.unstored(source);
         if after.is_empty() {
             return lifted;
         }

@@ -22,7 +22,7 @@ use crate::resolve::unknowns::{
 use crate::syntax;
 use crate::texts;
 
-type OpenConsumer = Consumer<Box<OpenExpr>>;
+pub(super) type OpenConsumer = Consumer<Box<OpenExpr>>;
 
 pub(super) fn consumed(iterator: OpenExpr, consumer: OpenConsumer) -> OpenKind {
     match (consumer, iterator.kind) {
@@ -276,7 +276,8 @@ impl Inference<'_> {
             }
             ("rev", [], []) => return Ok((*iterator).into()),
             ("into_iter", [], [])
-                if let Kind::Counted { .. } | Kind::Ranged(..) = iterator.kind =>
+                if let Kind::Counted { .. } | Kind::Ranged(..) | Kind::LentRange(..) =
+                    iterator.kind =>
             {
                 return Ok((*iterator).into());
             }
@@ -542,7 +543,9 @@ impl Inference<'_> {
             }
             _ => {
                 let construct = match iterator.kind {
-                    Kind::Counted { .. } | Kind::Ranged(..) => "method of a range",
+                    Kind::Counted { .. } | Kind::Ranged(..) | Kind::LentRange(..) => {
+                        "method of a range"
+                    }
                     _ => "method of an iterator",
                 };
                 let name = name.to_string();
@@ -922,11 +925,14 @@ impl Inference<'_> {
         };
         let (construct, name) = match self.unknowns.behind(items) {
             (_, Value::Open(_)) => ("argument without a known type of", by),
-            (0 | 1, Value::Iterator(..) | Value::Vec(_) | Value::Slice(_) | Value::Option(_))
-                if self.is_mutable(items) =>
-            {
-                ("iterator over", "&mut")
-            }
+            (
+                0 | 1,
+                Value::Iterator(..)
+                | Value::Vec(_)
+                | Value::Slice(_)
+                | Value::Option(_)
+                | Value::Range(..),
+            ) if self.is_mutable(items) => ("iterator over", "&mut"),
             (0, Value::Iterator(item, running)) => {
                 return Ok(GivenInTurn {
                     in_turn: InTurn::Iterator,
