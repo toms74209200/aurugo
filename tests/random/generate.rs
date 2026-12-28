@@ -585,12 +585,19 @@ impl Spans {
     fn between(start: u8, end: u8) -> Spans {
         Spans { whole: span_of(start, end), within: start..=end }
     }
+    fn ask(&mut self) -> (Option<u8>, u8, Option<u8>) {
+        (self.whole.next(), self.whole.start, self.whole.next_back())
+    }
     fn whole(&self) -> Range<u8> {
         self.whole.clone()
     }
 }
 fn span_of(start: u8, end: u8) -> Range<u8> {
     start..end
+}
+fn asked(span: &mut Range<u8>, below: u8) -> Option<u8> {
+    let first = span.next()?;
+    span.find(|item| *item > first + below / 90)
 }
 fn shortened(mut span: Range<u8>, by: u8) -> Range<u8> {
     span.end = span.end / 2 + by;
@@ -4811,7 +4818,7 @@ impl Generator {
             "trace_u8(FIRST, 5)",
         ]);
         let shows = |value: &str| format!("trace_owned(SHOWN, format!(\"{{:?}}\", {value}));");
-        let written = match self.below(22) {
+        let written = match self.below(34) {
             0 => "PLACE = END..END + 4;".to_string(),
             1 => "PLACE.end = END;".to_string(),
             2 => "PLACE.start /= 2; PLACE.end = PLACE.start + END;".to_string(),
@@ -4847,6 +4854,39 @@ impl Generator {
                 "let sums = |span: std::ops::Range<u8>| span.map(|item| item as usize).sum::<usize>(); {}",
                 shows("(sums(PLACE.clone()), sums(END..7))")
             ),
+            21 => shows("(PLACE.start, PLACE.next(), PLACE.start, PLACE.next_back(), PLACE.end)"),
+            22 => shows(
+                "(PLACE.by_ref().take(2).map(|item| trace_u8(FIRST, item)).collect::<Vec<_>>(), PLACE.next(), &PLACE)",
+            ),
+            23 => format!(
+                "for item in &mut PLACE {{ if trace_u8(FIRST, item) >= END {{ break; }} }} {}",
+                shows("&PLACE")
+            ),
+            24 => format!(
+                "while let Some(item) = PLACE.next() {{ trace_u8(FIRST, item); PLACE.end = END; }} {}",
+                shows("&PLACE")
+            ),
+            25 => shows(
+                "(PLACE.any(|item| trace_u8(FIRST, item) > 2), PLACE.position(|item| item % 3 == 1), PLACE.find(|item| *item > END), &PLACE)",
+            ),
+            26 => shows("(first.iter().zip(PLACE.by_ref()).count(), &PLACE)"),
+            27 => format!(
+                "let mut ask = || PLACE.next().map(|item| item / 2); {} {}",
+                shows("(ask(), ask())"),
+                shows("&PLACE")
+            ),
+            28 => format!(
+                "let mut from = END..; {}",
+                shows("(from.next(), from.by_ref().skip(1).next(), from.nth(2), &from)")
+            ),
+            29 => shows(
+                "(PLACE.next_back() == Some(PLACE.end), Some(PLACE.start) == PLACE.next(), &PLACE)",
+            ),
+            30 => shows(
+                "(PLACE.next() == None || PLACE.by_ref().rev().take(2).count() > 1, PLACE.by_ref().chain(END..4).last(), &PLACE)",
+            ),
+            31 => shows("(asked(&mut PLACE, start), &PLACE)"),
+            32 => shows("(held.ask(), held.whole())"),
             _ => format!(
                 "let kept = PLACE.clone(); let ask = move || kept.len(); PLACE = 1..END; {}",
                 shows("(ask(), PLACE.len())")
