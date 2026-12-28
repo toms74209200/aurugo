@@ -1,3 +1,5 @@
+use std::ops::AddAssign;
+
 struct Log {
     seen: i32,
     values: Vec<i32>,
@@ -98,6 +100,31 @@ pub fn assignments() {
     println!("{} {}", a.seen, b.values[1]);
     b.values[index(&mut a, 1)] += seen(&mut a, 2);
     println!("{} {}", a.seen, b.values[1]);
+}
+
+fn same<T>(log: &mut Log, step: i32, value: T) -> T {
+    seen(log, step);
+    value
+}
+
+fn start<'a, T>(values: &'a mut Vec<T>, log: &mut Log) -> &'a mut T {
+    seen(log, 3);
+    &mut values[0]
+}
+
+fn increased<T: AddAssign>(values: &mut Vec<T>, by: (T, T), log: &mut Log) {
+    values[index(log, 1)] += same(log, 2, by.0);
+    *start(values, log) += same(log, 4, by.1);
+}
+
+pub fn generic_assignments() {
+    let mut a = empty();
+    let mut numbers = vec![1, 2];
+    increased(&mut numbers, (10, 20), &mut a);
+    println!("{} {numbers:?}", a.seen);
+    let mut bytes = vec![3u8, 4];
+    increased(&mut bytes, (50, 60), &mut a);
+    println!("{} {bytes:?}", a.seen);
 }
 
 pub fn results() {

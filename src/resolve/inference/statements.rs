@@ -1213,7 +1213,11 @@ impl<'a> Inference<'a> {
                 self.changes.push(place.root);
                 let types = [ty, value.ty].map(|ty| self.unknowns.found(ty));
                 let (statements, value) = match types {
-                    [Inferred::Value(Value::String), _] | [_, Inferred::Reference(_)] => {
+                    [Inferred::Value(Value::String), _]
+                    | [
+                        _,
+                        Inferred::Reference(_) | Inferred::Value(Value::Parameter(_)),
+                    ] => {
                         still_behind?;
                         (before, value)
                     }
@@ -1576,6 +1580,7 @@ mod tests {
             ("*n <<=\n&{ n = o; 1 };", replaced),
             ("v[0] -=\n&{ v = w; 1 };", replaced),
             ("let g = |x| *n +=\n{ n = o; x };", replaced),
+            ("*x +=\n{ x = y; z };", replaced),
             ("*n +=\n{ n = o; 1 };", None),
             ("v[0] -=\n{ v = w; 1 };", None),
             ("*n +=\n&{ s = t; 1 };", None),
@@ -1583,7 +1588,7 @@ mod tests {
         ];
         for (body, construct) in cases {
             let source = format!(
-                "fn f<'a>(mut s: &'a mut String, t: &'a mut String, mut n: &'a mut u8, o: &'a mut u8, mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) {{ {body} }}"
+                "fn f<'a, T: std::ops::AddAssign>(mut x: &'a mut T, y: &'a mut T, z: T, mut s: &'a mut String, t: &'a mut String, mut n: &'a mut u8, o: &'a mut u8, mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) {{ {body} }}"
             );
             let expected = construct.map(|construct| {
                 let name = body

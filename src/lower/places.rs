@@ -130,7 +130,7 @@ impl Lowering<'_, '_> {
         value: &Expr<Type>,
     ) -> Vec<go::Statement> {
         let (before, reached, value) = match (ty, &value.ty) {
-            (Type::String, _) | (_, Type::Reference(_)) => {
+            (Type::String, _) | (_, Type::Reference(_) | Type::Parameter(_)) => {
                 let steps = self.evaluated(place);
                 let Lifted { before, value } = self.value(value);
                 let reached = self.reached(place, steps, before, slice::from_ref(&value));
@@ -804,6 +804,39 @@ mod tests {
             let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_calculate_with_a_type_parameter_then_returns_the_place_before_the_value() {
+        let cases = [
+            ("v[1] += a", "(*v)[1] = add((*v)[1], a)"),
+            (
+                "v[c(1)] += d(a)",
+                "var index uint = C(1)
+                _ = (*v)[index]
+                (*v)[index] = add((*v)[index], D(a))",
+            ),
+            (
+                "*e(v) += d(a)",
+                "var value *T = E(v)
+                *value = add(*value, D(a))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::ops::AddAssign; fn c(a: usize) -> usize {{ a }} fn d<T>(a: T) -> T {{ a }} fn e<T>(a: &mut Vec<T>) -> &mut T {{ &mut a[0] }}
+                fn f<T: AddAssign>(v: &mut Vec<T>, a: T) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F["));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
