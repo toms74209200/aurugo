@@ -1208,7 +1208,7 @@ impl<'a> Inference<'a> {
             given.try_for_each(|(unknown, ty)| self.same(line, unknown, ty))?;
         }
         let arguments = arguments.iter().zip(types);
-        let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
+        let arguments = arguments.map(|(argument, ty)| self.passed(argument, ty));
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses
             .extend(arguments.iter().map(|argument| argument.ty));
@@ -1616,6 +1616,13 @@ impl<'a> Inference<'a> {
         let expr = self.as_written(source, expected)?;
         self.not_lent_by_map(source.line, &expr)?;
         self.as_expected(source.line, expr, expected)
+    }
+
+    fn passed(&mut self, source: &syntax::Expr, expected: Inferred) -> Result<OpenExpr, Error> {
+        let passed = self.as_written(source, Some(expected))?;
+        let passed = self.as_expected(source.line, passed, Some(expected))?;
+        self.coerce(source.line, passed.ty, expected)?;
+        Ok(passed)
     }
 
     fn expects_shared(&self, expected: Inferred) -> bool {

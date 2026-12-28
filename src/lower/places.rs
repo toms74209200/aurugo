@@ -3043,4 +3043,124 @@ mod tests {
             assert_eq!(found, expected, "{body}");
         }
     }
+
+    #[test]
+    fn when_passed_with_value_of_a_map_then_returns_it_stored_after_the_call() {
+        let cases = [
+            (
+                "u(m.entry(a).or_insert(0))",
+                "var value uint8 = orInsert(m, a, 0)
+                U(&value)
+                m[a] = value",
+            ),
+            (
+                "let b = u(m.entry(a).or_insert(0)) + m[&a]",
+                "var value uint8 = orInsert(m, a, 0)
+                var value2 uint8 = U(&value)
+                m[a] = value
+                var b uint8 = add(value2, valueAt(m, a))
+                _ = b",
+            ),
+            (
+                "t(m.entry(a).or_insert(0), o.get_mut(&k).unwrap()); k += 1",
+                "var value uint8 = orInsert(m, a, 0)
+                var key uint8 = k
+                var value2 uint8 = unwrapOption(getValue(o, key))
+                T(&value, &value2)
+                m[a] = value
+                o[key] = value2
+                k = add(k, 1)",
+            ),
+            (
+                "n(m.entry(k).or_insert(0), { k += 1; k })",
+                "var key uint8 = k
+                var value uint8 = orInsert(m, key, 0)
+                var value2 uint8
+                {
+                k = add(k, 1)
+                value2 = k
+                }
+                N(&value, value2)
+                m[key] = value",
+            ),
+            (
+                "l(v.entry(a).or_default())",
+                "var value []uint8 = orInsert(v, a, []uint8{})
+                L(value)
+                v[a] = value",
+            ),
+            (
+                "l(&mut s.get_mut(&a).unwrap().v)",
+                "var value S = unwrapOption(getValue(s, a))
+                L(value.V)
+                s[a] = value",
+            ),
+            (
+                "u(&mut s.get_mut(&a).unwrap().n)",
+                "var value S = unwrapOption(getValue(s, a))
+                U(&value.N)
+                s[a] = value",
+            ),
+            (
+                "i(h.entry(a).or_insert(E::B))",
+                "var value E = orInsert(h, a, E(EB{}))
+                I(&value)
+                h[a] = value",
+            ),
+            (
+                "w.append(v.entry(a).or_default())",
+                "var value []uint8 = orInsert(v, a, []uint8{})
+                moveElements(&w, &value)
+                v[a] = value",
+            ),
+            (
+                "let g = |b: &mut u8| *b += 1; g(m.entry(a).or_insert(0))",
+                "var g func(*uint8) = func(b *uint8) {
+                *b = add(*b, 1)
+                }
+                var value uint8 = orInsert(m, a, 0)
+                g(&value)
+                m[a] = value",
+            ),
+            (
+                "r(m.entry(a).or_insert(0))",
+                "var value uint8 = orInsert(m, a, 0)
+                R(value)",
+            ),
+            (
+                "let c = m.entry(a).or_insert(0); u(c); t(c, &mut k)",
+                "var c uint8 = orInsert(m, a, 0)
+                U(&c)
+                m[a] = c
+                T(&c, &k)
+                m[a] = c",
+            ),
+            (
+                "while u(m.entry(a).or_insert(0)) < 3 {}",
+                "for {
+                var value uint8 = orInsert(m, a, 0)
+                var value2 uint8 = U(&value)
+                m[a] = value
+                if !(value2 < 3) {
+                break
+                }
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8, v: Vec<u8> }} enum E {{ A(u8), B }} fn u(a: &mut u8) -> u8 {{ *a += 1; *a }} fn t(a: &mut u8, b: &mut u8) {{}} fn n(a: &mut u8, b: u8) {{}} fn l(a: &mut [u8]) {{}} fn i(a: &mut E) {{}} fn r(a: &u8) {{}}
+                fn f(mut m: HashMap<u8, u8>, mut o: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut h: HashMap<u8, E>, mut w: Vec<u8>, mut k: u8, a: u8) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
 }

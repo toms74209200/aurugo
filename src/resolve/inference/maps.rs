@@ -196,6 +196,9 @@ mod tests {
             "match e.get_mut(&1).unwrap() { E::A(n) => *n = 1, E::B => {} }",
             "match *e.get_mut(&1).unwrap() { E::A(ref mut n) => *n = 1, E::B => {} }",
             "let S { n } = s.get_mut(&1).unwrap();",
+            "u(m.entry(1).or_insert(2));",
+            "y.append(v.entry(1).or_default());",
+            "let g = |c: &mut u8| *c += 1; g(m.entry(1).or_insert(2));",
             "t.entry(1).or_insert(2);",
             "t.get_mut(1).unwrap();",
         ];
@@ -203,7 +206,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
                 #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
-                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn l(a: &mut u8) -> &mut u8 {{ a }} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
                 fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
@@ -219,14 +222,15 @@ mod tests {
             "let c =\nif a { m.entry(1).or_insert(2) } else { return; };",
             "\nif a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) };",
             "*\n(if a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) }) += 1;",
-            "u(\nm.entry(1).or_insert(2));",
-            "y.append(\nv.entry(1).or_default());",
             "let c = |k: &'a mut HashMap<u8, u8>|\nk.entry(1).or_insert(2);",
             "let c = loop { break\nm.entry(1).or_insert(2); };",
             "s.get_mut(&1).unwrap()\n.p();",
             "let c = s.get_mut(&1).unwrap(); c\n.p();",
             "let c; c =\nm.entry(1).or_insert(2);",
             "let mut c = &mut 1; let d = m.entry(1).or_insert(2);\nc = d;",
+            "let c =\nl(m.entry(1).or_insert(2));",
+            "let g = |c: &'a mut u8| c; let c =\ng(m.entry(1).or_insert(2));",
+            "\nu(if a { m.entry(1).or_insert(2) } else { m.entry(2).or_insert(2) });",
             "let c = Some(\nm.entry(1).or_insert(2));",
             "let c = vec![\nm.entry(1).or_insert(2)];",
             "\nlet c = { let d = m.entry(1).or_insert(2); d };",
@@ -236,7 +240,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
                 #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
-                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn l(a: &mut u8) -> &mut u8 {{ a }} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
                 fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
             );
             let construct = "reference to a value of a HashMap that is returned, stored or the value of a branch";
@@ -281,7 +285,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
                 #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
-                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn l(a: &mut u8) -> &mut u8 {{ a }} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
                 fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
             );
             let name = name.to_string();
@@ -307,7 +311,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
                 #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
-                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
+                fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn l(a: &mut u8) -> &mut u8 {{ a }} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
                 fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
             );
             let reason = Reason::Types;

@@ -114,7 +114,7 @@ impl Inference<'_> {
             return unsupported("number of arguments for");
         }
         let arguments = arguments.iter().zip(types);
-        let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
+        let arguments = arguments.map(|(argument, ty)| self.passed(argument, ty));
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses.push(callee.ty);
         let result = slots.result.map(|result| {

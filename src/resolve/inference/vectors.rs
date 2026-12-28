@@ -182,7 +182,7 @@ impl Inference<'_> {
             (Parameter::Emptied, _) => {
                 let vec = Inferred::Value(Value::Vec(element));
                 let slot = self.unknowns.mutable_reference(line, vec);
-                let emptied = self.typed(argument, Inferred::MutableReference(slot))?;
+                let emptied = self.passed(argument, Inferred::MutableReference(slot))?;
                 self.staying(line, &emptied)?;
                 return Ok(Box::new(emptied));
             }
