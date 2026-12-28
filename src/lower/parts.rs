@@ -525,6 +525,14 @@ mod tests {
                 }",
             ),
             (
+                "&v[1..][g()]",
+                "{
+                var value []uint8 = v[1:]
+                var value2 Range[uint] = G()
+                b = sliceOf(value, value2.Start, value2.End)
+                }",
+            ),
+            (
                 "&p.t[p.next()]",
                 "{
                 var value string = p.T
