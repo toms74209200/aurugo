@@ -84,15 +84,17 @@ impl Inference<'_> {
                 return Err(Error { line, reason });
             };
             self.coerce(line, sought.ty, usize)?;
-            if let Value::Slice(_) = value {
-                self.elements_kept(line, &receiver, changes_before)?;
-            }
             let is_taken_first = receiver.is_inside_a_local() && !written.is_inside_a_local();
-            let (statements, receiver) = match self.changes[changes_before..] {
+            let is_read_later = matches!(value, Value::Slice(_)) && written.is_inside_a_local();
+            let behind = root_of(&receiver).map(|(_, local)| Root::Behind(local));
+            let (statements, receiver) = match &self.changes[changes_before..] {
                 [_, ..] if is_taken_first => {
                     let ty = receiver.ty;
                     let (stored, kind) = self.stored(receiver);
                     (vec![stored], Expr { ty, kind })
+                }
+                changes if is_read_later && behind.is_some_and(|root| changes.contains(&root)) => {
+                    self.with_element_lent(line, receiver)?
                 }
                 [..] => (Vec::new(), receiver),
             };
@@ -219,30 +221,48 @@ impl Inference<'_> {
         Err(Error { line, reason })
     }
 
-    fn elements_kept(
-        &self,
-        line: usize,
-        receiver: &OpenExpr,
-        changes_before: usize,
-    ) -> Result<(), Error> {
-        let Some((_, local)) = root_of(receiver) else {
-            return Ok(());
-        };
-        let is_lent = inwards(receiver).any(|part| match part.reached() {
+    fn is_element_of_lent_slice(&self, place: &OpenExpr) -> bool {
+        match place.reached() {
             Reached::InElement(of) => {
                 !matches!(self.unknowns.found(of.ty), Inferred::Reference(_))
                     && matches!(self.unknowns.behind(of.ty), (_, Value::Slice(_)))
             }
             Reached::Local(_) | Reached::Within(_) | Reached::InPart(_) | Reached::Value => false,
-        });
-        let changes = &self.changes[changes_before..];
-        if !(is_lent && changes.contains(&Root::Behind(local))) {
-            return Ok(());
         }
-        let construct = "index that changes the elements behind";
-        let name = self.locals[local.0].0.clone();
-        let reason = Reason::Meaning { construct, name };
-        Err(Error { line, reason })
+    }
+
+    fn with_element_lent(
+        &mut self,
+        line: usize,
+        Expr { ty, kind }: OpenExpr,
+    ) -> Result<(Vec<OpenStatement>, OpenExpr), Error> {
+        let (before, kind) = match kind {
+            Kind::Field { receiver, field } => {
+                let (before, receiver) = self.with_element_lent(line, *receiver)?;
+                let receiver = Box::new(receiver);
+                (before, Kind::Field { receiver, field })
+            }
+            Kind::Unboxed(operand) => {
+                let (before, operand) = self.with_element_lent(line, *operand)?;
+                (before, Kind::Unboxed(Box::new(operand)))
+            }
+            Kind::Dereference(operand) => {
+                let (before, operand) = self.with_element_lent(line, *operand)?;
+                (before, Kind::Dereference(Box::new(operand)))
+            }
+            kind => {
+                let place = Expr { ty, kind };
+                if !self.is_element_of_lent_slice(&place) {
+                    return Ok((Vec::new(), place));
+                }
+                let lent = self.borrow((line, "&mut"), place)?;
+                let ty = lent.ty;
+                let (stored, kind) = self.stored(lent);
+                let element = self.behind(Expr { ty, kind }.into());
+                return Ok((vec![stored], element));
+            }
+        };
+        Ok((before, Expr { ty, kind }))
     }
 
     pub(super) fn unsized_in(&self, ty: Inferred) -> Option<(PartOf, Inferred)> {
@@ -547,36 +567,6 @@ mod tests {
             let expected = construct.map(|construct| {
                 let name = body.trim_start_matches(['\n', '(', '*']);
                 let name = name[..1].to_string();
-                let reason = Reason::Meaning { construct, name };
-                Error { line: 3, reason }
-            });
-            let program = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(program.err(), expected, "{body}");
-        }
-    }
-
-    #[test]
-    fn when_at_with_an_index_that_changes_an_element_it_goes_through_then_returns_its_line() {
-        let changed = Some("index that changes the elements behind");
-        let cases = [
-            ("m[0].s[\n{ m[0].s = o; 0 }];", changed),
-            ("m[0].b.s[\n{ m[1].s = o; 0 }];", changed),
-            ("m[0].s[\ncut(m)];", changed),
-            ("m[0].s[\n{ n[0].s = o; 0 }];", None),
-            ("m[0].s[\n{ m[0].s = o; 0 }..];", None),
-            ("m[0].s.get(\n{ m[0].s = o; 0 });", None),
-            ("w[0][\n{ n[0].s = o; 0 }];", None),
-            ("t.w[0][\n{ t.s = o; 0 }];", None),
-            ("t.r[0].s[\n{ t.s = o; 0 }];", None),
-            ("m[0].v[\n{ m[0].v = v; 0 }];", None),
-        ];
-        for (body, construct) in cases {
-            let source = format!(
-                "struct T<'a> {{ s: &'a [u8], b: Box<S<'a>>, w: &'a [&'a [u8]], v: &'a Vec<u8>, r: Vec<S<'a>> }} struct S<'a> {{ s: &'a [u8] }} fn cut(m: &mut [T]) -> usize {{ m[0].s = m[1].s; 0 }}
-                fn f<'a>(m: &mut [T<'a>], n: &mut [T<'a>], o: &'a [u8], w: &'a [&'a [u8]], t: &mut T<'a>, v: &'a Vec<u8>) {{ {body} }}"
-            );
-            let expected = construct.map(|construct| {
-                let name = "m".to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 3, reason }
             });
