@@ -1586,7 +1586,10 @@ mod tests {
             ("*n +=\n&{ n = o; 1 };", Some("n")),
             ("*n <<=\n&{ n = o; 1 };", Some("n")),
             ("v[0] -=\n&{ v = w; 1 };", Some("v")),
-            ("let g = |x| *n +=\n{ n = o; x };", Some("n")),
+            (
+                "let mut q = Vec::new(); *n +=\n{ n = o; q[0] }; q.push(&1);",
+                Some("n"),
+            ),
             ("*x +=\n{ x = y; z };", Some("x")),
             ("*n +=\n{ n = o; 1 };", None),
             ("v[0] -=\n{ v = w; 1 };", None),

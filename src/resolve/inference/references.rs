@@ -539,7 +539,7 @@ mod tests {
             ("(*m)\n.extend({ m = o; vec![1] });", Some("m")),
             ("m[1..]\n.swap({ m = o; 0 }, 1);", Some("m")),
             (
-                "m[0..]\n.swap(0, if m[0] == 1 { m = o; 1 } else { 0 });",
+                "m[0..]\n.swap(0, if o[0] == 1 { m = o; 1 } else { 0 });",
                 Some("m"),
             ),
             ("t.v\n.push({ t = p; 1 });", Some("t")),
@@ -557,7 +557,7 @@ mod tests {
             ("m\n.contains(&{ m = o; 1 });", None),
             ("t.n\n.pow({ t.n = 2; t = p; 1 });", None),
             ("m\n.push({ t = p; 1 });", None),
-            ("m\n.push({ m[0] = 2; 1 });", None),
+            ("t.v\n.push({ t.n = 2; 1 });", None),
             ("m = o; m\n.push(1);", None),
             ("m\n.push(1); m = o;", None),
             ("let mut q = vec![0]; q\n.push({ m = o; 1 });", None),
