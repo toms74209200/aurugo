@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use crate::chains::Ends;
 use crate::helpers::{
-    Next, Reversed, any_iter, collect_iter, count_iter, find_iter, last_iter, max_by_key_iter,
-    nth_iter, rev_iter, rposition_iter, sum_iter, until_none, values_of,
+    Next, Reversed, any_iter, collect_iter, collect_text, count_iter, find_iter, last_iter,
+    max_by_key_iter, nth_iter, rev_iter, rposition_iter, sum_iter, until_none, values_of,
 };
 use crate::library::Values;
 use crate::world::{COUNTS, Count, Event, Place, Value, World};
@@ -247,6 +247,31 @@ fn collected() -> Use {
     }
 }
 
+fn written() -> Use {
+    let part = |world: &Rc<World>| {
+        let kept = world.keeping(OF_CLOSURE);
+        move |value| kept(value).map(|_| "a".to_string())
+    };
+    let given = |world: &World, text: Option<String>| match text {
+        Some(text) => world.happens(Event::Counted(text.len())),
+        None => world.happens(Event::Given(None)),
+    };
+    let used = whole(
+        |it| format!("{it}.map(|_| Some(\"a\".to_string())).collect::<Option<String>>();"),
+        "untilNone",
+        move |it, world| given(world, it.map(part(world)).collect()),
+        move |mut it, world| {
+            let part = part(world);
+            given(world, until_none(|| it.next().map(&part), collect_text));
+        },
+    );
+    Use {
+        before: vec!["untilNone", "mapIter"],
+        after: vec!["collectText"],
+        ..used
+    }
+}
+
 fn summed() -> Use {
     let one = |world: &Rc<World>| {
         let kept = world.keeping(OF_CLOSURE);
@@ -361,6 +386,7 @@ pub fn uses() -> Vec<Use> {
             },
         ),
         collected(),
+        written(),
         summed(),
     ];
     let asks = COUNTS.map(nth).into_iter().chain([next(), any()]);
