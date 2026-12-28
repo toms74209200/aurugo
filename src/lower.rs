@@ -1972,7 +1972,7 @@ mod tests {
     use crate::library::TupleFunction;
     use crate::modules::ModuleId;
     use crate::parse::parse;
-    use crate::primitive::{Logical, Sign};
+    use crate::primitive::{Logical, RangeKind, Sign};
     use crate::program::{
         Block, ChangedBy, Checked, Condition, Control, Invoked, Let, Statement, Usage,
     };
@@ -2479,6 +2479,8 @@ mod tests {
     fn when_lower_with_use_of_shared_declarations_then_returns_each_once() {
         let [option, result] = [LibraryType::Option, LibraryType::Result].map(Shared::Library);
         let iterator = Shared::Library(LibraryType::Iterator);
+        let kinds = [RangeKind::Excluded, RangeKind::Included];
+        let [range, inclusive] = kinds.map(|kind| Shared::Library(LibraryType::Range(kind)));
         let [add, neg] = [HelperName::Add, HelperName::Neg].map(Shared::Helper);
         let helpers = [HelperName::IterSlice, HelperName::SumIter];
         let [iter_slice, sum_iter] = helpers.map(Shared::Helper);
@@ -2661,6 +2663,31 @@ mod tests {
                     shared.chain([option, iterator, pair]).collect()
                 },
             ),
+            ("fn f() { let a = 0..Some(1).unwrap(); }", {
+                let unwrap_option = Shared::Helper(HelperName::UnwrapOption);
+                vec![option, range, unwrap_option]
+            }),
+            ("fn f() { ((0..1), true).0.sum::<u8>(); }", {
+                let helpers = [HelperName::IterRangeOf, HelperName::IterRange];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, pair, range, Shared::Integer, sum_iter];
+                shared.chain(types).collect()
+            }),
+            ("fn f() { ((0..=1), true).0.sum::<u8>(); }", {
+                let helpers = [HelperName::IterInclusiveOf, HelperName::IterInclusive];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, pair, inclusive, Shared::Integer, sum_iter];
+                shared.chain(types).collect()
+            }),
+            ("fn f(a: u8) { (0..=a).len(); }", {
+                let helpers = [HelperName::IterInclusive, HelperName::LenOf];
+                let shared = helpers.map(Shared::Helper).into_iter();
+                let types = [option, iterator, Shared::Integer];
+                shared
+                    .chain(types)
+                    .chain([Shared::Length(Length::Inclusive)])
+                    .collect()
+            }),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -2768,6 +2795,47 @@ mod tests {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
             let source = format!("fn g(a: u8) -> u8 {{ a }} fn f(a: u8) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            assert!(file.contains(expected), "{file}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_range_that_acts_after_a_condition_then_returns_it_inside_the_branch() {
+        let cases = [
+            (
+                "c && { let q = t(r); q }.count() == 1",
+                "\tif c {
+\t\tvar value Range[uint8]
+\t\t{
+\t\t\tvar q Range[uint8] = T(r)
+\t\t\tvalue = q
+\t\t}
+\t\treturn countIter(iterRangeOf(value)) == 1
+\t} else {
+",
+            ),
+            (
+                "c && ({ let q = u(n); q }..3) == (0..3)",
+                "\tif c {
+\t\tvar value uint8
+\t\t{
+\t\t\tvar q uint8 = U(n)
+\t\t\tvalue = q
+\t\t}
+\t\treturn Range[uint8]{Start: value, End: 3} == Range[uint8]{Start: 0, End: 3}
+\t} else {
+",
+            ),
+        ];
+        for (value, expected) in cases {
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let source = format!(
+                "use std::ops::Range; fn t(a: Range<u8>) -> Range<u8> {{ a }} fn u(a: u8) -> u8 {{ a }}
+                fn f(c: bool, n: u8, r: Range<u8>) -> bool {{ {value} }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
             assert!(file.contains(expected), "{file}");

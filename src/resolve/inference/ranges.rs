@@ -825,7 +825,12 @@ mod tests {
     fn when_method_of_range_with_each_range_then_returns_a_value_of_its_type() {
         let (bool, usize) = (Type::Bool, Type::Integer(Integer::Usize));
         let byte = Type::Reference(Rc::new(Type::Integer(Integer::U8)));
+        let range = Type::Range(RangeKind::Excluded, Rc::new(Type::Integer(Integer::U8)));
         let cases = [
+            ("(0..a).clone()", &range),
+            ("(0..a).to_owned()", &range),
+            ("r.clone()", &range),
+            ("r.to_owned()", &range),
             ("(0..a).len()", &usize),
             ("(0..=a).len()", &usize),
             ("r.len()", &usize),

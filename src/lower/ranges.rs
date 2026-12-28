@@ -247,6 +247,12 @@ mod tests {
                 }",
             ),
             (
+                "return p.contains(&x);",
+                "var start int32 = p.Start
+                var end int32 = p.End
+                return x >= start && x < end",
+            ),
+            (
                 "let mut r = x..5; return r.clone().contains(&{ r.end = 9; 7 });",
                 "var r Range[int32] = Range[int32]{Start: x, End: 5}
                 var start int32 = r.Start
@@ -273,7 +279,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap;
                 fn g(a: i32) -> i32 {{ a }} fn h(a: i32) -> std::ops::Range<i32> {{ a..5 }} fn next(a: &mut i32) -> i32 {{ *a += 1; *a }}
-                fn f(c: bool, mut x: i32, v: &[i32], m: &HashMap<u8, u8>) -> bool {{ {body} }}"
+                fn f(c: bool, mut x: i32, v: &[i32], m: &HashMap<u8, u8>, p: Box<std::ops::Range<i32>>) -> bool {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

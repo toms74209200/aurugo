@@ -426,11 +426,18 @@ mod tests {
                 b = sliceOf(value, value2.Start, value2.End)
                 }",
             ),
+            (
+                "&t[g()]",
+                "{
+                var value Range[uint] = G()
+                b = textOf(t, value.Start, value.End)
+                }",
+            ),
         ];
         for (value, expected) in cases {
             let source = format!(
                 "fn g() -> std::ops::Range<usize> {{ 0..1 }}
-                fn f(v: &[u8], w: &[Vec<u8>]) {{ let b = {value}; b; }}"
+                fn f(v: &[u8], w: &[Vec<u8>], t: &str) {{ let b = {value}; b; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
