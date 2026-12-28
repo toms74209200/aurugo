@@ -192,6 +192,24 @@ pub fn through_chains(range: &mut Range<i8>, values: &[i8]) {
     println!("{} {range:?}", range.by_ref().chain(0..2).count());
 }
 
+pub fn by_their_count(range: &mut Range<i8>, values: &[i8]) {
+    println!("{} {}", range.by_ref().len(), range.len());
+    println!("{:?} {range:?}", range.by_ref().enumerate().next_back());
+    println!(
+        "{:?} {range:?}",
+        values.iter().zip(range.by_ref()).next_back()
+    );
+    println!(
+        "{:?} {range:?}",
+        range
+            .by_ref()
+            .chain(5..7)
+            .rev()
+            .filter(|number| *number < 5)
+            .nth(1)
+    );
+}
+
 pub fn captured(range: Range<i8>) {
     let mut lent = range.clone();
     let mut ask = |more: i8| lent.next().map(|number| number / 2 + more);

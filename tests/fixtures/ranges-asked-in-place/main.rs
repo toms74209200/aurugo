@@ -48,6 +48,12 @@ fn main() {
             });
             println!("{} {}", range.start, range.end);
         }
+        for length in 0..4 {
+            let mut range = start..end;
+            attempt("by_their_count", || {
+                sample::by_their_count(&mut range, &[7, 8, 9][..length])
+            });
+        }
         attempt("captured", || sample::captured(start..end));
     }
     let mut ids = Ids::new(0, 0);

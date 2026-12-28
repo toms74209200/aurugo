@@ -54,6 +54,10 @@ func main() {
 			attempt("through_chains", func() { sample.ThroughChains(numbers, values) })
 			fmt.Println(numbers.Start, numbers.End)
 		}
+		for length := range 4 {
+			values := []int8{7, 8, 9}[:length]
+			attempt("by_their_count", func() { sample.ByTheirCount(both(), values) })
+		}
 		attempt("captured", func() { sample.Captured(*both()) })
 	}
 	ids := sample.IdsNew(0, 0)
