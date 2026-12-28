@@ -84,6 +84,9 @@ impl Inference<'_> {
                 return Err(Error { line, reason });
             };
             self.coerce(line, sought.ty, usize)?;
+            if let Value::Slice(_) = value {
+                self.elements_kept(line, &receiver, changes_before)?;
+            }
             let is_taken_first = receiver.is_inside_a_local() && !written.is_inside_a_local();
             let (statements, receiver) = match self.changes[changes_before..] {
                 [_, ..] if is_taken_first => {
@@ -211,6 +214,32 @@ impl Inference<'_> {
             return Ok(());
         }
         let construct = "index that replaces the reference";
+        let name = self.locals[local.0].0.clone();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
+    }
+
+    fn elements_kept(
+        &self,
+        line: usize,
+        receiver: &OpenExpr,
+        changes_before: usize,
+    ) -> Result<(), Error> {
+        let Some((_, local)) = root_of(receiver) else {
+            return Ok(());
+        };
+        let is_lent = inwards(receiver).any(|part| match part.reached() {
+            Reached::InElement(of) => {
+                !matches!(self.unknowns.found(of.ty), Inferred::Reference(_))
+                    && matches!(self.unknowns.behind(of.ty), (_, Value::Slice(_)))
+            }
+            Reached::Local(_) | Reached::Within(_) | Reached::InPart(_) | Reached::Value => false,
+        });
+        let changes = &self.changes[changes_before..];
+        if !(is_lent && changes.contains(&Root::Behind(local))) {
+            return Ok(());
+        }
+        let construct = "index that changes the elements behind";
         let name = self.locals[local.0].0.clone();
         let reason = Reason::Meaning { construct, name };
         Err(Error { line, reason })
@@ -518,6 +547,36 @@ mod tests {
             let expected = construct.map(|construct| {
                 let name = body.trim_start_matches(['\n', '(', '*']);
                 let name = name[..1].to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 3, reason }
+            });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_at_with_an_index_that_changes_an_element_it_goes_through_then_returns_its_line() {
+        let changed = Some("index that changes the elements behind");
+        let cases = [
+            ("m[0].s[\n{ m[0].s = o; 0 }];", changed),
+            ("m[0].b.s[\n{ m[1].s = o; 0 }];", changed),
+            ("m[0].s[\ncut(m)];", changed),
+            ("m[0].s[\n{ n[0].s = o; 0 }];", None),
+            ("m[0].s[\n{ m[0].s = o; 0 }..];", None),
+            ("m[0].s.get(\n{ m[0].s = o; 0 });", None),
+            ("w[0][\n{ n[0].s = o; 0 }];", None),
+            ("t.w[0][\n{ t.s = o; 0 }];", None),
+            ("t.r[0].s[\n{ t.s = o; 0 }];", None),
+            ("m[0].v[\n{ m[0].v = v; 0 }];", None),
+        ];
+        for (body, construct) in cases {
+            let source = format!(
+                "struct T<'a> {{ s: &'a [u8], b: Box<S<'a>>, w: &'a [&'a [u8]], v: &'a Vec<u8>, r: Vec<S<'a>> }} struct S<'a> {{ s: &'a [u8] }} fn cut(m: &mut [T]) -> usize {{ m[0].s = m[1].s; 0 }}
+                fn f<'a>(m: &mut [T<'a>], n: &mut [T<'a>], o: &'a [u8], w: &'a [&'a [u8]], t: &mut T<'a>, v: &'a Vec<u8>) {{ {body} }}"
+            );
+            let expected = construct.map(|construct| {
+                let name = "m".to_string();
                 let reason = Reason::Meaning { construct, name };
                 Error { line: 3, reason }
             });
