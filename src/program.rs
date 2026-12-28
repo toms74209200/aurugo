@@ -14,7 +14,7 @@ use crate::method::Method;
 use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Ability, Arithmetic, Counting, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
+    Ability, Arithmetic, Counting, Cut, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
     Padding, Presentation, Range, Sign, Stream, Units, Width,
 };
 
@@ -518,28 +518,6 @@ pub(crate) enum Lookup {
 pub(crate) enum PartOf {
     Elements,
     Text,
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Cut<End> {
-    From(End),
-    Between([End; 2], Limit),
-}
-
-impl<A> Cut<A> {
-    pub(crate) fn ends(&self) -> &[A] {
-        match self {
-            Cut::From(start) => std::slice::from_ref(start),
-            Cut::Between(ends, _) => ends,
-        }
-    }
-
-    pub(crate) fn map<B>(self, mut change: impl FnMut(A) -> B) -> Cut<B> {
-        match self {
-            Cut::From(start) => Cut::From(change(start)),
-            Cut::Between(ends, limit) => Cut::Between(ends.map(change), limit),
-        }
-    }
 }
 
 #[derive(Debug, PartialEq)]

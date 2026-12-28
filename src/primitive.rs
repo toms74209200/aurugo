@@ -186,6 +186,28 @@ impl<A> Range<A> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Cut<End> {
+    From(End),
+    Between([End; 2], Limit),
+}
+
+impl<A> Cut<A> {
+    pub(crate) fn ends(&self) -> &[A] {
+        match self {
+            Cut::From(start) => std::slice::from_ref(start),
+            Cut::Between(ends, _) => ends,
+        }
+    }
+
+    pub(crate) fn map<B>(self, mut change: impl FnMut(A) -> B) -> Cut<B> {
+        match self {
+            Cut::From(start) => Cut::From(change(start)),
+            Cut::Between(ends, limit) => Cut::Between(ends.map(change), limit),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Extent<End> {
     Whole,
