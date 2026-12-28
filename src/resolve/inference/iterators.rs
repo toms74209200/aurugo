@@ -893,27 +893,22 @@ impl Inference<'_> {
     ) -> Result<GivenInTurn, Error> {
         let item = Inferred::Value(Value::Open(end));
         let of = self.counted_by(line, item, kind.operator())?;
-        let construct = match (of, kind) {
-            (Counted::Integers(_), RangeKind::Excluded) => {
-                return Ok(GivenInTurn {
-                    in_turn: InTurn::Range(Limit::Excluded),
-                    item,
-                    asking: Way::ByIndex.into(),
-                });
-            }
-            (Counted::Integers(_), RangeKind::Included) => {
-                return Ok(GivenInTurn {
-                    in_turn: InTurn::Range(Limit::Included),
-                    item,
-                    asking: Way::Ranged.into(),
-                });
-            }
-            (Counted::Integers(_), RangeKind::From) => "ranges without an end in turn in",
-            (Counted::Chars, _) => "ranges of chars in turn in",
+        let limit = match (of, kind) {
+            (Counted::Integers(_), RangeKind::Excluded) => Ok(Limit::Excluded),
+            (Counted::Integers(_), RangeKind::Included) => Ok(Limit::Included),
+            (Counted::Integers(_), RangeKind::From) => Err("ranges without an end in turn in"),
+            (Counted::Chars, _) => Err("ranges of chars in turn in"),
         };
-        let name = by.to_string();
-        let reason = Reason::Meaning { construct, name };
-        Err(Error { line, reason })
+        let limit = limit.map_err(|construct| {
+            let name = by.to_string();
+            let reason = Reason::Meaning { construct, name };
+            Error { line, reason }
+        })?;
+        Ok(GivenInTurn {
+            in_turn: InTurn::Range(limit),
+            item,
+            asking: Way::Ranged.into(),
+        })
     }
 
     fn given_in_turn(
