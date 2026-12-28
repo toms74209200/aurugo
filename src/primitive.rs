@@ -216,6 +216,12 @@ impl RangeKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PartOf {
+    Elements,
+    Text,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Cut<End> {
     From(End),

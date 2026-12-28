@@ -6,11 +6,11 @@ use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::names::ExportedName;
 use crate::primitive::{
-    Arithmetic, Bitwise, Counting, Direction, Division, Extent, Integer, Limit, Range,
+    Arithmetic, Bitwise, Counting, Direction, Division, Extent, Integer, Limit, PartOf, Range,
 };
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, Listed, LocalId, Lookup, LoopForm,
-    LoopId, PartOf, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
+    LoopId, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
 };
 use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;

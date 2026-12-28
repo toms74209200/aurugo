@@ -1,6 +1,6 @@
 use crate::error::{Error, Reason};
-use crate::primitive::{Cut, Extent, Integer, Range, Sign};
-use crate::program::{Block, Control, Expr, Kind, Lookup, PartOf, Root};
+use crate::primitive::{Cut, Extent, Integer, PartOf, Range, Sign};
+use crate::program::{Block, Control, Expr, Kind, Lookup, Root};
 use crate::resolve::inference::ranges::again;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Value};

@@ -3,8 +3,8 @@ use std::iter::once;
 use crate::go;
 use crate::lower::{Lifted, Lowering};
 use crate::names::HelperName;
-use crate::primitive::{Cut, Limit};
-use crate::program::{Expr, PartOf, Type};
+use crate::primitive::{Cut, Limit, PartOf};
+use crate::program::{Expr, Type};
 
 pub(super) fn elements_between(limit: Limit) -> HelperName {
     match limit {

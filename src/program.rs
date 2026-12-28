@@ -15,7 +15,7 @@ use crate::modules::ModuleId;
 use crate::names::ExportedName;
 use crate::primitive::{
     Ability, Arithmetic, Counting, Cut, Derived, Ending, Extreme, Float, Integer, Limit, Operator,
-    Padding, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
+    Padding, PartOf, Presentation, Range, RangeKind, Sign, Stream, Units, Width,
 };
 
 #[derive(Debug, PartialEq)]
@@ -517,12 +517,6 @@ pub(crate) struct ParameterId(pub(crate) usize);
 pub(crate) enum Lookup {
     Element,
     Entry,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum PartOf {
-    Elements,
-    Text,
 }
 
 #[derive(Debug, PartialEq)]
