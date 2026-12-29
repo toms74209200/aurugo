@@ -20,7 +20,6 @@ mod tuples;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::identity;
-use std::iter::successors;
 use std::rc::Rc;
 
 use crate::go;
@@ -49,8 +48,8 @@ use crate::program::{
     Access, Base, Call, Callee, ChangedBy, Closure, Constant, Content, DefaultId, Definition,
     Effect, Expr, Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held,
     Holder, Interface, Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId,
-    Passing, Place, Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId,
-    Walk,
+    Passing, Place, Position, Program, Reached, Receiver, Side, Step, Storage, StoredField, Type,
+    TypeId, Walk,
 };
 use crate::sizes::{self, Element};
 
@@ -1021,12 +1020,16 @@ impl Lowering<'_, '_> {
     }
 
     fn may_change_while_lent(&self, place: &Expr<Type>, value: &go::Expr) -> Option<go::Expr> {
-        let mut parts = successors(Some(place), |part| part.reached().through());
-        let reference =
-            parts.find(|part| matches!(part.ty, Type::Reference(_) | Type::MutableReference(_)))?;
-        match reference.kind {
-            Kind::Local(local) => self.names.get(&local).cloned().map(go::Expr::Local),
-            _ => Some(value.clone()),
+        let is_reference = matches!(place.ty, Type::Reference(_) | Type::MutableReference(_));
+        match (place.reached(), is_reference) {
+            (Reached::Local(_), false) => None,
+            (Reached::Local(local), true) => self.names.get(&local).cloned().map(go::Expr::Local),
+            (
+                Reached::Within(inside) | Reached::InElement(inside) | Reached::InPart(inside),
+                false,
+            ) => self.may_change_while_lent(inside, value),
+            (Reached::Within(_) | Reached::InElement(_) | Reached::InPart(_), true)
+            | (Reached::Value, _) => Some(value.clone()),
         }
     }
 
@@ -6428,6 +6431,16 @@ mod tests {
                 }
                 H(c, value)",
             ),
+            (
+                "mut b: Box<S>",
+                "r(&{ 1 }, { b.n = 7; 3 });",
+                "var value uint8
+                {
+                    b.N = 7
+                    value = 3
+                }
+                R(1, value)",
+            ),
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
@@ -6485,6 +6498,94 @@ mod tests {
                 struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} fn change(&mut self) -> u8 {{ self.n += 1; self.n }} }}
                 struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
                 fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_lent_value_built_from_what_changes_then_returns_it_built_before() {
+        let cases = [
+            (
+                "mut i: u8",
+                "q(&S { n: i, k: 1 }, { i = 5; 3 });",
+                "var value2 S = S{N: i, K: 1}
+                var value uint8
+                {
+                    i = 5
+                    value = 3
+                }
+                Q(value2, value)",
+            ),
+            (
+                "mut i: u8",
+                "S { n: i, k: 1 }.plus({ i = 5; 3 });",
+                "var value2 S = S{N: i, K: 1}
+                var value uint8
+                {
+                    i = 5
+                    value = 3
+                }
+                value2.Plus(value)",
+            ),
+            (
+                "mut i: u8",
+                "o(&Some(i), { i = 5; 3 });",
+                "var option Option[uint8] = Some(i)
+                var value uint8
+                {
+                    i = 5
+                    value = 3
+                }
+                O(option, value)",
+            ),
+            (
+                "mut i: u8",
+                "x(&Box::new(i), { i = 5; 3 });",
+                "var value2 *uint8 = new(i)
+                var value uint8
+                {
+                    i = 5
+                    value = 3
+                }
+                X(value2, value)",
+            ),
+            (
+                "b: Box<S>",
+                "t(&(b.n, 1), take(b));",
+                "T(itself(Tuple2[uint8, uint8]{Field0: b.N, Field1: 1}), Take(b))",
+            ),
+            (
+                "b: Box<S>",
+                "x(&Box::new(b.n), take(b));",
+                "X(itself(new(b.N)), Take(b))",
+            ),
+            (
+                "mut i: u8",
+                "&S { n: i, k: 1 } == &{ i = 5; S { n: 5, k: 1 } };",
+                "var value2 S = S{N: i, K: 1}
+                var value S
+                {
+                    i = 5
+                    value = S{N: 5, K: 1}
+                }
+                _ = value2 == value",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "#[derive(Clone, Copy, PartialEq)] struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} }}
+                fn q(a: &S, b: u8) -> u8 {{ a.n + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn o(a: &Option<u8>, b: u8) -> u8 {{ a.unwrap() + b }}
+                fn x(a: &Box<u8>, b: u8) -> u8 {{ **a + b }} fn t(a: &(u8, u8), b: u8) -> u8 {{ a.0 + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
