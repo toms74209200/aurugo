@@ -254,7 +254,7 @@ impl Lowering<'_, '_> {
                             | reading::Alone::Entries
                             | reading::Alone::OfText(_),
                         )
-                        | Reading::With(reading::With::OfText(_), _),
+                        | Reading::With(reading::With::Combined(_) | reading::With::OfText(_), _),
                     ..
                 } = parts.kind =>
             {

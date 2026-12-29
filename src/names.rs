@@ -439,6 +439,14 @@ names_of_go!(
         KeysOf "keysOf",
         ValuesOfMap "valuesOfMap",
         EntriesOf "entriesOf",
+        SetOf "setOf",
+        UnionOf "unionOf",
+        IntersectionOf "intersectionOf",
+        DifferenceOf "differenceOf",
+        SymmetricDifferenceOf "symmetricDifferenceOf",
+        IsSubset "isSubset",
+        IsSuperset "isSuperset",
+        IsDisjoint "isDisjoint",
         CompareKeys "compareKeys",
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
@@ -734,6 +742,14 @@ impl HelperName {
             | HelperName::KeysOf
             | HelperName::ValuesOfMap
             | HelperName::EntriesOf
+            | HelperName::SetOf
+            | HelperName::UnionOf
+            | HelperName::IntersectionOf
+            | HelperName::DifferenceOf
+            | HelperName::SymmetricDifferenceOf
+            | HelperName::IsSubset
+            | HelperName::IsSuperset
+            | HelperName::IsDisjoint
             | HelperName::CompareKeys
             | HelperName::ProgramArgs
             | HelperName::IterSlice
@@ -823,6 +839,12 @@ impl HelperName {
             HelperName::CollectSet => &[HelperName::InsertMembers],
             HelperName::InOrder => &[HelperName::KeysOf],
             HelperName::KeysOf => &[HelperName::CompareKeys],
+            HelperName::IntersectionOf | HelperName::DifferenceOf => {
+                &[HelperName::KeysOf, HelperName::HasKey]
+            }
+            HelperName::UnionOf | HelperName::SymmetricDifferenceOf => &[HelperName::DifferenceOf],
+            HelperName::IsSubset | HelperName::IsDisjoint => &[HelperName::HasKey],
+            HelperName::IsSuperset => &[HelperName::IsSubset],
             HelperName::CompareKeys => &[HelperName::FromBool],
             HelperName::DebugFloat => &[
                 HelperName::DebugFormat,
@@ -973,6 +995,7 @@ impl HelperName {
             | HelperName::OrInsertWith
             | HelperName::ModifyValue
             | HelperName::HasKey
+            | HelperName::SetOf
             | HelperName::PopLast
             | HelperName::WithCapacity
             | HelperName::WithoutLimit

@@ -148,10 +148,12 @@ impl Inference<'_> {
                 _ => false,
             },
             Postponed::Calculation(Calculation { left, right, .. }) => {
-                match self.unknowns.behind(*left) {
-                    (_, Value::Open(_)) => true,
-                    (_, Value::String) => false,
-                    _ => is_open(*right),
+                match [*left, *right].map(|ty| self.unknowns.behind(ty).1) {
+                    [Value::String | Value::HashSet(_), _]
+                    | [Value::Open(_), Value::HashSet(_)] => false,
+                    [left, right] => {
+                        matches!(left, Value::Open(_)) || matches!(right, Value::Open(_))
+                    }
                 }
             }
             Postponed::Borrow { operand, .. } => is_open(*operand),
@@ -272,15 +274,24 @@ impl Inference<'_> {
             ty,
             ..
         } = calculation;
+        let sides = [left, right].map(|ty| self.unknowns.behind(ty).1);
+        if let [Value::Open(_), set @ Value::HashSet(_)] = sides {
+            let set = self.unknowns.reference(line, Inferred::Value(set));
+            self.same(line, left, set)?;
+        }
         let left_side = self.left_side(line, (operator, left))?;
         self.same(line, Inferred::Value(left_side), ty)?;
-        let (_, operand) = self.unknowns.behind(right);
+        let [_, operand] = sides;
         match (operator, left_side, operand) {
             (_, Value::String, _) => {
                 let text = self
                     .unknowns
                     .reference(line_of_right, Inferred::Value(Value::Str));
                 self.coerce(line_of_right, right, text)
+            }
+            (_, Value::HashSet(_), _) => {
+                let set = self.unknowns.reference(line_of_right, ty);
+                self.same(line_of_right, right, set)
             }
             (Arithmetic::Shift(_), _, Value::Integer(_) | Value::OpenInteger(_)) => Ok(()),
             (Arithmetic::Shift(_), ..) => {
@@ -462,6 +473,62 @@ mod tests {
     }
 
     #[test]
+    fn when_calculation_with_sets_then_returns_a_new_set_only_for_references_to_one_type() {
+        let cases = [
+            ("let c: HashSet<u8> = &a | r;", true),
+            ("let c: HashSet<u8> = r & &a;", true),
+            ("let c: HashSet<u8> = &a - &*m;", true),
+            ("let c: HashSet<u8> = r ^ r;", true),
+            ("let c: usize = (r - r).len();", true),
+            ("let c: bool = &a | r == a;", true),
+            ("let c: &HashSet<u8> = r - r;", false),
+            ("let c: HashSet<u8> = &a | &t;", false),
+            ("&a | a;", false),
+            ("&a | m;", false),
+            ("a | &a;", false),
+            ("m | &a;", false),
+            ("a |= &a;", false),
+            ("r + r;", false),
+            ("r * r;", false),
+            ("r % r;", false),
+            ("r << r;", false),
+            ("r | 1;", false),
+            ("let c = HashSet::new(); let d: HashSet<u8> = &c | r;", true),
+            ("let c = HashSet::new(); let d: HashSet<u8> = r | &c;", true),
+            ("(r | &(0..1).collect()).len();", true),
+            ("(&(0..1).collect() | r).len();", true),
+            ("&(0..1).collect() + r;", false),
+            (
+                "let c = |d, e| { let g: HashSet<u8> = d | e; g }; c(r, r);",
+                true,
+            ),
+        ];
+        for (body, is_valid) in cases {
+            let source = format!(
+                "use std::collections::HashSet; fn f(mut a: HashSet<u8>, r: &HashSet<u8>, m: &mut HashSet<u8>, t: HashSet<char>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_valid, "{body}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_calculation_with_an_owned_or_changed_set_then_returns_its_name_with_its_line() {
+        let cases = ["a |\nr;", "m |\nr;", "r +\nr;", "a -=\nr;"];
+        for statement in cases {
+            let source = format!(
+                "use std::collections::HashSet; fn f(mut a: HashSet<u8>, r: &HashSet<u8>, m: &mut HashSet<u8>) {{\n{statement} }}"
+            );
+            let construct = "calculation with";
+            let name = "HashSet".to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{statement}");
+        }
+    }
+
+    #[test]
     fn when_calculation_with_reference_set_later_then_returns_a_value() {
         for value in ["b + 1", "1 + b", "b + b"] {
             let source = format!(
@@ -637,8 +704,9 @@ mod tests {
             ("b << 1", "1.5", Reason::Types),
             ("n << b", "true", Reason::Types),
             ("b >> 1", "p", refused("calculation with", "T")),
-            ("b | b", "&h", refused("calculation with", "HashSet")),
-            ("&h - b", "&h", refused("calculation with", "HashSet")),
+            ("b | b", "h.clone()", refused("calculation with", "HashSet")),
+            ("b + &h", "&h", refused("calculation with", "HashSet")),
+            ("&h << b", "&h", refused("calculation with", "HashSet")),
             ("b < b", "true", refused("ordering of", "bool")),
             ("(1, b) < (1, b)", "true", refused("ordering of", "bool")),
             ("((b,),) >= ((b,),)", "p", refused("ordering of", "T")),

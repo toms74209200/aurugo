@@ -24,6 +24,7 @@ impl<P, R> Called<P, R> {
 }
 
 pub(crate) mod reading {
+    use crate::maps::Combination;
     use crate::primitive::{Limit, PartOf};
     use crate::texts;
 
@@ -52,6 +53,10 @@ pub(crate) mod reading {
         JoinSlices,
         Value,
         HasKey,
+        Combined(Combination),
+        IsSubset,
+        IsSuperset,
+        IsDisjoint,
         OfText(texts::With),
     }
 

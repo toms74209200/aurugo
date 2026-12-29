@@ -2103,7 +2103,10 @@ impl HelperName {
             | HelperName::MaxIter
             | HelperName::MinByKeyIter
             | HelperName::MaxByKeyIter => "\nimport \"cmp\"\n",
-            HelperName::IsInRanges | HelperName::RetainElements => "\nimport \"slices\"\n",
+            HelperName::IsInRanges
+            | HelperName::RetainElements
+            | HelperName::IntersectionOf
+            | HelperName::DifferenceOf => "\nimport \"slices\"\n",
             HelperName::RuneFrom => "\nimport (\n\t\"unicode\"\n\t\"unicode/utf16\"\n)\n",
             HelperName::ProgramArgs => "\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"unicode/utf8\"\n)\n",
             HelperName::DebugFormat => "\nimport (\n\t\"cmp\"\n\t\"strings\"\n)\n",
@@ -4117,6 +4120,71 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 		entries = append(entries, Tuple2[K, V]{Field0: key, Field1: value})
 	}
 	return entries
+}"#,
+            ),
+            HelperName::SetOf => (
+                "returns a set with the members.",
+                r#"[T comparable](members []T) map[T]struct{} {
+	set := make(map[T]struct{}, len(members))
+	for _, member := range members {
+		set[member] = struct{}{}
+	}
+	return set
+}"#,
+            ),
+            HelperName::UnionOf => (
+                "returns the members of the larger set, or of a if none is, and then those that only the other has.",
+                r#"[T comparable](a, b map[T]struct{}) []T {
+	if len(a) < len(b) {
+		a, b = b, a
+	}
+	return append(keysOf(a), differenceOf(b, a)...)
+}"#,
+            ),
+            HelperName::IntersectionOf => (
+                "returns the members that both sets have.",
+                r#"[T comparable](a, b map[T]struct{}) []T {
+	return slices.DeleteFunc(keysOf(a), func(member T) bool { return !hasKey(b, member) })
+}"#,
+            ),
+            HelperName::DifferenceOf => (
+                "returns the members of a that b does not have.",
+                r#"[T comparable](a, b map[T]struct{}) []T {
+	return slices.DeleteFunc(keysOf(a), func(member T) bool { return hasKey(b, member) })
+}"#,
+            ),
+            HelperName::SymmetricDifferenceOf => (
+                "returns the members that only a has, and then those that only b has.",
+                r#"[T comparable](a, b map[T]struct{}) []T {
+	return append(differenceOf(a, b), differenceOf(b, a)...)
+}"#,
+            ),
+            HelperName::IsSubset => (
+                "returns whether b has every member of a.",
+                r#"[T comparable](a, b map[T]struct{}) bool {
+	for member := range a {
+		if !hasKey(b, member) {
+			return false
+		}
+	}
+	return true
+}"#,
+            ),
+            HelperName::IsSuperset => (
+                "returns whether a has every member of b.",
+                r#"[T comparable](a, b map[T]struct{}) bool {
+	return isSubset(b, a)
+}"#,
+            ),
+            HelperName::IsDisjoint => (
+                "returns whether no member is in both sets.",
+                r#"[T comparable](a, b map[T]struct{}) bool {
+	for member := range a {
+		if hasKey(b, member) {
+			return false
+		}
+	}
+	return true
 }"#,
             ),
             HelperName::CompareKeys => (
@@ -8625,6 +8693,14 @@ func F() {
             (HelperName::KeysOf, "keysOf"),
             (HelperName::ValuesOfMap, "valuesOfMap"),
             (HelperName::EntriesOf, "entriesOf"),
+            (HelperName::SetOf, "setOf"),
+            (HelperName::UnionOf, "unionOf"),
+            (HelperName::IntersectionOf, "intersectionOf"),
+            (HelperName::DifferenceOf, "differenceOf"),
+            (HelperName::SymmetricDifferenceOf, "symmetricDifferenceOf"),
+            (HelperName::IsSubset, "isSubset"),
+            (HelperName::IsSuperset, "isSuperset"),
+            (HelperName::IsDisjoint, "isDisjoint"),
             (HelperName::CompareKeys, "compareKeys"),
             (HelperName::ProgramArgs, "programArgs"),
             (HelperName::IterSlice, "iterSlice"),
@@ -8752,6 +8828,8 @@ func F() {
             (HelperName::MaxByKeyIter, "\nimport \"cmp\"\n"),
             (HelperName::SumFloats, "\nimport \"math\"\n"),
             (HelperName::IsInRanges, "\nimport \"slices\"\n"),
+            (HelperName::IntersectionOf, "\nimport \"slices\"\n"),
+            (HelperName::DifferenceOf, "\nimport \"slices\"\n"),
             (HelperName::IsCharBoundary, "\nimport \"unicode/utf8\"\n"),
             (
                 HelperName::RepeatText,

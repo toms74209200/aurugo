@@ -254,6 +254,11 @@ impl Inference<'_> {
             Parameter::Key => self.typed(argument, Inferred::Value(Value::Open(key))),
             Parameter::Value(value) => self.typed(argument, Inferred::Value(Value::Open(value))),
             Parameter::Sought => self.key(argument, key),
+            Parameter::OtherSet => {
+                let set = Inferred::Value(Value::HashSet(key));
+                let set = self.unknowns.reference(argument.line, set);
+                self.passed(argument, set)
+            }
             Parameter::Predicate(of) => {
                 let line = argument.line;
                 let value = match of {
@@ -846,6 +851,62 @@ mod tests {
     }
 
     #[test]
+    fn when_method_of_map_with_another_set_then_returns_references_or_an_answer() {
+        let cases = [
+            ("let c: Vec<&u8> = s.union(r).collect();", true),
+            ("let c: Vec<&u8> = r.intersection(&s).collect();", true),
+            ("let c: Vec<&u8> = b.difference(b).collect();", true),
+            (
+                "let c: Vec<&u8> = m.symmetric_difference(m).collect();",
+                true,
+            ),
+            (
+                "let c: Vec<&u8> = s.union(&Box::new(r.clone())).collect();",
+                true,
+            ),
+            ("let c: bool = s.is_subset(r);", true),
+            ("let c: bool = r.is_superset(&s);", true),
+            ("let c: bool = r.is_disjoint(m);", true),
+            (
+                "let c: usize = s.union(w.entry(1).or_default()).count();",
+                true,
+            ),
+            ("let c: bool = s.is_subset(w.get_mut(&1).unwrap());", true),
+            (
+                "let c: bool = s.is_subset(&mut *w.entry(1).or_default());",
+                true,
+            ),
+            ("let c: Vec<u8> = s.union(r).collect();", false),
+            ("s.union(s);", false),
+            ("s.union(&t);", false),
+            ("s.is_subset(&t);", false),
+            ("s.is_subset(&vec![1u8]);", false),
+            ("s.union(r).rev();", false),
+            ("s.intersection(r).next_back();", false),
+            (
+                "let mut c = HashSet::new(); let d: Vec<&u8> = c.union(r).collect();",
+                true,
+            ),
+            (
+                "let mut c = HashSet::new(); let d: Vec<&u8> = r.union(&c).collect();",
+                true,
+            ),
+            (
+                "let c = HashSet::new(); let d: Vec<&char> = c.union(&HashSet::new()).collect();",
+                true,
+            ),
+        ];
+        for (body, is_valid) in cases {
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}};
+                fn f(s: HashSet<u8>, r: &HashSet<u8>, m: &mut HashSet<u8>, b: &Box<HashSet<u8>>, t: HashSet<&str>, mut w: HashMap<u8, HashSet<u8>>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_valid, "{body}: {program:?}");
+        }
+    }
+
+    #[test]
     fn when_method_of_map_with_extend_then_returns_its_line_only_for_items_of_another_type() {
         let cases = [
             ("m.extend(n);", true),
@@ -1086,13 +1147,8 @@ mod tests {
             ("get", "&1"),
             ("take", "&1"),
             ("replace", "1"),
-            ("union", "&s"),
-            ("intersection", "&s"),
-            ("difference", "&s"),
-            ("symmetric_difference", "&s"),
-            ("is_subset", "&s"),
-            ("is_superset", "&s"),
-            ("is_disjoint", "&s"),
+            ("union", ""),
+            ("is_subset", "&s, &s"),
             ("reserve", "1"),
             ("capacity", ""),
         ];
