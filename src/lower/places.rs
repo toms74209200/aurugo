@@ -545,6 +545,18 @@ impl Lowering<'_, '_> {
         bound.any(|local| self.locals[local.0].changed_by == ChangedBy::AfterANewTarget)
     }
 
+    pub(super) fn opening<T>(
+        &mut self,
+        bound: &[LocalId],
+        build: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let keeps_maps = self.is_after_a_new_target(bound);
+        let outside = std::mem::replace(&mut self.keeps_maps, keeps_maps);
+        let built = build(self);
+        self.keeps_maps = outside;
+        built
+    }
+
     pub(super) fn with_after<T>(
         &mut self,
         build: impl FnOnce(&mut Self) -> T,
@@ -826,8 +838,24 @@ impl Lowering<'_, '_> {
         used: Used<'_>,
     ) -> Reached<'a> {
         let opened = self.opened(reached.start, reached.steps);
-        let map = go::Expr::from(&opened.target);
         let is_option = matches!(origin, Origin::IfAny);
+        let is_stored_later = matches!(used, Used::Lent | Used::Named(_));
+        let (target, before_map) = match is_stored_later && self.keeps_maps {
+            true => {
+                let inside = match ty {
+                    Type::Option(inside) if is_option => inside,
+                    ty => ty,
+                };
+                let of_map = Type::HashMap(of.clone().into(), inside.clone().into());
+                let value = go::Expr::from(&opened.target);
+                let before = opened.before;
+                let map = Lifted { before, value };
+                let (name, before) = self.stored(name_of_value(&of_map), &of_map, map);
+                (name.into(), before)
+            }
+            false => (opened.target, opened.before),
+        };
+        let map = go::Expr::from(&target);
         let init = self.out_of_map(map, (of, key.clone()), (ty, origin));
         let name = match used {
             Used::Named(name) => name.clone(),
@@ -845,7 +873,7 @@ impl Lowering<'_, '_> {
             init,
         };
         let place = go::Target::Element {
-            of: Box::new(opened.target),
+            of: Box::new(target),
             index: key,
         };
         let copy = go::Expr::Local(name.clone());
@@ -869,7 +897,7 @@ impl Lowering<'_, '_> {
                 Closing::After(opened.after)
             }
         };
-        let before = reached.before.into_iter().chain(opened.before);
+        let before = reached.before.into_iter().chain(before_map);
         Reached {
             before: before.chain([copied]).collect(),
             start: Start {
