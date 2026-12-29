@@ -680,8 +680,13 @@ impl<'a> Inference<'a> {
             let (variable, taken_apart) = inference.introduced(pattern, item);
             Ok((variable, taken_apart.into_iter().collect()))
         };
-        let (order, walk, items) = match walked(iterator, slot) {
+        let (order, walk, items) = match walked(&self.unknowns, iterator, slot) {
             Walked::Listed(order, walk, items) => (order, walk, items),
+            Walked::Entries(entry, items) => {
+                let ([key, value], taken_apart) = self.entry(entry, pattern, outside)?;
+                let parts = Parts::Entry { key, value };
+                return Ok((LoopForm::Each { parts, items }, taken_apart));
+            }
             Walked::Values(iterator) => {
                 let (variable, taken_apart) = element(self)?;
                 return Ok((LoopForm::Values { variable, iterator }, taken_apart));
@@ -2346,6 +2351,14 @@ mod tests {
             ("(_, c)", "m", vec![Type::Bool]),
             ("b", "h", vec![byte()]),
             ("b", "&h", vec![reference(byte())]),
+            ("b", "m.keys()", vec![reference(byte())]),
+            ("b", "m.values()", vec![reference(Type::Bool)]),
+            (
+                "(b, c)",
+                "m.iter()",
+                vec![reference(byte()), reference(Type::Bool)],
+            ),
+            ("(&b, _)", "m.iter()", vec![byte()]),
         ];
         for (variables, items, expected) in cases {
             let source = format!(
@@ -2371,6 +2384,9 @@ mod tests {
         let cases = [
             ("b", "m", vec![of_value()]),
             ("b", "&m", vec![of_reference()]),
+            ("b", "m.iter()", vec![of_reference()]),
+            ("b", "(&m).iter()", vec![of_reference()]),
+            ("_", "m.iter()", vec![]),
             ("(b, ..)", "m", vec![byte()]),
             ("(1, b) | (_, b)", "m", vec![Type::Bool]),
             ("b @ (_, c)", "m", vec![of_value(), Type::Bool]),

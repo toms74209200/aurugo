@@ -437,6 +437,8 @@ names_of_go!(
         ValuesOf "valuesOf",
         InOrder "inOrder",
         KeysOf "keysOf",
+        ValuesOfMap "valuesOfMap",
+        EntriesOf "entriesOf",
         CompareKeys "compareKeys",
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
@@ -730,6 +732,8 @@ impl HelperName {
             | HelperName::ValuesOf
             | HelperName::InOrder
             | HelperName::KeysOf
+            | HelperName::ValuesOfMap
+            | HelperName::EntriesOf
             | HelperName::CompareKeys
             | HelperName::ProgramArgs
             | HelperName::IterSlice
@@ -812,7 +816,9 @@ impl HelperName {
             HelperName::EqualMaps
             | HelperName::CloneMaps
             | HelperName::RetainEntries
-            | HelperName::RetainMembers => &[HelperName::InOrder],
+            | HelperName::RetainMembers
+            | HelperName::ValuesOfMap
+            | HelperName::EntriesOf => &[HelperName::InOrder],
             HelperName::CollectMap => &[HelperName::InsertEntries],
             HelperName::CollectSet => &[HelperName::InsertMembers],
             HelperName::InOrder => &[HelperName::KeysOf],

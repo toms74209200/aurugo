@@ -167,6 +167,8 @@ impl Lowering<'_, '_> {
                 arguments: vec![value],
             },
             reading::Alone::Members => self.helped(HelperName::KeysOf, None, vec![value]),
+            reading::Alone::Values => self.helped(HelperName::ValuesOfMap, None, vec![value]),
+            reading::Alone::Entries => self.helped(HelperName::EntriesOf, None, vec![value]),
             reading::Alone::OfText(method) => self.read_text_alone(method, value),
         }
     }

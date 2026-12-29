@@ -4099,6 +4099,26 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 	})
 }"#,
             ),
+            HelperName::ValuesOfMap => (
+                "returns the values of a map in the order of its keys.",
+                r#"[K comparable, V any](entries map[K]V) []V {
+	values := make([]V, 0, len(entries))
+	for _, value := range inOrder(entries) {
+		values = append(values, value)
+	}
+	return values
+}"#,
+            ),
+            HelperName::EntriesOf => (
+                "returns each key of a map with its value, in the order of the keys.",
+                r#"[K comparable, V any](values map[K]V) []Tuple2[K, V] {
+	entries := make([]Tuple2[K, V], 0, len(values))
+	for key, value := range inOrder(values) {
+		entries = append(entries, Tuple2[K, V]{Field0: key, Field1: value})
+	}
+	return entries
+}"#,
+            ),
             HelperName::CompareKeys => (
                 "compares two keys of one type part by part, and returns 0 only for equal ones.",
                 r#"(a, b reflect.Value) int {
@@ -8603,6 +8623,8 @@ func F() {
             (HelperName::ValuesOf, "valuesOf"),
             (HelperName::InOrder, "inOrder"),
             (HelperName::KeysOf, "keysOf"),
+            (HelperName::ValuesOfMap, "valuesOfMap"),
+            (HelperName::EntriesOf, "entriesOf"),
             (HelperName::CompareKeys, "compareKeys"),
             (HelperName::ProgramArgs, "programArgs"),
             (HelperName::IterSlice, "iterSlice"),

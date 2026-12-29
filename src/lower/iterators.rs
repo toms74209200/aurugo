@@ -248,7 +248,12 @@ impl Lowering<'_, '_> {
             (Kind::Iterated(Walk::Elements, parts), _, Type::Vec(_))
                 if let Kind::Read {
                     method:
-                        Reading::Alone(reading::Alone::Members | reading::Alone::OfText(_))
+                        Reading::Alone(
+                            reading::Alone::Members
+                            | reading::Alone::Values
+                            | reading::Alone::Entries
+                            | reading::Alone::OfText(_),
+                        )
                         | Reading::With(reading::With::OfText(_), _),
                     ..
                 } = parts.kind =>
@@ -694,6 +699,99 @@ mod tests {
             let source = format!(
                 "use std::collections::HashSet;
                 fn f(s: HashSet<u8>, r: &mut HashSet<u8>, t: HashSet<String>, mut n: u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_items_of_a_map_then_returns_them_in_the_order_of_a_loop() {
+        let cases = [
+            (
+                "let b = m.keys().max(); let c = r.values().map(|a| a + n).max();",
+                "var b Option[uint8] = maxIter(iterSlice(keysOf(m)))
+                _ = b
+                var c Option[uint8] = maxIter(mapIter(iterSlice(valuesOfMap(r)), func(a uint8) uint8 { return add(a, n) }))
+                _ = c",
+            ),
+            (
+                "let b = m.iter().filter(|(_, a)| **a > n).count();",
+                "var b uint = countIter(filterIter(iterSlice(entriesOf(m)), func(value Tuple2[uint8, uint8]) bool {
+                var a uint8 = value.Field1
+                return a > n
+                }))
+                _ = b",
+            ),
+            (
+                "let b: Vec<&u8> = m.keys().collect(); let c: Vec<u8> = m.values().copied().collect();",
+                "var b []uint8 = keysOf(m)
+                _ = b
+                var c []uint8 = valuesOfMap(m)
+                _ = c",
+            ),
+            (
+                "let mut b = Vec::new(); b.extend(m.iter());",
+                "var b []Tuple2[uint8, uint8] = []Tuple2[uint8, uint8]{}
+                b = append(b, entriesOf(m)...)",
+            ),
+            (
+                "let b: String = t.values().cloned().collect();",
+                "var b string = collectText(iterSlice(valuesOfMap(t)))
+                _ = b",
+            ),
+            (
+                "let mut b = r.values(); r = m; b.next();",
+                "var b Iterator[uint8] = iterSlice(valuesOfMap(r))
+                r = m
+                b.Next()",
+            ),
+            (
+                "for a in m.keys() { n = *a; } for &a in m.values() { n = a; }",
+                "for _, a := range keysOf(m) {
+                n = a
+                }
+                for _, a := range valuesOfMap(m) {
+                n = a
+                }",
+            ),
+            (
+                "for (a, b) in r.iter() { n = a + b; } for (_, b) in t.iter() { println!(\"{b}\"); }",
+                "for a, b := range inOrder(r) {
+                n = add(a, b)
+                }
+                for _, b := range inOrder(t) {
+                fmt.Println(b)
+                }",
+            ),
+            (
+                "for a in m.iter() { n = *a.0; }",
+                "for value, value2 := range inOrder(m) {
+                var a Tuple2[uint8, uint8] = Tuple2[uint8, uint8]{Field0: value, Field1: value2}
+                n = a.Field0
+                }",
+            ),
+            (
+                "for (i, (a, b)) in m.iter().enumerate() { println!(\"{i}{a}{b}\"); }",
+                "for index, value := range entriesOf(m) {
+                var i uint = uint(index)
+                var a uint8 = value.Field0
+                var b uint8 = value.Field1
+                fmt.Printf(\"%d%d%d\\n\", i, a, b)
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                fn f<'a>(m: &'a HashMap<u8, u8>, mut r: &'a HashMap<u8, u8>, t: HashMap<String, String>, mut n: u8) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

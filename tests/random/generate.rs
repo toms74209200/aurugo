@@ -4739,7 +4739,10 @@ impl Generator {
         let size = 20 + self.below(60);
         let changes = (0..self.below(4)).map(|_| {
             let n = self.below(100);
-            match self.below(5) {
+            match self.below(6) {
+                5 => "{ let other = held.clone(); held.extend(other.iter()\
+                     .map(|(key, value)| (key.clone(), value.clone()))); }"
+                    .to_string(),
                 0 => format!("{{ let n = {n}u8; held.remove(&{key}); }}"),
                 1 => format!("held.extend((0..{n}u8).map(|n| ({key}, {value})));"),
                 2 => format!("held.extend(vec![{{ let n = {n}u8; ({key}, {value}) }}]);"),
@@ -4761,8 +4764,21 @@ impl Generator {
             )
         });
         let removals: String = removals.collect();
+        let keys = self.one_of(&[
+            "let mut keys = Vec::new(); for (key, _) in &held { keys.push(key.clone()); }",
+            "let mut keys = Vec::new(); for key in held.keys() { keys.push(key.clone()); }",
+            "let mut keys = Vec::new(); keys.extend(held.keys().cloned());",
+        ]);
         let last = 10 + self.below(5);
-        let values = match self.below(4) {
+        let values = match self.below(8) {
+            4 => "held.values().cloned().collect::<Vec<_>>()".to_string(),
+            5 => "held.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>()".to_string(),
+            6 => "{ let mut values = Vec::new(); \
+                 for value in held.values() { values.push(value.clone()); } values }"
+                .to_string(),
+            7 => "{ let mut values = Vec::new(); for (key, value) in held.iter() { \
+                 if held[key] == *value { values.push(value.clone()); } } values }"
+                .to_string(),
             0 => "values_in(&held)".to_string(),
             1 => "{ let mut values = Vec::new(); \
                  for (_, value) in held.clone() { values.push(value); } values }"
@@ -4790,8 +4806,7 @@ impl Generator {
         });
         format!(
             "{{ let mut held: HashMap<{of_key}, {of_value}> = {made}; {changes} \
-             let mut keys = Vec::new(); for (key, _) in &held {{ keys.push(key.clone()); }} \
-             {removals} let values = {values}; trace_usize({length}, values.len()); \
+             {keys} {removals} let values = {values}; trace_usize({length}, values.len()); \
              let mut wrong = 0usize; for at in 0..values.len() {{ \
              if held[&keys[at]] != values[at] {{ wrong += 1; }} }} trace_usize({wrong}, wrong); \
              trace_bool({shown}, format!(\"{{held:{form}}}\") == format!(\"{{:{form}}}\", held.clone())); }}"
@@ -5516,6 +5531,10 @@ impl Generator {
              let mut span = start / 60..5; let mut held = Spans::between(1, start / 50); \
              let mut spans = vec![span.clone(), 4..2, 250..u8::MAX]; \
              let mut both = (2..start / 40, start / 64..=3); \
+             let mut table: HashMap<String, u8> = HashMap::new(); \
+             for item in second.iter().chain(&third) {{ table.insert(item.to_string(), *item); }} \
+             let mut names = Vec::new(); let mut sizes = Vec::new(); \
+             for (name, size) in &table {{ names.push(name.clone()); sizes.push(*size); }} \
              {} trace_usize(60_009, turns); trace_usize(60_010, places); }}",
             steps.join(" ")
         )
@@ -5525,7 +5544,8 @@ impl Generator {
         self.calls += 1;
         let call = self.calls;
         let vector = self.one_of(&["first", "second", "third"]);
-        let source = match self.below(12) {
+        let source = match self.below(14) {
+            12 | 13 => self.entries_in_places(call),
             11 => {
                 let start = self.one_of(&["0", "start", "start / 60", "252"]);
                 let below = self.one_of(&["start / 40", "start / 2 + 4", "4", "255"]);
@@ -5597,6 +5617,27 @@ impl Generator {
             0 => self.limited(traced),
             1 => traced.reversed(),
             _ => traced,
+        }
+    }
+
+    fn entries_in_places(&mut self, call: usize) -> Joined {
+        let (entries, item) = self.one_of(&[
+            ("table.keys()", "name"),
+            ("table.values()", "size"),
+            ("table.iter()", "(name, _)"),
+            ("table.iter()", "(_, size)"),
+        ]);
+        let place = match item.contains("name") {
+            true => "names.iter().position(|other| other == name)",
+            false => "sizes.iter().position(|other| other == size)",
+        };
+        let place = format!("trace_u8({call}, {place}.unwrap() as u8)");
+        let entries = Joined::new(entries, Asked::InSteps).only_forwards();
+        match self.below(3) {
+            0 => entries
+                .searched(&format!(".filter(|&{item}| {place} % 3 != 1)"))
+                .mapped(&format!(".map(|{item}| {place})")),
+            _ => entries.mapped(&format!(".map(|{item}| {place})")),
         }
     }
 

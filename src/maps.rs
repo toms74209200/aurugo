@@ -21,6 +21,8 @@ pub(crate) enum Returned<V> {
     OptionOfValue(V),
     OptionOfReference(V),
     Members,
+    Values(V),
+    Entries(V),
 }
 
 pub(crate) fn method<V: Copy>(
@@ -35,7 +37,15 @@ pub(crate) fn method<V: Copy>(
     Some(match (name, of) {
         ("len", _) => alone(reading::Alone::Len, Returned::Usize),
         ("is_empty", _) => alone(reading::Alone::IsEmpty, Returned::Bool),
-        ("iter", Receiver::Set) => alone(reading::Alone::Members, Returned::Members),
+        ("iter", Receiver::Set) | ("keys", Receiver::MapTo(_)) => {
+            alone(reading::Alone::Members, Returned::Members)
+        }
+        ("values", Receiver::MapTo(value)) => {
+            alone(reading::Alone::Values, Returned::Values(value))
+        }
+        ("iter", Receiver::MapTo(value)) => {
+            alone(reading::Alone::Entries, Returned::Entries(value))
+        }
         ("contains_key", Receiver::MapTo(_)) | ("contains", Receiver::Set) => {
             sought(reading::With::HasKey, Returned::Bool)
         }

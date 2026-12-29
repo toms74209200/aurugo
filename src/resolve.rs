@@ -4365,9 +4365,9 @@ mod tests {
             ),
             ("fn f(a: &[u8]) { a.push(1); }", "method of a slice", "push"),
             (
-                "fn f(a: HashMap<u8, u8>) { a.keys(); }",
+                "fn f(a: HashMap<u8, u8>) { a.drain(); }",
                 "method of a HashMap",
-                "keys",
+                "drain",
             ),
             (
                 "fn f(a: HashSet<u8>) { a.contains_key(&1); }",

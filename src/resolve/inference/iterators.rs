@@ -17,20 +17,36 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unending::{Ends, Start, Unending};
 use crate::resolve::unknowns::{
-    Asking, Back, Fused, Inferred, Origin, Ran, Running, Size, Slot, Value, Way,
+    Asking, Back, Fused, Inferred, Origin, Ran, Running, Size, Slot, Unknowns, Value, Way,
 };
 use crate::syntax;
 use crate::texts;
 
 pub(super) enum Walked {
     Listed(Order, Walk, Box<OpenExpr>),
+    Entries([Inferred; 2], Box<OpenExpr>),
     Values(Box<OpenExpr>),
 }
 
-pub(super) fn walked(iterator: OpenExpr, item: Slot) -> Walked {
+pub(super) fn walked(unknowns: &Unknowns, iterator: OpenExpr, item: Slot) -> Walked {
     let Expr { ty, kind } = iterator;
     match kind {
-        Kind::Iterated(walk, items) => Walked::Listed(Order::FromStart, walk, items),
+        Kind::Iterated(walk, items) => match (walk, *items) {
+            (
+                Walk::Elements,
+                Expr {
+                    kind:
+                        Kind::Read {
+                            receiver,
+                            method: Reading::Alone(reading::Alone::Entries),
+                        },
+                    ..
+                },
+            ) if let Value::HashMap(key, value) = unknowns.steps(receiver.ty).value => {
+                Walked::Entries([key, value].map(Inferred::Reference), receiver)
+            }
+            (walk, items) => Walked::Listed(Order::FromStart, walk, Box::new(items)),
+        },
         Kind::Adapted {
             iterator,
             adapter: adapter @ Adapter::Alone(AdapterAlone::Rev(_)),
