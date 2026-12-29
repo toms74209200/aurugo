@@ -22,6 +22,7 @@ struct Bound {
 pub(super) struct Check {
     before: Statements,
     conditions: AtLeastOne<go::Expr>,
+    changes_places: bool,
     bound: Bound,
 }
 
@@ -35,6 +36,7 @@ impl Check {
         Check {
             before: self.before.into_iter().chain(next.before).collect(),
             conditions: conditions.followed_by(more),
+            changes_places: self.changes_places || next.changes_places,
             bound: Bound {
                 in_place: in_place.chain(next.bound.in_place).collect(),
                 apart: next.bound.apart,
@@ -133,8 +135,30 @@ impl<'a, 'd> Lowering<'a, 'd> {
         Check {
             before,
             conditions,
+            changes_places: false,
             bound,
         }
+    }
+
+    fn followed_by(&mut self, check: Check, next: Check) -> Check {
+        if next.before.is_empty() || !check.changes_places {
+            return check.and(next);
+        }
+        let answer = Lifted {
+            before: check.before,
+            value: joined(Logical::And, check.conditions),
+        };
+        let (name, before) = self.stored("value", &Type::Bool, answer);
+        let check = Check {
+            before,
+            conditions: AtLeastOne {
+                first: go::Expr::Local(name),
+                more: Vec::new(),
+            },
+            changes_places: false,
+            bound: check.bound,
+        };
+        check.and(next)
     }
 
     fn holding(&mut self, source: &Expr<Type>) -> Check {
@@ -147,12 +171,15 @@ impl<'a, 'd> Lowering<'a, 'd> {
             _ if is_answer_of_a_set(source) => self.immediate(source),
             _ => self.value(source),
         };
+        let is_call = |part: &go::Expr| matches!(part, go::Expr::Call { .. });
+        let changes_places = form(source) > Form::Expression && value.any(&is_call);
         Check {
             before,
             conditions: AtLeastOne {
                 first: value,
                 more: Vec::new(),
             },
+            changes_places,
             bound: Bound::default(),
         }
     }
@@ -233,7 +260,8 @@ impl<'a, 'd> Lowering<'a, 'd> {
         match more {
             [next, more @ ..] if self.is_known_with(&check, next) => {
                 let next = self.checked(&next.checked);
-                self.with_known(check.and(next), more)
+                let check = self.followed_by(check, next);
+                self.with_known(check, more)
             }
             _ => (check, more),
         }
@@ -1216,11 +1244,17 @@ mod tests {
                 a = 2
                 }",
             ),
+            (
+                "if w.remove(0) { a = 2; }",
+                "if removeElement(&w, 0) {
+                a = 2
+                }",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
                 "use std::collections::HashSet; enum E {{ V(HashSet<u8>), W }}
-                fn f(mut s: HashSet<u8>, mut a: u8, o: Option<u8>, e: &mut E, mut v: Vec<u8>) {{ {body} }}"
+                fn f(mut s: HashSet<u8>, mut a: u8, o: Option<u8>, e: &mut E, mut v: Vec<u8>, mut w: Vec<bool>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -1231,6 +1265,43 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_followed_by_with_statements_before_the_if_then_returns_a_changing_answer_before_them() {
+        let cases = [
+            ("s.insert(next())", "insertMember(s, next())", "value"),
+            ("!s.remove(&next())", "!removeMember(s, next())", "value"),
+            ("v.remove(next())", "removeElement(&v, next())", "value"),
+            ("next() == 1", "next() == 1", "value"),
+            ("next() == 1 && b", "next() == 1 && b", "value"),
+            ("s.contains(&1)", "", "hasKey(s, 1)"),
+            ("b", "", "b"),
+        ];
+        for (condition, answer, tested) in cases {
+            let source = format!(
+                "enum E {{ V(u8), W }}
+                fn f(mut s: std::collections::HashSet<usize>, mut v: Vec<bool>, b: bool, mut e: E) -> u8 {{
+                    let mut next = || {{ e = E::V(9); 1usize }};
+                    if {condition} && let E::V(x) = e {{ x }} else {{ 0 }}
+                }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.map(str::trim).skip_while(|line| *line != "}");
+            let lines = lines
+                .skip(1)
+                .take_while(|line| *line != "var x uint8 = asEV.Field0");
+            let found: Vec<&str> = lines.filter(|line| *line != "_ = next").collect();
+            let stored = format!("var value bool = {answer}");
+            let test = format!("if {tested} && isEV {{");
+            let expected = [stored.as_str(), "asEV, isEV := e.(EV)", &test];
+            let expected = expected.into_iter().skip(usize::from(answer.is_empty()));
+            assert!(found.iter().copied().eq(expected), "{condition}: {found:?}");
         }
     }
 }
