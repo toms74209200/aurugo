@@ -796,13 +796,13 @@ pub(super) fn function<'a>(
             (false, true) => Usage::OnlyChanged,
             (false, false) => Usage::NeverRead,
         },
-        changed_by: match shared.contains(&id) {
-            _ if opened_before.contains(&id) => ChangedBy::AfterANewTarget,
-            true => ChangedBy::Closures,
-            false if changed.contains(&id) || changed_also_behind.contains(&id) => {
+        changed_by: match (opened_before.contains(&id), shared.contains(&id)) {
+            (true, _) => ChangedBy::AfterANewTarget,
+            (false, true) => ChangedBy::Closures,
+            (false, false) if changed.contains(&id) || changed_also_behind.contains(&id) => {
                 ChangedBy::Statements
             }
-            false => ChangedBy::Nothing,
+            (false, false) => ChangedBy::Nothing,
         },
     });
     let locals = locals.collect();
