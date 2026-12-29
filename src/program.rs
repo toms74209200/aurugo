@@ -1284,6 +1284,7 @@ pub(crate) enum Parts {
         key: Option<LocalId>,
         value: Option<LocalId>,
     },
+    Member(Option<LocalId>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
