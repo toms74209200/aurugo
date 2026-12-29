@@ -3010,6 +3010,40 @@ mod tests {
                 },
             ),
             (
+                "use std::collections::HashMap; fn f(a: &HashMap<u8, bool>) { a.values().count(); }",
+                {
+                    let helpers = [
+                        HelperName::CountIter,
+                        HelperName::IterSlice,
+                        HelperName::ValuesOfMap,
+                        HelperName::InOrder,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let types = [option, iterator, Shared::Integer];
+                    shared.chain(types).collect()
+                },
+            ),
+            (
+                "use std::collections::HashMap; fn f(a: &HashMap<u8, bool>) { a.iter().count(); }",
+                {
+                    let helpers = [
+                        HelperName::CountIter,
+                        HelperName::IterSlice,
+                        HelperName::EntriesOf,
+                        HelperName::InOrder,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    let types = [option, iterator, pair, Shared::Integer];
+                    shared.chain(types).collect()
+                },
+            ),
+            (
                 "use std::collections::HashSet; fn f(mut a: HashSet<u8>) { a.retain(|b| *b > 1); }",
                 {
                     let helpers = [
