@@ -14,6 +14,7 @@ func main() {
 	sample.ChangedOperands()
 	sample.EarlyEnds()
 	sample.Places()
+	sample.BoxesBesideChanges()
 	sample.OwnMethods()
 	attempt("division", func() { sample.DivisionByZero(0, true) })
 	attempt("division", func() { sample.DivisionByZero(1, true) })

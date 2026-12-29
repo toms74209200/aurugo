@@ -19,6 +19,7 @@ fn main() {
     sample::changed_operands();
     sample::early_ends();
     sample::places();
+    sample::boxes_beside_changes();
     sample::own_methods();
     attempt("division", || sample::division_by_zero(0, true));
     attempt("division", || sample::division_by_zero(1, true));

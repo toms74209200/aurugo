@@ -358,6 +358,25 @@ pub fn places() {
     }
 }
 
+pub fn boxes_beside_changes() {
+    let mut boxes: HashMap<u8, Box<u32>> = HashMap::new();
+    for _ in 0..2 {
+        let changed = (
+            **boxes.entry(1).or_default(),
+            **boxes.entry(1).and_modify(|boxed| **boxed += 1).or_default(),
+            {
+                boxes.entry(1).and_modify(|boxed| **boxed += 1);
+                **boxes.entry(1).or_default() += 1;
+                3
+            },
+            *boxes[&1],
+        );
+        println!("{changed:?}");
+        let is_changed = **boxes.entry(1).or_default() + 1 == **boxes.entry(1).and_modify(|boxed| **boxed += 1).or_default();
+        println!("{is_changed}");
+    }
+}
+
 pub fn own_methods() {
     let entries = Entries { values: Vec::new() };
     println!("{}", entries.clone().entry(1).and_modify(|value| *value += 1).or_insert(4));

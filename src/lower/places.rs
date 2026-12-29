@@ -2996,6 +2996,27 @@ mod tests {
     }
 
     #[test]
+    fn when_value_of_map_with_box_changed_after_it_then_returns_a_copy_of_the_content() {
+        let source = "use std::collections::HashMap; fn g(a: &mut Box<u8>) {}
+            fn f(mut m: HashMap<u8, Box<u8>>) -> (u8, u8) { (**m.entry(1).or_default(), **m.entry(1).and_modify(g).or_default()) }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+        let lines = lines.skip(1).take_while(|line| *line != "}");
+        let found: Vec<&str> = lines.map(str::trim).collect();
+        let expected = [
+            "var value *uint8 = orInsert(m, 1, new(uint8(0)))",
+            "var value3 uint8 = *value",
+            "modifyValue(m, 1, G)",
+            "var value2 *uint8 = orInsert(m, 1, new(uint8(0)))",
+            "return Tuple2[uint8, uint8]{Field0: value3, Field1: *value2}",
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
     fn when_value_of_map_with_statements_beside_it_then_returns_them_in_the_order_of_rust() {
         let cases = [
             ("let x = b && *n.entry(1).or_default().get_mut(&2).unwrap() == 3", "var x bool

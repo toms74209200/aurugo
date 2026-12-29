@@ -38,7 +38,9 @@ use crate::lower::places::{Closing, Taken};
 use crate::lower::ranges::form_of_within;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
-use crate::names::{ExportedName, HelperName, LocalName, MAIN, Package, PackageName, Scope};
+use crate::names::{
+    ExportedName, HelperName, LocalName, MAIN, Package, PackageName, ReachedBy, Scope,
+};
 use crate::parsed::Parsed;
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Float, Integer, Logical,
@@ -1562,7 +1564,12 @@ impl Lowering<'_, '_> {
             }
             Kind::Dereference(operand) if let Some(place) = operand.lent_by_map() => {
                 match makes_entry(place) {
-                    true => self.held(source),
+                    true => {
+                        let (name, before) = self.variable(name_of_value(&source.ty), source);
+                        self.scope.reached(&name, ReachedBy::OtherNames);
+                        let value = go::Expr::Local(name);
+                        Lifted { before, value }
+                    }
                     false => self.value_of_map(place),
                 }
             }
