@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[derive(Debug)]
 enum Inner {
     Count(u8),
@@ -237,6 +239,30 @@ fn in_fields_behind_a_box<'a>(mut a: &'a mut Holder, b: &'a mut Holder) {
     }
     a.boxed_pair.1 = 5;
 }
+fn in_maps<'a>(mut a: &'a mut HashMap<u8, Holder>, b: &'a mut HashMap<u8, Holder>) {
+    let mut step = {
+        let Circle(n) = &mut a.get_mut(&1).unwrap().shape else {
+            return;
+        };
+        move || *n += 1
+    };
+    a = b;
+    step();
+    let mut of_option = {
+        let Some(Holder {
+            pair: (Circle(n), _),
+            ..
+        }) = a.get_mut(&1)
+        else {
+            return;
+        };
+        move || *n += 2
+    };
+    of_option();
+    if let Some(holder) = a.get_mut(&1) {
+        holder.shape = Shape::Empty;
+    }
+}
 fn still_open<'a>(mut a: &'a mut Holder, b: &'a mut Holder) {
     if let Circle(n) = &mut a.inside.shape {
         *n += 1;
@@ -307,4 +333,9 @@ pub fn run() {
     println!("{a:?} {b:?}");
     still_open(&mut a, &mut b);
     println!("{a:?} {b:?}");
+    let (mut one, mut two) = (HashMap::new(), HashMap::new());
+    one.insert(1, holder_of(1));
+    two.insert(1, holder_of(1));
+    in_maps(&mut one, &mut two);
+    println!("{one:?} {two:?}");
 }
