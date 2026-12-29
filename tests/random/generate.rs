@@ -692,6 +692,9 @@ fn unchanged<T>(value: T) -> T {
 fn given_back<F: FnMut()>(step: F) -> F {
     step
 }
+fn counted_back<F: FnMut() -> usize>(count: F) -> F {
+    count
+}
 fn read_back<T, F: Fn() -> T>(read: F) -> F {
     read
 }
@@ -4426,8 +4429,10 @@ impl Generator {
                 let call = self.calls;
                 let shown = format!("{{ trace_usize({call}, turn); }}");
                 let given = self.one_of(&["step", "&step", "{ step }"]);
-                match self.below(2) {
-                    0 => format!("{{ let step = |turn: usize| {shown}; applied(2, {given}); }}"),
+                match self.below(4) {
+                    0 => format!("{{ trace_owned({call}, {}); }}", self.read_after_a_count()),
+                    1 => format!("{{ trace_usize({call}, {}); }}", self.copied_once()),
+                    2 => format!("{{ let step = |turn: usize| {shown}; applied(2, {given}); }}"),
                     _ => format!("{{ let turn = 3; let step = || {shown}; made({given}); }}"),
                 }
             }
@@ -7409,6 +7414,41 @@ impl Generator {
              {{ let mut held = &mut one; let next = &mut two; {made} {order} \
              if let {pattern} = {place} {{ {other}; }} }} \
              trace_owned({call}, format!(\"{{one:?}} {{two:?}}\")); }}"
+        )
+    }
+
+    fn read_after_a_count(&mut self) -> String {
+        let count = "|| { seen.push(1); seen.len() }";
+        let step = self.one_of(&[
+            "let step = counted_back(COUNT);",
+            "let step = counted_back(counted_back(COUNT));",
+            "let mut count = COUNT; let step = counted_back(|| count() + 1);",
+            "let mut count = counted_back(COUNT); let step = || count() + 1;",
+            "let step; let count = COUNT; step = counted_back(count);",
+        ]);
+        let step = step.replace("COUNT", count);
+        let shown = self.one_of(&[
+            "format!(\"{1} {0}\", made(step), seen.len())",
+            "format!(\"{1} {0}\", made(counted_back(step)), seen.len())",
+            "format!(\"{:?}\", (made(step), seen.len()))",
+        ]);
+        format!("{{ let mut seen = vec![0u8]; {step} {shown} }}")
+    }
+
+    fn copied_once(&mut self) -> String {
+        let start = self.below(3);
+        let used = self.one_of(&[
+            "let mut other = count; other() * 10 + other()",
+            "let mut other = count; let first = other(); count = other; first * 10 + count()",
+            "if count() > 2 { made(count) } else { count() }",
+            "let mut other = *&count; other() * 10 + made(other)",
+            "let mut once = |ended: Option<usize>| -> Option<usize> { \
+             let more = ended?; let mut other = count; let seen = other() + more; count = other; Some(seen) }; \
+             once(Some(3)).unwrap_or(0) + once(None).unwrap_or(1) + once(Some(5)).unwrap_or(0) * 10",
+        ]);
+        format!(
+            "{{ let mut turn: usize = {start}; \
+             let mut count = counted_back(move || {{ turn += 1; turn }}); {used} }}"
         )
     }
 

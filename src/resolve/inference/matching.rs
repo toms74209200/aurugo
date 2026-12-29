@@ -11,6 +11,7 @@ use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Ends, Fixed, Inside, Kind, LastArm, Let,
     LocalId, Number, Pattern, Statement, Storage, Tried, Type,
 };
+use crate::resolve::flow::{Event, Point};
 use crate::resolve::inference::alternatives::leaves;
 use crate::resolve::inference::references::{Bound, Holding, Provenance};
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
@@ -546,12 +547,16 @@ impl Inference<'_> {
         let [first, more @ ..] = arms else {
             return Ok(Evaluated {
                 statements: vec![discarded(subject), Statement::Impossible],
-                end: End::Never,
+                end: End::Never(self.flow.stops()),
             });
         };
-        let (first, float_tests) = self.arm(first, matched, expected)?;
-        let more = more.iter().map(|arm| self.arm(arm, matched, expected));
+        let after = self.flow.point();
+        let (first, float_tests) = self.arm(first, matched, after, expected)?;
+        let more = more
+            .iter()
+            .map(|arm| self.arm(arm, matched, after, expected));
         let more: Vec<(WrittenArm, Vec<FloatTest>)> = more.collect::<Result<_, _>>()?;
+        self.flow.goes_on_at(after);
         let (more, float_tests_of_more): (Vec<WrittenArm>, Vec<_>) = more.into_iter().unzip();
         let float_tests = [float_tests].into_iter().chain(float_tests_of_more);
         let float_tests = float_tests.flatten().collect();
@@ -624,14 +629,20 @@ impl Inference<'_> {
         &mut self,
         source: &syntax::Arm,
         subject: Matched,
+        after: Point,
         expected: Option<Inferred>,
     ) -> Result<(WrittenArm, Vec<FloatTest>), Error> {
         let outside = self.visible.len();
         let reads_before = std::mem::take(&mut self.reads);
         let guard = source.guard.as_ref();
+        let next = self.flow.point();
+        self.flow.may_go_to(next);
         let (alternatives, float_tests) = self.guarded(&source.alternatives, guard, subject)?;
+        self.flow.may_go_to(next);
         self.only_read_in_guard(outside);
         let body = self.evaluated(&source.value, expected)?;
+        self.flow.may_go_to(after);
+        self.flow.goes_on_at(next);
         let reads = std::mem::replace(&mut self.reads, reads_before);
         self.visible.truncate(outside);
         let arm = WrittenArm {
@@ -706,6 +717,8 @@ impl Inference<'_> {
         let Some((guard, repeats)) = guard.zip(repeats) else {
             return Ok((Alternatives::Unguarded(pattern), float_tests));
         };
+        let start = self.flow.point();
+        self.flow.goes_to(start);
         let guard = Box::new(self.typed(guard, Inferred::Value(Value::Bool))?);
         let runs_once = match repeats {
             Repeats::Never => true,
@@ -733,6 +746,7 @@ impl Inference<'_> {
             let tries = AtLeastOne::only(pattern);
             return Ok((Alternatives::Guarded { tries, guard }, float_tests));
         }
+        self.flow.may_go_to(start);
         let bound = self.bound.len();
         let tried = leaves(alternatives).map(|leaf| self.alternative(&leaf, subject, outside));
         let tried = tried.transposed()?;
@@ -855,6 +869,7 @@ impl Inference<'_> {
                     mode,
                     ..matched
                 };
+                self.copied_from_behind(line, ty);
                 return self.alternative(inside, behind, outside);
             }
             syntax::PatternForm::MutableReference(inside) => {
@@ -1335,6 +1350,7 @@ impl Inference<'_> {
         let local = LocalId(self.locals.len());
         self.locals.push((name.to_string(), ty));
         self.visible.push(local);
+        self.flow.takes(Event::NewValue { of: local });
         Ok(local)
     }
 }

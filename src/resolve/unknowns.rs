@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -51,7 +51,7 @@ pub(crate) enum Value {
     HashMap(Slot, Slot),
     Unit,
     Tuple(TupleSlots),
-    Function(FunctionSlots, Effect),
+    Function(FunctionSlots),
     Iterator(Slot, Running),
     Range(RangeKind, Slot),
     Open(Slot),
@@ -124,11 +124,21 @@ pub(crate) struct FunctionSlots {
     pub(crate) result: Option<Slot>,
 }
 
+pub(crate) struct Changes {
+    pub(crate) effect: Effect,
+    pub(crate) captured: Vec<Inferred>,
+}
+
+impl Changes {
+    const NOTHING: Self = Changes {
+        effect: Effect::Nothing,
+        captured: Vec::new(),
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Running {
-    effect: Effect,
-    first: usize,
-    count: usize,
+    identity: Identity,
     asking: AskingId,
 }
 
@@ -392,11 +402,11 @@ pub(crate) struct Unknowns<'a> {
     integers: Vec<Finding<Integer>>,
     floats: Vec<Finding<Float>>,
     slots: Vec<Argument<'a>>,
-    functions: usize,
-    same_functions: HashMap<Identity, Identity>,
+    identities: usize,
+    same_identities: HashMap<Identity, Identity>,
+    changes: HashMap<Identity, Changes>,
     calls: usize,
     functions_if_any: HashMap<Slot, FunctionSlots>,
-    made_of: Vec<Inferred>,
     askings: Vec<Asked>,
     foreseen: Vec<AtBothEnds>,
     reads: Vec<(AskingId, AtBothEnds)>,
@@ -526,6 +536,7 @@ pub(crate) struct Solution {
 struct Known {
     integers: Vec<Integer>,
     floats: Vec<Float>,
+    effects: HashMap<Identity, Effect>,
     itself: Option<(ParameterId, Type)>,
 }
 
@@ -564,7 +575,7 @@ impl<'a> Unknowns<'a> {
 
     pub(crate) fn expected_function(&self, expected: Option<Inferred>) -> Option<FunctionSlots> {
         match self.found(expected?) {
-            Inferred::Value(Value::Function(slots, _)) => Some(slots),
+            Inferred::Value(Value::Function(slots)) => Some(slots),
             Inferred::Value(Value::Open(slot)) => self.functions_if_any.get(&slot).copied(),
             _ => None,
         }
@@ -660,12 +671,18 @@ impl<'a> Unknowns<'a> {
             ty: Some(ty),
         });
         let parameters: Vec<_> = parameters.collect();
-        self.functions += 1;
         FunctionSlots {
-            identity: Identity::Itself(self.functions),
+            identity: self.identity(Changes::NOTHING),
             parameters: self.added(parameters),
             result: result.map(|ty| self.slot(origin, Some(ty))),
         }
+    }
+
+    fn identity(&mut self, changes: Changes) -> Identity {
+        self.identities += 1;
+        let identity = Identity::Itself(self.identities);
+        self.changes.insert(identity, changes);
+        identity
     }
 
     pub(crate) fn iterator(
@@ -677,15 +694,14 @@ impl<'a> Unknowns<'a> {
     ) -> Inferred {
         let of = "Iterator";
         let item = self.slot(Origin { line, of }, Some(item));
-        let effects = made_of.iter().map(|ty| self.effect(*ty));
-        let effect = effects.fold(Effect::Nothing, Effect::max);
+        let changes = Changes {
+            effect: Effect::Nothing,
+            captured: made_of.to_vec(),
+        };
         let running = Running {
-            effect,
-            first: self.made_of.len(),
-            count: made_of.len(),
+            identity: self.identity(changes),
             asking: self.asked(asking),
         };
-        self.made_of.extend(made_of);
         Inferred::Value(Value::Iterator(item, running))
     }
 
@@ -697,10 +713,12 @@ impl<'a> Unknowns<'a> {
     ) -> Inferred {
         let of = "Iterator";
         let item = self.slot(Origin { line, of }, Some(item));
-        let running = Running {
+        let changes = Changes {
             effect: Effect::Behind,
-            first: self.made_of.len(),
-            count: 0,
+            captured: Vec::new(),
+        };
+        let running = Running {
+            identity: self.identity(changes),
             asking: self.asked(asking),
         };
         Inferred::Value(Value::Iterator(item, running))
@@ -740,6 +758,7 @@ impl<'a> Unknowns<'a> {
     }
 
     fn join(&mut self, first: Running, second: Running) -> Result<(), Mismatch> {
+        self.same_identity(first.identity, second.identity);
         let [(first, asking), (second, other)] =
             [first, second].map(|running| self.last_asking(running.asking));
         if first == second {
@@ -790,11 +809,41 @@ impl<'a> Unknowns<'a> {
         })
     }
 
-    pub(crate) fn effect(&self, ty: Inferred) -> Effect {
-        match self.behind(ty).1 {
-            Value::Function(_, effect) | Value::Iterator(_, Running { effect, .. }) => effect,
-            _ => Effect::Nothing,
+    pub(crate) fn changes(&mut self, of: Identity, changes: Changes) {
+        let of = self.last_identity(of);
+        let known = self.changes.entry(of).or_insert(Changes::NOTHING);
+        known.effect = known.effect.max(changes.effect);
+        known.captured.extend(changes.captured);
+    }
+
+    pub(crate) fn captured_by(&self, identity: Identity) -> &[Inferred] {
+        &self.changes[&self.last_identity(identity)].captured
+    }
+
+    pub(crate) fn effect(&self, of: Identity) -> Effect {
+        let (effect, _) = self.effect_beside((Effect::Nothing, HashSet::new()), of);
+        effect
+    }
+
+    fn effect_beside(
+        &self,
+        (known, mut seen): (Effect, HashSet<Identity>),
+        of: Identity,
+    ) -> (Effect, HashSet<Identity>) {
+        let of = self.last_identity(of);
+        if !seen.insert(of) {
+            return (known, seen);
         }
+        let Changes { effect, captured } = &self.changes[&of];
+        let captured = captured.iter();
+        let captured = captured.filter_map(|ty| match self.behind(*ty).1 {
+            Value::Function(slots) => Some(slots.identity),
+            Value::Iterator(_, running) => Some(running.identity),
+            _ => None,
+        });
+        captured.fold((known.max(*effect), seen), |known, of| {
+            self.effect_beside(known, of)
+        })
     }
 
     pub(crate) fn call(&mut self) -> CallId {
@@ -803,18 +852,18 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn last_identity(&self, identity: Identity) -> Identity {
-        let next = self.same_functions.get(&identity);
+        let next = self.same_identities.get(&identity);
         next.map_or(identity, |next| self.last_identity(*next))
     }
 
     pub(crate) fn functions_run_by(&self, ty: Inferred) -> Vec<Identity> {
         let (itself, others) = match self.found(ty) {
-            Inferred::Value(Value::Function(slots, _)) => {
+            Inferred::Value(Value::Function(slots)) => {
                 let itself = self.last_identity(slots.identity);
                 (Some(itself), slots.parameters.types().collect())
             }
-            Inferred::Value(Value::Iterator(_, Running { first, count, .. })) => {
-                (None, self.made_of[first..first + count].to_vec())
+            Inferred::Value(Value::Iterator(_, running)) => {
+                (None, self.captured_by(running.identity).to_vec())
             }
             ty => (None, self.inside(ty)),
         };
@@ -943,7 +992,9 @@ impl<'a> Unknowns<'a> {
                 let result = result.as_ref();
                 let result = result.map(|ty| self.declared(line, ty, within));
                 let slots = self.function(line, parameters, result);
-                Inferred::Value(Value::Function(slots, *effect))
+                let (effect, captured) = (*effect, Vec::new());
+                self.changes(slots.identity, Changes { effect, captured });
+                Inferred::Value(Value::Function(slots))
             }
             Type::Iterator(item, effect) => {
                 let item = self.declared(line, item, within);
@@ -953,10 +1004,9 @@ impl<'a> Unknowns<'a> {
                     from_end: FromEnd::Never,
                     ..Way::Stepped.into()
                 };
+                let (effect, captured) = (*effect, Vec::new());
                 let running = Running {
-                    effect: *effect,
-                    first: 0,
-                    count: 0,
+                    identity: self.identity(Changes { effect, captured }),
                     asking: self.asked(asking),
                 };
                 Inferred::Value(Value::Iterator(item, running))
@@ -975,10 +1025,9 @@ impl<'a> Unknowns<'a> {
         within: Within,
     ) -> Inferred {
         let declared = self.declared(line, function, within);
-        if let (Within::Call(_, call), Inferred::Value(Value::Function(slots, _))) =
-            (within, declared)
+        if let (Within::Call(_, call), Inferred::Value(Value::Function(slots))) = (within, declared)
         {
-            self.same_function(slots.identity, Identity::Given(call, named));
+            self.same_identity(slots.identity, Identity::Given(call, named));
         }
         declared
     }
@@ -1165,11 +1214,11 @@ impl<'a> Unknowns<'a> {
             }
             (left, right) => {
                 if let (
-                    Inferred::Value(Value::Function(left, _)),
-                    Inferred::Value(Value::Function(right, _)),
+                    Inferred::Value(Value::Function(left)),
+                    Inferred::Value(Value::Function(right)),
                 ) = (left, right)
                 {
-                    self.same_function(left.identity, right.identity);
+                    self.same_identity(left.identity, right.identity);
                 }
                 let mut pairs = left.beside(right).ok_or(Mismatch)?.into_iter();
                 pairs.try_for_each(|(left, right)| self.link(left, right))
@@ -1177,10 +1226,12 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    fn same_function(&mut self, left: Identity, right: Identity) {
+    fn same_identity(&mut self, left: Identity, right: Identity) {
         let [left, right] = [left, right].map(|identity| self.last_identity(identity));
         if left != right {
-            self.same_functions.insert(left, right);
+            self.same_identities.insert(left, right);
+            let changes = self.changes.remove(&left).unwrap_or(Changes::NOTHING);
+            self.changes(right, changes);
         }
     }
 
@@ -1319,9 +1370,12 @@ impl<'a> Unknowns<'a> {
     }
 
     fn known(&self, itself: Option<(ParameterId, Type)>) -> Known {
+        let identities = self.same_identities.keys().chain(self.changes.keys());
+        let effects = identities.map(|identity| (*identity, self.effect(*identity)));
         Known {
             integers: solved(&self.integers, Integer::FALLBACK),
             floats: solved(&self.floats, Float::FALLBACK),
+            effects: effects.collect(),
             itself,
         }
     }
@@ -1381,11 +1435,9 @@ impl Inferred {
             {
                 Some(parts.slots().into_iter().zip(others.slots()).collect())
             }
-            (
-                Inferred::Value(Value::Function(left, _)),
-                Inferred::Value(Value::Function(right, _)),
-            ) if left.parameters.count == right.parameters.count
-                && left.result.is_some() == right.result.is_some() =>
+            (Inferred::Value(Value::Function(left)), Inferred::Value(Value::Function(right)))
+                if left.parameters.count == right.parameters.count
+                    && left.result.is_some() == right.result.is_some() =>
             {
                 let parameters = left.parameters.slots().zip(right.parameters.slots());
                 let results = left.result.into_iter().zip(right.result);
@@ -1445,17 +1497,17 @@ impl Inferred {
             Inferred::Value(Value::Tuple(slots)) => {
                 Type::Tuple(slots.slots().map(slot).transposed()?)
             }
-            Inferred::Value(Value::Function(slots, effect)) => Type::Function {
+            Inferred::Value(Value::Function(slots)) => Type::Function {
                 parameters: slots
                     .parameters
                     .slots()
                     .map(&mut *slot)
                     .collect::<Result<_, _>>()?,
                 result: slots.result.map(slot).transpose()?,
-                effect,
+                effect: known.effects[&slots.identity],
             },
-            Inferred::Value(Value::Iterator(item, Running { effect, .. })) => {
-                Type::Iterator(slot(item)?, effect)
+            Inferred::Value(Value::Iterator(item, running)) => {
+                Type::Iterator(slot(item)?, known.effects[&running.identity])
             }
             Inferred::Value(Value::Range(kind, end)) => Type::Range(kind, slot(end)?),
             Inferred::Value(Value::Open(found)) => slot(found)?.as_ref().clone(),

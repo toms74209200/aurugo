@@ -44,6 +44,7 @@ use crate::program::{
 use crate::resolve::capacities::Uses;
 use crate::resolve::constants::DeclaredConstant;
 use crate::resolve::constants::values::Values;
+use crate::resolve::flow::Flow;
 use crate::resolve::generics::{BoundedParameter, Context, Instance, LibraryTrait, Node, Of};
 use crate::resolve::inference::closures::{Captured, Due, Replaced};
 use crate::resolve::inference::defaults::Defaulted;
@@ -300,8 +301,8 @@ struct Inference<'a> {
     captured: Vec<Captured>,
     shared: HashSet<LocalId>,
     changed_behind_by_closures: HashSet<LocalId>,
-    moved: HashSet<LocalId>,
-    outside: LocalId,
+    lent_from: Vec<(Inferred, Option<LocalId>)>,
+    flow: Flow,
     repeats: Option<Repeats>,
     float_tests: Vec<FloatTest>,
     float_tests_of_matches: Vec<Vec<FloatTest>>,
@@ -477,8 +478,8 @@ fn inferred<'a>(
         captured: Vec::new(),
         shared: HashSet::new(),
         changed_behind_by_closures: HashSet::new(),
-        moved: HashSet::new(),
-        outside: LocalId(0),
+        lent_from: Vec::new(),
+        flow: Flow::default(),
         repeats: None,
         float_tests: Vec::new(),
         float_tests_of_matches: Vec::new(),
@@ -536,7 +537,8 @@ fn inferred<'a>(
         };
         return inferred(items, itself, header, source, foreseen);
     }
-    if let Some(error) = inference.left_open() {
+    let error = inference.second_state();
+    if let Some(error) = error.or_else(|| inference.left_open()) {
         return Err(error);
     }
     let taken_apart = taken_apart.into_iter().flatten();
@@ -1349,10 +1351,9 @@ impl<'a> Inference<'a> {
             [(many, _), (few @ 1.., _)] if few < many => {
                 types.map(|ty| self.unknowns.sized_behind(ty)).into()
             }
-            [
-                (_, Value::Function(found, _)),
-                (_, Value::Function(expected, _)),
-            ] if found.result.is_some() != expected.result.is_some() => {
+            [(_, Value::Function(found)), (_, Value::Function(expected))]
+                if found.result.is_some() != expected.result.is_some() =>
+            {
                 let construct = "result other than expected of a referenced";
                 let name = "closure".to_string();
                 let reason = Reason::Meaning { construct, name };
@@ -2206,6 +2207,7 @@ impl<'a> Inference<'a> {
                     let ty = self.unknowns.reference(line, ty);
                     return Ok(Expr { ty, kind });
                 }
+                self.lends(&operand);
                 self.asked(Postponed::Borrow {
                     line,
                     operand: operand.ty,
@@ -2233,7 +2235,9 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Dereference(operand) => {
                 let operand = self.unsettled(operand, None)?;
-                self.dereferenced(line, operand)
+                let read = self.dereferenced(line, operand)?;
+                self.copied_from_behind(line, read.ty);
+                Ok(read)
             }
             syntax::Kind::Not(operand) => {
                 let operand = self.expr(operand, None)?;
@@ -2343,7 +2347,14 @@ impl<'a> Inference<'a> {
                 right,
             } => {
                 let (left, right) = match operator {
-                    Operator::Logical(_) => (self.typed(left, bool)?, self.typed(right, bool)?),
+                    Operator::Logical(_) => {
+                        let left = self.typed(left, bool)?;
+                        let after = self.flow.point();
+                        self.flow.may_go_to(after);
+                        let right = self.typed(right, bool)?;
+                        self.flow.goes_to(after);
+                        (left, right)
+                    }
                     Operator::Equality(_) => {
                         self.compared(line, Compared::Equality, left, right)?
                     }
@@ -2488,6 +2499,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Try { operand, line } => {
                 let operand = Box::new(self.expr(operand, None)?);
+                self.flow.may_return();
                 let found = self.unknowns.found(operand.ty);
                 if let Due::Undecided = self.due {
                     let line = *line;
@@ -2579,7 +2591,7 @@ impl<'a> Inference<'a> {
                     kind: Kind::Done(evaluated.statements),
                 })
             }
-            End::Never => {
+            End::Never(_) => {
                 let construct = "value of type";
                 let name = "!".to_string();
                 let reason = Reason::Meaning { construct, name };

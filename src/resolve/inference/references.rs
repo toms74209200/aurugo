@@ -357,7 +357,7 @@ impl Inference<'_> {
     ) -> Result<End<OpenExpr>, Error> {
         let types = branches.iter().filter_map(|branch| match branch {
             End::Value(ty) => Some(*ty),
-            End::Unit | End::Never => None,
+            End::Unit | End::Never(_) => None,
         });
         let fewest = types.min_by_key(|ty| self.unknowns.steps(*ty).boxes());
         Ok(match (end, fewest) {

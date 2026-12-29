@@ -63,7 +63,7 @@ impl Inference<'_> {
             !expected.is_some_and(is_converted)
         });
         let itself = match named {
-            Some(local) => self.moved(source.line, local)?,
+            Some(local) => self.copied(source.line, local),
             _ => {
                 let expr = self.as_written(source, expected)?;
                 self.not_lent_inside(source.line, &expr)?;

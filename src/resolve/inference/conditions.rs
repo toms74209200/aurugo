@@ -4,6 +4,7 @@ use crate::program::{
     Arm, Block, Checked, Condition, Control, Expr, Kind, LastArm, MatchedValue, Pattern, Statement,
     Tried,
 };
+use crate::resolve::flow::Point;
 use crate::resolve::inference::matching::{Alternatives, Matched};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::{Inference, OpenExpr};
@@ -19,6 +20,7 @@ impl Inference<'_> {
     pub(super) fn conditions(
         &mut self,
         source: &AtLeastOne<syntax::Condition>,
+        otherwise: Point,
     ) -> Result<Tested, Error> {
         let start = (Vec::new(), Vec::new());
         let (conditions, bound) =
@@ -52,6 +54,7 @@ impl Inference<'_> {
                             }
                         }
                     };
+                    self.flow.may_go_to(otherwise);
                     conditions.push(Condition { before, checked });
                     Ok((conditions, Vec::new()))
                 })?;
@@ -69,11 +72,15 @@ impl Inference<'_> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let outside = self.visible.len();
-        let Tested { conditions, bound } = self.conditions(conditions)?;
+        let [if_not, after] = [(); 2].map(|()| self.flow.point());
+        let Tested { conditions, bound } = self.conditions(conditions, if_not)?;
         let then = self.block(then, expected)?;
+        self.flow.may_go_to(after);
+        self.flow.goes_on_at(if_not);
         self.visible.truncate(outside);
         let reads = std::mem::take(&mut self.reads);
         let otherwise = self.block(otherwise, expected)?;
+        self.flow.goes_to(after);
         let read_otherwise = std::mem::replace(&mut self.reads, reads);
         let ends = [then.ty(), otherwise.ty()];
         let mut alike = |branch: Evaluated| {
@@ -88,14 +95,14 @@ impl Inference<'_> {
         };
         let Some(conditions) = conditions else {
             return Ok(match then.end {
-                End::Never => Evaluated::of(Control::Block(then.into()), end),
+                End::Never(_) => Evaluated::of(Control::Block(then.into()), end),
                 End::Unit | End::Value(_) => then,
             });
         };
         self.reads.extend(read_otherwise);
         let is_chain = !conditions.more.is_empty();
         let conditions = Box::new(conditions);
-        if let (true, End::Never) = (is_chain, &then.end) {
+        if let (true, End::Never(_)) = (is_chain, &then.end) {
             let left = Statement::Control(Control::If {
                 conditions,
                 then: then.into(),
@@ -121,9 +128,12 @@ impl Inference<'_> {
         otherwise: &syntax::Block,
     ) -> Result<Evaluated, Error> {
         let reads = std::mem::take(&mut self.reads);
+        let after = self.flow.point();
+        self.flow.may_go_to(after);
         let otherwise = self.block(otherwise, None)?;
+        self.flow.goes_on_at(after);
         let read_otherwise = std::mem::replace(&mut self.reads, reads);
-        let End::Never = otherwise.end else {
+        let End::Never(_) = otherwise.end else {
             let line = pattern.line;
             let reason = Reason::Types;
             return Err(Error { line, reason });
@@ -156,7 +166,10 @@ impl Inference<'_> {
     ) -> Result<OpenExpr, Error> {
         let (value, subject) = self.subject_of(value, None)?;
         let outside = self.visible.len();
+        let after = self.flow.point();
+        self.flow.may_go_to(after);
         let (alternatives, float_tests) = self.guarded(alternatives, guard, subject)?;
+        self.flow.goes_to(after);
         self.float_tests_of_matches.push(float_tests);
         let ty = Inferred::Value(Value::Bool);
         let (pattern, guard) = match alternatives {

@@ -2,7 +2,7 @@ use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::primitive::Derived;
-use crate::program::{Change, ConsumerAlone, Effect, Expr, Kind, Statement, Taking};
+use crate::program::{Change, ConsumerAlone, Expr, Kind, Statement, Taking};
 use crate::resolve::at_end::Asks;
 use crate::resolve::inference::postponed::{Extended, Postponed};
 use crate::resolve::inference::statements::Evaluated;
@@ -190,7 +190,7 @@ impl Inference<'_> {
                 let parameters = vec![Inferred::Reference(element)];
                 let holds = Some(Inferred::Value(Value::Bool));
                 let slots = self.unknowns.function(line, parameters, holds);
-                let function = Value::Function(slots, Effect::Nothing);
+                let function = Value::Function(slots);
                 (argument, Inferred::Value(function))
             }
         };
