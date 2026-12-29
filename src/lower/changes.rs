@@ -233,6 +233,12 @@ mod tests {
                 true,
             ),
             (
+                "HashSet<u8>",
+                WhatTookItFromTheName,
+                WhatTookItFromTheName,
+                true,
+            ),
+            (
                 "Option<Box<u8>>",
                 WhatTookItFromTheName,
                 WhatTookItFromTheName,
@@ -259,7 +265,7 @@ mod tests {
         ];
         for (ty, by, of_parameter, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap;
+                "use std::collections::{{HashMap, HashSet}};
                 struct Plain {{ a: u8 }} struct Owner {{ a: u8, b: Box<u8> }} struct Of<T> {{ a: T }}
                 enum Tree {{ Leaf(u8), Node(Box<Tree>, Box<Tree>) }} struct Holder<'a> {{ a: &'a u8 }}
                 fn f(a: {ty}) {{}}"
