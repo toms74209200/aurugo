@@ -1376,8 +1376,28 @@ mod tests {
 
     use crate::error::{Error, Reason};
     use crate::parse::parse;
-    use crate::program::Type;
+    use crate::program::{Expr, Kind, Let, Statement, Type};
     use crate::resolve::{Integer, resolve};
+
+    #[test]
+    fn when_resolve_with_for_each_as_a_value_then_returns_unit_after_a_statement() {
+        let source = "fn f(v: &[u8]) { let b = v.iter().for_each(|a| {}); }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let [Statement::Let(Let { init, .. })] = &program.functions[0].body.statements[..] else {
+            panic!("{program:?}");
+        };
+        let Some(Expr { ty, kind }) = init else {
+            panic!("{program:?}");
+        };
+        let Kind::Done(statements) = kind else {
+            panic!("{kind:?}");
+        };
+        assert_eq!(*ty, Type::Unit);
+        assert!(
+            matches!(&statements[..], [Statement::Evaluate(consumed)] if matches!(consumed.kind, Kind::Consumed { .. })),
+            "{statements:?}"
+        );
+    }
 
     #[test]
     fn when_resolve_with_consumer_then_returns_the_type_that_rust_gives() {
