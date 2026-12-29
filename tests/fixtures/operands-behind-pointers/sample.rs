@@ -22,6 +22,12 @@ pub struct Pair {
     pub right: i32,
 }
 
+#[derive(PartialEq)]
+pub enum Side {
+    Left(i32),
+    Right(i32),
+}
+
 fn made(n: i32) -> Box<Item> {
     Box::new(Item { n, k: n + 1 })
 }
@@ -67,6 +73,22 @@ fn run(mut change: impl FnMut() -> i32) -> i32 {
 
 fn lent_part(a: &i32, b: i32) -> i32 {
     *a * 100 + b
+}
+
+fn lent_item(item: &Item, b: i32) -> i32 {
+    item.n * 100 + b
+}
+
+fn lent_pair(pair: &(i32, i32), b: i32) -> i32 {
+    pair.0 * 100 + b
+}
+
+fn lent_option(option: &Option<i32>, b: i32) -> i32 {
+    option.unwrap_or(9) * 100 + b
+}
+
+fn lent_box(boxed: &Box<i32>, b: i32) -> i32 {
+    **boxed * 100 + b
 }
 
 impl Item {
@@ -238,6 +260,30 @@ pub fn lent(a: i32) -> String {
     let mut named = Box::new(Named { item: &b });
     let third = named.item.plus({ named.item = &c; 5 }) + named.item.n;
     format!("{first} {second} {third}")
+}
+
+pub fn lent_values(a: i32) -> String {
+    let mut i = a;
+    let mut b = made(a);
+    let items = vec![
+        lent_item(&Item { n: i, k: 1 }, { i += 5; 3 }),
+        Item { n: i, k: 1 }.plus({ i += 5; 3 }),
+        lent_item(&Item { n: b.n, k: 1 }, { b.n += 5; 3 }),
+    ];
+    let read_out = vec![
+        lent_part(&{ i }, { i += 5; 3 }),
+        lent_part(&{ b.n }, { b.n += 5; 3 }),
+    ];
+    let others = vec![
+        lent_pair(&(i, 1), { i += 5; 3 }),
+        lent_option(&Some(i), { i += 5; 3 }),
+        lent_box(&Box::new(i), { i += 5; 3 }),
+    ];
+    let is_equal = &Item { n: i, k: 1 } == &{ i += 5; Item { n: i, k: 1 } };
+    let c = made(a);
+    let is_same = Side::Left(b.n) == Side::Right(take(b));
+    let moved = lent_pair(&(c.n, 1), take(c));
+    format!("{items:?} {read_out:?} {others:?} {is_equal} {is_same} {moved}")
 }
 
 pub fn patterns(a: i32) -> String {

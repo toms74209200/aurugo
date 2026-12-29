@@ -21,6 +21,7 @@ func main() {
 		{"elements", sample.Elements},
 		{"parameters", sample.Parameters},
 		{"lent", sample.Lent},
+		{"lent_values", sample.LentValues},
 		{"patterns", sample.Patterns},
 		{"loops", sample.Loops},
 		{"updates", sample.Updates},

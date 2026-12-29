@@ -1,7 +1,7 @@
 mod sample;
 
 fn main() {
-    let functions: [(&str, fn(i32) -> String); 15] = [
+    let functions: [(&str, fn(i32) -> String); 16] = [
         ("assigned", sample::assigned),
         ("keys", sample::keys),
         ("entries", sample::entries),
@@ -12,6 +12,7 @@ fn main() {
         ("elements", sample::elements),
         ("parameters", sample::parameters),
         ("lent", sample::lent),
+        ("lent_values", sample::lent_values),
         ("patterns", sample::patterns),
         ("loops", sample::loops),
         ("updates", sample::updates),
