@@ -1294,6 +1294,10 @@ impl<'a> Inference<'a> {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
             },
+            (_, Value::HashSet(_)) => Reason::Meaning {
+                construct: "calculation with",
+                name: "HashSet".to_string(),
+            },
             _ => Reason::Types,
         };
         Err(Error { line, reason })
