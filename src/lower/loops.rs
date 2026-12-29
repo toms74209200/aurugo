@@ -262,7 +262,7 @@ impl Lowering<'_, '_> {
             part.map(|local| {
                 let Local { name, usage, .. } = &locals[local.0];
                 let name = self.scope.introduce(name);
-                self.names.insert(local, name.clone());
+                self.named(local, name.clone());
                 (name, *usage)
             })
         });
@@ -428,8 +428,9 @@ impl Lowering<'_, '_> {
         let source = variable.map(|local| &locals[local.0]);
         let name = source.map_or("i", |Local { name, .. }| name);
         let name = self.scope.introduce(name);
-        self.names
-            .extend(variable.map(|local| (local, name.clone())));
+        if let Some(local) = variable {
+            self.named(local, name.clone());
+        }
         let started = self.changes.now();
         let inside = self.scope.enter();
         let body = self.statements(body);

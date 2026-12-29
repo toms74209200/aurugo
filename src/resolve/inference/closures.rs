@@ -33,7 +33,7 @@ impl Due {
 pub(super) struct Captured {
     line: usize,
     capturing: Capturing,
-    copied: Copied,
+    pub(super) copied: Copied,
     usage: Usage,
     changes_inside: Range<usize>,
     replaced_until: usize,
@@ -114,7 +114,7 @@ impl Inference<'_> {
             return unsupported("number of arguments for");
         }
         let arguments = arguments.iter().zip(types);
-        let arguments = arguments.map(|(argument, ty)| self.typed(argument, ty));
+        let arguments = arguments.map(|(argument, ty)| self.passed(argument, ty));
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses.push(callee.ty);
         let result = slots.result.map(|result| {
@@ -449,6 +449,7 @@ impl Inference<'_> {
 mod tests {
     use crate::error::{Error, Reason};
     use crate::parse::parse;
+    use crate::program::ChangedBy;
     use crate::resolve::resolve;
 
     #[test]
@@ -728,5 +729,27 @@ mod tests {
         let source = "fn t(a: impl FnMut()) {} fn f() { let own; let mut n = 0; own = move || n += 1; t(own); }";
         let found = resolve(&parse(0, source).unwrap().items.into());
         assert_eq!(found.err(), None);
+    }
+
+    #[test]
+    fn when_resolve_with_locals_and_closures_then_returns_what_changes_each() {
+        let source = "fn f(a: u8, mut b: u8, mut c: u8, mut d: u8, e: &mut u8) {
+            b += a; *e = b; let mut g = || c += 1; g(); let mut h = move || { d += 1; d }; h();
+        }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let locals = program.functions[0].locals.iter();
+        let locals = locals.map(|local| (local.name.as_str(), local.changed_by));
+        let expected = vec![
+            ("a", ChangedBy::Nothing),
+            ("b", ChangedBy::Statements),
+            ("c", ChangedBy::Closures),
+            ("d", ChangedBy::Statements),
+            ("e", ChangedBy::Statements),
+            ("c", ChangedBy::Nothing),
+            ("g", ChangedBy::Nothing),
+            ("d", ChangedBy::Statements),
+            ("h", ChangedBy::Nothing),
+        ];
+        assert_eq!(locals.collect::<Vec<_>>(), expected);
     }
 }

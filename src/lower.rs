@@ -31,7 +31,7 @@ use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
 use crate::lower::loops::{Enclosing, Innermost};
 use crate::lower::messages::{form_of_message, without_references};
-use crate::lower::places::Taken;
+use crate::lower::places::{Closing, Taken};
 use crate::lower::ranges::form_of_within;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
@@ -42,10 +42,11 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Access, Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
-    Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
-    Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId, Passing, Place,
-    Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
+    Access, Base, Call, Callee, ChangedBy, Closure, Constant, Content, DefaultId, Definition,
+    Effect, Expr, Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held,
+    Holder, Interface, Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId,
+    Passing, Place, Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId,
+    Walk,
 };
 use crate::sizes::{self, Element};
 
@@ -581,7 +582,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         locals: &source.locals,
         defaults: &source.defaults,
         parsed: &source.parsed,
-        names,
+        names: HashMap::new(),
         matched: HashMap::new(),
         read: HashSet::new(),
         values: HashSet::new(),
@@ -593,6 +594,9 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         innermost: Innermost::Loop,
         labels: Scope::default(),
     };
+    for (local, name) in names {
+        lowering.named(local, name);
+    }
     let body = lowering.whole_body(&source.body, result.as_ref());
     go::Function {
         name: source.name.clone(),
@@ -653,7 +657,7 @@ struct Lowering<'a, 'd> {
     matched: HashMap<LocalId, go::Expr>,
     read: HashSet<LocalId>,
     values: HashSet<LocalId>,
-    closing: HashMap<LocalId, Vec<go::Statement>>,
+    closing: HashMap<LocalId, Closing>,
     after: Vec<go::Statement>,
     scope: Scope,
     changes: Changes,
@@ -707,7 +711,7 @@ fn makes_entry(place: &Place<Type>) -> bool {
     match place.steps.last() {
         Some(Step::Value { access, .. }) => match access {
             Access::OrInserted(_) | Access::OrInsertedBy(_) => true,
-            Access::Unwrapped(_) => false,
+            Access::Unwrapped(_) | Access::IfAny => false,
         },
         _ => false,
     }
@@ -752,7 +756,13 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Arguments
         | Kind::Default(_) => Form::Expression,
         Kind::Local(_) => form_by_effect(&source.ty),
+        Kind::MutableBorrow(Lent::Place(place)) if place.is_in_map() => {
+            return Form::ExpressionAfterStatements;
+        }
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
+        Kind::Dereference(operand) if let Some(place) = operand.lent_by_map() => {
+            form_of_place(place)
+        }
         Kind::MutableBorrow(Lent::Value(operand))
         | Kind::Borrow(operand)
         | Kind::Clone(operand)
@@ -920,6 +930,13 @@ fn set(field: &StoredField, value: go::Expr) -> (ExportedName, go::Expr) {
 }
 
 impl Lowering<'_, '_> {
+    fn named(&mut self, local: LocalId, name: LocalName) {
+        if self.locals[local.0].changed_by == ChangedBy::Nothing {
+            self.scope.never_changes(&name);
+        }
+        self.names.insert(local, name);
+    }
+
     fn variable(
         &mut self,
         rust_name: &str,

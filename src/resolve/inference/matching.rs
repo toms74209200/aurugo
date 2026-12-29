@@ -542,9 +542,7 @@ impl Inference<'_> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let line_of_subject = subject.line;
-        let subject = self.unsettled(subject, None)?;
-        let ty = subject.expr().ty;
-        let (subject, matched) = self.subject(line_of_subject, subject, ty)?;
+        let (subject, matched) = self.subject_of(subject, None)?;
         let [first, more @ ..] = arms else {
             return Ok(Evaluated {
                 statements: vec![discarded(subject), Statement::Impossible],
@@ -1082,6 +1080,15 @@ impl Inference<'_> {
         matched: Matched,
         outside: usize,
     ) -> Result<LocalId, Error> {
+        if matched.provenance.holding == Holding::InMap
+            && let Inferred::Value(Value::Option(inside)) = self.unknowns.found(matched.ty)
+            && self.is_mutable(Inferred::Value(Value::Open(inside)))
+        {
+            let construct = "mutable reference inside";
+            let name = "Option".to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
         let to = match (capture, matched.mode) {
             (syntax::Capture::MutableReference, _) | (syntax::Capture::Itself, Mode::Changing) => {
                 matched.ty
@@ -1108,7 +1115,7 @@ impl Inference<'_> {
             provenance,
         });
         if provenance.holding > Holding::InPlace {
-            self.copied.insert(local, provenance.root);
+            self.copied.insert(local, provenance);
         }
         Ok(local)
     }

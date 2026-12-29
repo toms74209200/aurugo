@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::at_least_one::AtLeastOne;
 use crate::go;
+use crate::lower::places::{self, Closing, value_of_a_map};
 use crate::lower::statements::Destination;
-use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_value, ty};
+use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_value, pointee, ty};
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
@@ -101,18 +102,19 @@ enum Used {
 pub(super) struct Assertions {
     made: Vec<Assertion>,
     known: HashMap<ExportedName, Vec<usize>>,
-    closing: Vec<go::Statement>,
+    closing: Closing,
 }
 
 impl Assertions {
-    fn closing(&self, place: &go::Expr) -> Vec<go::Statement> {
+    fn closing(&self, place: &go::Expr) -> Closing {
         let made = self.made.iter();
         let mut made = made.filter(|made| place.locals().contains(&&made.value));
         match made.next() {
             None => self.closing.clone(),
             Some(Assertion { subject, value, .. }) => {
                 let closed = closed(subject, value);
-                closed.into_iter().chain(self.closing(subject)).collect()
+                let after = self.closing(subject).statements();
+                Closing::After(closed.into_iter().chain(after).collect())
             }
         }
     }
@@ -425,7 +427,8 @@ impl Lowering<'_, '_> {
                         let outside = lowering.scope.enter();
                         let closing = || {
                             let closed = closed(&value, &variant).into_iter();
-                            closed.chain(assertions.closing.clone()).collect()
+                            let after = assertions.closing.clone().statements();
+                            Closing::After(closed.chain(after).collect())
                         };
                         let place = go::Expr::Local(variant.clone());
                         let bindings = arm.bindings.iter().flat_map(|Binding { path, local }| {
@@ -524,7 +527,7 @@ impl Lowering<'_, '_> {
         let known = HashMap::new();
         let made = Vec::new();
         let Kind::Dereference(operand) = &source.kind else {
-            let closing = Vec::new();
+            let closing = Closing::After(Vec::new());
             let assertions = Assertions {
                 made,
                 known,
@@ -532,10 +535,18 @@ impl Lowering<'_, '_> {
             };
             return (self.value(source), assertions);
         };
-        let (lifted, after) = self.with_after(|lowering| lowering.pointee(operand));
-        let closing = match operand.kind {
-            Kind::Local(local) => self.closing(Root::Behind(local)),
-            _ => after,
+        let (lifted, closing) = match operand.kind {
+            _ if let Some(place) = value_of_a_map(operand) => {
+                self.copied_from_map(place, places::Used::Lent)
+            }
+            Kind::Local(local) => {
+                let after = self.closing(Root::Behind(local)).statements();
+                (self.pointee(operand), Closing::After(after))
+            }
+            _ => {
+                let (lifted, after) = self.with_after(|lowering| lowering.pointee(operand));
+                (lifted, Closing::After(after))
+            }
         };
         let assertions = Assertions {
             made,
@@ -559,13 +570,22 @@ impl Lowering<'_, '_> {
         &mut self,
         local: LocalId,
         place: go::Expr,
-        closing: impl FnOnce() -> Vec<go::Statement>,
+        closing: impl FnOnce() -> Closing,
     ) -> go::Expr {
         if !self.is_pointer(local) {
             return place;
         }
-        self.closing.insert(local, closing());
-        place.address()
+        match closing() {
+            closing if closing.stores(&place) => {
+                self.closing.insert(local, closing);
+                place
+            }
+            closing => {
+                let closing = Closing::After(closing.statements());
+                self.closing.insert(local, closing);
+                place.address()
+            }
+        }
     }
 
     fn places(
@@ -1240,8 +1260,15 @@ impl Lowering<'_, '_> {
     pub(super) fn introduced(&mut self, local: LocalId) -> (LocalName, go::Type) {
         let source = &self.locals[local.0];
         let name = self.scope.introduce(&source.name);
-        self.names.insert(local, name.clone());
-        (name, ty(self.support.named, &source.ty))
+        self.named(local, name.clone());
+        let held = match (self.closing.get_mut(&local), pointee(&source.ty)) {
+            (Some(Closing::Stored { value, .. }), Some(copied)) => {
+                *value = go::Expr::Local(name.clone());
+                copied
+            }
+            _ => &source.ty,
+        };
+        (name, ty(self.support.named, held))
     }
 
     fn otherwise(

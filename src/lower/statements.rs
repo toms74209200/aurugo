@@ -1,6 +1,6 @@
 use crate::go;
 use crate::lower::matching::impossible;
-use crate::lower::places::Taken;
+use crate::lower::places::{Closing, Taken, Used, value_of_a_map};
 use crate::lower::{Form, Lifted, Lowering, converted, form, is_changing, ty};
 use crate::names::Package;
 use crate::primitive::{Integer, Logical, Operator};
@@ -150,22 +150,31 @@ impl Lowering<'_, '_> {
                     usage,
                     ..
                 } = &self.locals[local.0];
-                let ((name, statements), after) = self.with_after(|lowering| match init {
-                    Some(init) => lowering.variable(name, init),
+                let (name, statements, closing) = match init {
+                    Some(init) if let Some(place) = value_of_a_map(init) => {
+                        let name = self.scope.introduce(name);
+                        let (copied, closing) = self.copied_from_map(place, Used::Named(&name));
+                        (name, copied.before, closing)
+                    }
+                    Some(init) => {
+                        let ((name, statements), after) =
+                            self.with_after(|lowering| lowering.variable(name, init));
+                        (name, statements, Closing::After(after))
+                    }
                     None => {
-                        let name = lowering.scope.introduce(name);
+                        let name = self.scope.introduce(name);
                         let declare = go::Statement::Declare {
                             name: name.clone(),
-                            ty: ty(lowering.support.named, declared),
+                            ty: ty(self.support.named, declared),
                         };
-                        (name, vec![declare])
+                        (name, vec![declare], Closing::After(Vec::new()))
                     }
-                });
-                self.names.insert(*local, name.clone());
+                };
+                self.named(*local, name.clone());
+                self.closing.insert(*local, closing);
                 if self.is_pointer(*local) {
                     self.changes.pointing(name.clone());
                 }
-                self.closing.insert(*local, after);
                 let discard = match usage {
                     Usage::Read => None,
                     Usage::OnlyChanged | Usage::NeverRead => {

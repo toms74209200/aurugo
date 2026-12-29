@@ -6259,38 +6259,48 @@ impl Expr {
     }
 
     pub(crate) fn is_constant(&self) -> bool {
-        !self.any(&|part| {
-            !matches!(
-                part,
-                Expr::Bool(_)
-                    | Expr::Integer { .. }
-                    | Expr::Named(_)
-                    | Expr::Float(_)
-                    | Expr::Character(_)
-                    | Expr::Byte(_)
-                    | Expr::Text(_)
-                    | Expr::Constant(_)
-                    | Expr::Not(_)
-                    | Expr::Complement(_)
-                    | Expr::Position(_)
-                    | Expr::Binary { .. }
-                    | Expr::Joined { .. }
-                    | Expr::Bitwise { .. }
-                    | Expr::Concatenated { .. }
-                    | Expr::Division { .. }
-                    | Expr::Shifted { .. }
-                    | Expr::Call {
-                        callee: Callee::Conversion(_) | Callee::Len | Callee::Extreme(_),
-                        ..
-                    }
-            ) || matches!(
-                part,
-                Expr::Call {
-                    callee: Callee::Conversion(Type::Slice(_)),
+        !self.any(&|part| !part.is_of_constants())
+    }
+
+    pub(crate) fn stays_same(&self, may_change: &impl Fn(&LocalName) -> bool) -> bool {
+        !self.any(&|part| match part {
+            Expr::Local(name) => may_change(name),
+            Expr::Field { .. } => false,
+            part => !part.is_of_constants(),
+        })
+    }
+
+    fn is_of_constants(&self) -> bool {
+        matches!(
+            self,
+            Expr::Bool(_)
+                | Expr::Integer { .. }
+                | Expr::Named(_)
+                | Expr::Float(_)
+                | Expr::Character(_)
+                | Expr::Byte(_)
+                | Expr::Text(_)
+                | Expr::Constant(_)
+                | Expr::Not(_)
+                | Expr::Complement(_)
+                | Expr::Position(_)
+                | Expr::Binary { .. }
+                | Expr::Joined { .. }
+                | Expr::Bitwise { .. }
+                | Expr::Concatenated { .. }
+                | Expr::Division { .. }
+                | Expr::Shifted { .. }
+                | Expr::Call {
+                    callee: Callee::Conversion(_) | Callee::Len | Callee::Extreme(_),
                     ..
                 }
-            )
-        })
+        ) && !matches!(
+            self,
+            Expr::Call {
+                callee: Callee::Conversion(Type::Slice(_)),
+                ..
+            }
+        )
     }
 
     pub(crate) fn any(&self, holds: &impl Fn(&Expr) -> bool) -> bool {
