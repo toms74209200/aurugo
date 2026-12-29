@@ -606,10 +606,9 @@ mod tests {
                 insertMembers(w[value2], iterSlice(value))",
             ),
             (
-                "x[g(i)].extend(p);",
-                "var index uint = G(i)
-                _ = x[index]
-                insertEntries(x[index], iterSlice(p))",
+                "x.entry(a).or_default().extend(p);",
+                "var value map[uint8]uint8 = orInsert(x, a, map[uint8]uint8{})
+                insertEntries(value, iterSlice(p))",
             ),
             (
                 "o.entry(a).or_default().extend(&s);",
@@ -626,7 +625,7 @@ mod tests {
             let source = format!(
                 "use std::collections::{{HashMap, HashSet}}; fn g(a: usize) -> usize {{ a }}
                 fn f(mut m: HashMap<u8, u8>, n: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashSet<u8>, p: Vec<(u8, u8)>, t: HashSet<(u8, u8)>,
-                    v: Vec<u8>, mut w: Vec<HashSet<u8>>, mut x: Vec<HashMap<u8, u8>>, mut o: HashMap<u8, HashSet<u8>>, a: u8, mut i: usize) {{ {body} }}"
+                    v: Vec<u8>, mut w: Vec<HashSet<u8>>, mut x: HashMap<u8, HashMap<u8, u8>>, mut o: HashMap<u8, HashSet<u8>>, a: u8, mut i: usize) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
