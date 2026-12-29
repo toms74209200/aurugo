@@ -1261,10 +1261,11 @@ enum Feature {
     OperandsBehindPointers,
     ChangesOfOldTargets,
     Sets,
+    CollectedMaps,
 }
 
 impl Feature {
-    const ALL: [Feature; 35] = [
+    const ALL: [Feature; 36] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1300,6 +1301,7 @@ impl Feature {
         Feature::OperandsBehindPointers,
         Feature::ChangesOfOldTargets,
         Feature::Sets,
+        Feature::CollectedMaps,
     ];
 }
 
@@ -4602,12 +4604,13 @@ impl Generator {
                 _ => self.changed_after_a_new_target(scope),
             },
             Feature::Sets => self.changed_sets(),
+            Feature::CollectedMaps => self.collected_maps(scope),
         }
     }
 
     fn changed_sets(&mut self) -> String {
         let (written, member) = self.one_of(&KEYS_OF_NUMBERS);
-        let steps = (0..4 + self.below(8)).map(|_| self.step_of_sets(member));
+        let steps = (0..4 + self.below(8)).map(|_| self.step_of_sets((written, member)));
         let steps: Vec<String> = steps.collect();
         let [counted, wrong, shown] = [(); 3].map(|()| {
             self.calls += 1;
@@ -4628,7 +4631,7 @@ impl Generator {
         )
     }
 
-    fn step_of_sets(&mut self, member: &str) -> String {
+    fn step_of_sets(&mut self, (written, member): (&str, &str)) -> String {
         let places = ["held", "other", "groups.entry(1).or_default()"];
         let place = self.one_of(&places);
         let (first, second) = self.one_of(&[("held", "other"), ("other", "held")]);
@@ -4641,7 +4644,51 @@ impl Generator {
         };
         self.calls += 2;
         let (last, call) = (self.calls, self.calls - 1);
-        match self.below(11) {
+        let each = format!(
+            "vec![{numbers}].into_iter().map(|n| {{ let n: u8 = n; \
+             trace_usize({last}, n as usize); {member} }})"
+        );
+        match self.below(17) {
+            11 => {
+                let target = self.one_of(&[first, "groups.entry(1).or_default()"]);
+                let added = [
+                    each.clone(),
+                    format!("{each}.collect::<HashSet<_>>()"),
+                    format!("{second}.clone()"),
+                    format!("{second}.iter().cloned()"),
+                    format!("{second}.iter().filter(|member| **member != {made}).cloned()"),
+                    format!("vec![{made}, {made}]"),
+                    format!("{{ {second}.insert({made}); {second}.clone() }}"),
+                ];
+                let added = &added[self.below(added.len())];
+                format!("{target}.extend({added}); trace_usize({call}, {target}.len());")
+            }
+            12 => format!(
+                "trace_usize({call}, {second}.len() * 100 \
+                 + {{ {first}.extend({each}); {second}.extend({first}.clone()); {first}.len() * 10 }} \
+                 + {second}.len());"
+            ),
+            13 => format!(
+                "{first} = {each}.chain({second}.iter().cloned()).collect(); \
+                 trace_usize({call}, {first}.len());"
+            ),
+            14 => format!(
+                "if let Some(all) = {each}.map(|member| if member == {made} {{ None }} \
+                 else {{ Some(member) }}).collect::<Option<HashSet<_>>>() {{ \
+                 trace_usize({call}, all.len()); {first}.extend(all); }}"
+            ),
+            15 => format!(
+                "{{ let mut named: HashMap<{written}, usize> = HashMap::new(); \
+                 named.extend({each}.enumerate().map(|(at, member)| (member, at))); \
+                 named.extend(vec![({made}, 7), ({made}, 8)]); \
+                 let earlier = named.clone(); named.extend({second}.iter().map(|member| (member.clone(), 9))); \
+                 trace_usize({call}, named.len() * 10 + named[&{made}] + earlier[&{made}]); \
+                 named.extend(earlier); trace_usize({last}, named[&{made}]); }}"
+            ),
+            16 => format!(
+                "trace_usize({call}, {first}.iter().filter(|member| **member != {made}).count() * 100 \
+                 + {first}.iter().enumerate().map(|(at, _)| at).sum::<usize>());"
+            ),
             0 => format!("{answer};"),
             9 => format!(
                 "{{ let mut runs = 0usize; {place}.retain(|member| {{ runs += 1; \
@@ -4692,8 +4739,11 @@ impl Generator {
         let size = 20 + self.below(60);
         let changes = (0..self.below(4)).map(|_| {
             let n = self.below(100);
-            match self.below(2) {
+            match self.below(5) {
                 0 => format!("{{ let n = {n}u8; held.remove(&{key}); }}"),
+                1 => format!("held.extend((0..{n}u8).map(|n| ({key}, {value})));"),
+                2 => format!("held.extend(vec![{{ let n = {n}u8; ({key}, {value}) }}]);"),
+                3 => "{ let other = held.clone(); held.extend(other); }".to_string(),
                 _ => format!("{{ let n = {n}u8; held.insert({key}, {value}); }}"),
             }
         });
@@ -4726,13 +4776,20 @@ impl Generator {
             ),
         };
         let form = self.one_of(&["?", "#?"]);
+        let made = [
+            format!("(0..{size}u8).map(|n| ({key}, {value})).collect()"),
+            format!(
+                "{{ let mut made = HashMap::new(); \
+                 for n in 0..{size}u8 {{ made.insert({key}, {value}); }} made }}"
+            ),
+        ];
+        let made = &made[self.below(made.len())];
         let [length, wrong, shown] = [(); 3].map(|()| {
             self.calls += 1;
             self.calls
         });
         format!(
-            "{{ let mut held: HashMap<{of_key}, {of_value}> = HashMap::new(); \
-             for n in 0..{size}u8 {{ held.insert({key}, {value}); }} {changes} \
+            "{{ let mut held: HashMap<{of_key}, {of_value}> = {made}; {changes} \
              let mut keys = Vec::new(); for (key, _) in &held {{ keys.push(key.clone()); }} \
              {removals} let values = {values}; trace_usize({length}, values.len()); \
              let mut wrong = 0usize; for at in 0..values.len() {{ \
@@ -5361,6 +5418,32 @@ impl Generator {
         let whole = [(); 6].map(|()| self.whole_text());
         let steps = written.into_iter().chain(extended).chain(whole);
         self.over_the_same(steps.collect(), scope)
+    }
+
+    fn collected_maps(&mut self, scope: &Scope) -> String {
+        let shown = "(0..4usize).map(|key| gathered.get(&key).copied()).collect::<Vec<_>>()";
+        let held =
+            "let mut gathered: HashMap<usize, usize> = HashMap::new(); gathered.insert(1, 90);";
+        let entry = "{ let asks = ASKS; (asks % 4, asks + places) }";
+        let forms = [
+            format!("{{ {held} gathered.extend(ITER.map(|item| {entry})); {shown} }}"),
+            format!(
+                "{{ let gathered: HashMap<_, _> = ITER.map(|item| {entry}).collect(); {shown} }}"
+            ),
+            format!(
+                "ITER.map(|item| if ASKS % 5 == 4 {{ None }} else {{ Some({entry}) }})\
+                 .collect::<Option<HashMap<_, _>>>().map(|gathered| {shown})"
+            ),
+            "ITER.map(|item| ASKS % 7).collect::<HashSet<_>>().len()".to_string(),
+            "{ let mut gathered = HashSet::new(); gathered.insert(3); \
+             gathered.extend(ITER.map(|item| ASKS % 7)); gathered.iter().max().copied() }"
+                .to_string(),
+            "ITER.map(|item| if ASKS % 5 == 4 { Err(places) } else { Ok(ASKS % 3) })\
+             .collect::<Result<HashSet<_>, _>>().map(|gathered| gathered.iter().sum::<usize>())"
+                .to_string(),
+        ];
+        let steps = forms.map(|form| self.lent_iterator(&form));
+        self.over_the_same(steps.to_vec(), scope)
     }
 
     fn whole_text(&mut self) -> String {
