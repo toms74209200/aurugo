@@ -768,6 +768,14 @@ impl<'a> Inference<'a> {
                 }
             });
         }
+        let receiver = match (passed, self.unknowns.found(receiver.ty)) {
+            (syntax::Receiver::Reference, Inferred::Value(_)) => self.shared(line, receiver),
+            (
+                syntax::Receiver::Reference,
+                Inferred::Reference(_) | Inferred::MutableReference(_),
+            )
+            | (syntax::Receiver::Value | syntax::Receiver::Changing, _) => receiver,
+        };
         let arguments = self.arguments(line, rust_name, called, arguments, expected)?;
         let call = match position {
             Position::BeforeName => {
@@ -1526,6 +1534,7 @@ mod tests {
             ("r.g();", false),
             ("r.v[0].g();", false),
             ("(*r).g();", false),
+            ("{ s }.g();", false),
             ("match v.pop() { Some(a) => a.g(), None => {} }", true),
             ("for a in r.v { a.g(); }", true),
         ];
@@ -1778,9 +1787,15 @@ mod tests {
     #[test]
     fn when_called_on_with_each_position_then_returns_the_receiver_there() {
         let name = |name| Invoked::Plain(ExportedName::from(name));
-        let receiver = || Expr {
-            ty: Type::Defined(TypeId(0), Vec::new()),
-            kind: Kind::Local(LocalId(0)),
+        let receiver = || {
+            let ty = Type::Defined(TypeId(0), Vec::new());
+            Expr {
+                ty: Type::Reference(Rc::new(ty.clone())),
+                kind: Kind::Borrow(Box::new(Expr {
+                    ty,
+                    kind: Kind::Local(LocalId(0)),
+                })),
+            }
         };
         let argument = || Expr {
             ty: Type::Bool,

@@ -10,7 +10,7 @@ use crate::primitive::{
 };
 use crate::program::{
     Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, Listed, LocalId, Lookup, LoopForm,
-    LoopId, Parts, Pattern, Place, Root, Statement, Step, StoredField, Taking, Walk,
+    LoopId, Parts, Pattern, Place, Reached, Root, Statement, Step, StoredField, Taking, Walk,
 };
 use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;
@@ -291,6 +291,19 @@ fn counted_range(over: &syntax::Expr) -> Option<CountedRange<'_>> {
         limit: *limit,
         end,
     })
+}
+
+fn read_out(block: Evaluated) -> Evaluated {
+    match block.end {
+        End::Value(place)
+            if block.statements.is_empty() && !matches!(place.reached(), Reached::Value) =>
+        {
+            let ty = place.ty;
+            let kind = Kind::ReadOut(Box::new(place));
+            Expr { ty, kind }.into()
+        }
+        _ => block,
+    }
 }
 
 impl<'a> Inference<'a> {
@@ -1154,7 +1167,7 @@ impl<'a> Inference<'a> {
                 arguments,
             } => self.method(receiver, method, arguments, expected),
             syntax::Kind::Match { subject, arms } => self.matching(line, subject, arms, expected),
-            syntax::Kind::Block(block) => self.block(block, expected),
+            syntax::Kind::Block(block) => self.block(block, expected).map(read_out),
             syntax::Kind::Path { path, fields }
                 if let Some((id, arguments)) = self.called_local(path, fields) =>
             {
@@ -1342,7 +1355,10 @@ mod tests {
         };
         let expected = Block {
             statements: vec![binding(1, read(0)), binding(2, read(1))],
-            value: Some(Box::new(read(2))),
+            value: Some(Box::new(Expr {
+                ty: Type::Integer(Integer::U8),
+                kind: Kind::ReadOut(Box::new(read(2))),
+            })),
         };
         assert_eq!(program.functions[0].body, expected);
     }

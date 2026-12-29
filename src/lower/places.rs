@@ -406,13 +406,15 @@ impl Lowering<'_, '_> {
     }
 
     pub(super) fn value_of(&mut self, local: LocalId) -> go::Expr {
-        match self.matched.get(&local) {
+        let value = match self.matched.get(&local) {
             Some(place) if !self.names.contains_key(&local) => place.clone(),
             _ => {
                 self.read.insert(local);
                 go::Expr::Local(self.names[&local].clone())
             }
-        }
+        };
+        self.changes.using(&value);
+        value
     }
 
     pub(super) fn value_behind(&mut self, local: LocalId) -> go::Expr {
@@ -445,6 +447,11 @@ impl Lowering<'_, '_> {
     }
 
     fn changed(&mut self, root: Root) {
+        self.lent_from(root);
+        self.changes.add_behind_pointers();
+    }
+
+    fn lent_from(&mut self, root: Root) {
         let local = root.local();
         self.changes.add(self.names[&local].clone());
         if let Root::Behind(local) = root {
@@ -468,7 +475,6 @@ impl Lowering<'_, '_> {
             (Some(_), value) => {
                 let before = lifted.before;
                 let (name, before) = self.local(&operand.ty, Lifted { before, value });
-                self.changes.pointing(name.clone());
                 let value = go::Expr::Pointee(Box::new(go::Expr::Local(name)));
                 Lifted { before, value }
             }
@@ -489,7 +495,7 @@ impl Lowering<'_, '_> {
         let steps = self.evaluated(place);
         let reached = self.reached((place, Used::Lent), steps, Vec::new(), &[]);
         let opened = self.opened(reached.start, reached.steps);
-        self.changed(place.root);
+        self.lent_from(place.root);
         self.after.retain(|stored| !opened.after.contains(stored));
         self.after.extend(opened.after);
         Lifted {

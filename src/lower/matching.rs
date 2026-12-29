@@ -1237,9 +1237,6 @@ impl Lowering<'_, '_> {
             (Introduction::New, Usage::NeverRead) => Vec::new(),
             (Introduction::New, usage) => {
                 let (name, ty) = self.introduced(local);
-                if self.is_pointer(local) {
-                    self.changes.pointing(name.clone());
-                }
                 let discard = discard(usage, &name);
                 let init = value;
                 let bound = go::Statement::Var { name, ty, init };

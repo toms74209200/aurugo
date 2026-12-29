@@ -238,7 +238,7 @@ impl<'a, 'd> Lowering<'a, 'd> {
             .flat_map(|(local, (name, ty), init)| {
                 let variable = go::Expr::Local(name.clone());
                 let is_changed = self.locals[local.0].usage == Usage::OnlyChanged
-                    || self.changes.reach(started, &variable);
+                    || self.changes.reach(&self.scope, started, &variable);
                 let bind = go::Statement::Var { name, ty, init };
                 match (self.read.contains(&local), is_changed) {
                     (true, _) => vec![bind],
