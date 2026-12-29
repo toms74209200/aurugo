@@ -279,6 +279,13 @@ impl Inference<'_> {
         }
     }
 
+    pub(super) fn element_lent(&self, ty: Inferred) -> Option<Slot> {
+        match self.behind_mutable(ty)? {
+            Inferred::Value(Value::Vec(element) | Value::Slice(element)) => Some(element),
+            _ => None,
+        }
+    }
+
     pub(super) fn elements_lent(&self, found: Inferred, expected: Inferred) -> Option<Slot> {
         match (self.behind_mutable(found)?, self.behind_mutable(expected)?) {
             (Inferred::Value(Value::Vec(element)), Inferred::Value(Value::Slice(_))) => {
@@ -833,11 +840,16 @@ mod tests {
                 "a: &mut Box<L>",
                 "let b =\n&mut a.n.m;",
             ),
-            ("loop over", "&mut", "a: &mut Vec<u8>", "for b in\na {}"),
+            (
+                "loop over",
+                "&mut HashMap",
+                "a: &mut HashMap<u8, u8>",
+                "for b in\na {}",
+            ),
         ];
         for (construct, name, parameters, body) in cases {
             let source = format!(
-                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
+                "use std::collections::HashMap; struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
                 struct S {{ n: u8 }} fn t(a: &mut u8) -> &mut u8 {{ a }} fn k(s: &mut S) -> &mut S {{ s }}
                 fn f({parameters}) {{ {body} }}"
             );

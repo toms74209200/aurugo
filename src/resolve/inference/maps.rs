@@ -165,7 +165,9 @@ impl Inference<'_> {
                 return Ok(self.each_of_map(line, value, kind).into());
             }
             Returned::Entries(value) => {
-                let entry = self.pair(line, [key, value].map(Inferred::Reference));
+                let origin = Origin { line, of: "(..)" };
+                let entry = [key, value].map(Inferred::Reference);
+                let entry = self.unknowns.pair(origin, entry);
                 return Ok(self.each_of_map(line, entry, kind).into());
             }
         });
@@ -215,7 +217,7 @@ impl Inference<'_> {
                 let (iterator, item) = self.extension_by_each(line, source)?;
                 let origin = Origin { line, of: "(..)" };
                 let parts = [None; 2].map(|part| self.unknowns.slot(origin, part));
-                let entry = self.pair(line, parts.map(open));
+                let entry = self.unknowns.pair(origin, parts.map(open));
                 self.same(line, item, entry)?;
                 let [first, second] = parts.map(open);
                 let given = vec![(first, key), (second, value)];

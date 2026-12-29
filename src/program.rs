@@ -387,6 +387,10 @@ impl<P> Type<P> {
         }
     }
 
+    pub(crate) fn lends_to_change(&self) -> bool {
+        matches!(self, Type::MutableReference(_))
+    }
+
     pub(crate) fn inside_of(&self) -> Vec<&Self> {
         match self {
             Type::Bool
@@ -1095,10 +1099,16 @@ pub(crate) enum Kind<T, I = Integer> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Walk {
-    Elements,
-    Enumerated,
+    Elements(Given),
+    Enumerated(Given),
     Chars,
     CharIndices,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Given {
+    ByValue,
+    ByPointer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1299,6 +1309,11 @@ pub(crate) enum LoopForm<T, I = Integer> {
         items: Box<Expr<T, I>>,
     },
     Backward {
+        parts: Listed,
+        items: Box<Expr<T, I>>,
+    },
+    Lent {
+        counting: Counting,
         parts: Listed,
         items: Box<Expr<T, I>>,
     },
@@ -2175,9 +2190,9 @@ impl<T, I> LoopForm<T, I> {
             LoopForm::For {
                 start: first, end, ..
             } => end.fold(first.fold(start, add), add),
-            LoopForm::Each { items, .. } | LoopForm::Backward { items, .. } => {
-                items.fold(start, add)
-            }
+            LoopForm::Each { items, .. }
+            | LoopForm::Backward { items, .. }
+            | LoopForm::Lent { items, .. } => items.fold(start, add),
             LoopForm::Values { iterator, .. } => iterator.fold(start, add),
         }
     }
@@ -2212,6 +2227,15 @@ impl<T, I> LoopForm<T, I> {
                 items: Box::new(items.map(ty, integer, read)),
             },
             LoopForm::Backward { parts, items } => LoopForm::Backward {
+                parts,
+                items: Box::new(items.map(ty, integer, read)),
+            },
+            LoopForm::Lent {
+                counting,
+                parts,
+                items,
+            } => LoopForm::Lent {
+                counting,
                 parts,
                 items: Box::new(items.map(ty, integer, read)),
             },

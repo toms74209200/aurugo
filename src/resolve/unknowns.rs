@@ -130,6 +130,8 @@ pub(crate) struct Changes {
     pub(crate) captured: Vec<Inferred>,
 }
 
+const KEEPS_WHAT_IT_LENDS: [&str; 7] = ["let", "_", "|..|", "call", "Iterator", "for", "map"];
+
 impl Changes {
     const NOTHING: Self = Changes {
         effect: Effect::Nothing,
@@ -661,7 +663,18 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn tuple(&mut self, line: usize, parts: AtLeastOne<Option<Inferred>>) -> TupleSlots {
-        let origin = Origin { line, of: "(..)" };
+        self.parts(Origin { line, of: "(..)" }, parts)
+    }
+
+    pub(crate) fn pair(&mut self, origin: Origin<'a>, [first, second]: [Inferred; 2]) -> Inferred {
+        let parts = AtLeastOne {
+            first: Some(first),
+            more: vec![Some(second)],
+        };
+        Inferred::Value(Value::Tuple(self.parts(origin, parts)))
+    }
+
+    fn parts(&mut self, origin: Origin<'a>, parts: AtLeastOne<Option<Inferred>>) -> TupleSlots {
         let AtLeastOne { first, more } = parts.map(|ty| Argument { origin, ty });
         TupleSlots {
             first: self.slot(first.origin, first.ty),
@@ -1374,7 +1387,11 @@ impl<'a> Unknowns<'a> {
                 {
                     Err(Unsolved::Iterator(origin))
                 }
-                Type::MutableReference(_) if !["let", "_", "|..|", "call"].contains(&origin.of) => {
+                Type::Reference(ref to) if to.lends_to_change() => {
+                    let line = origin.line;
+                    Err(Unsolved::MutableReference(Origin { line, of: "&" }))
+                }
+                ref ty if ty.lends_to_change() && !KEEPS_WHAT_IT_LENDS.contains(&origin.of) => {
                     Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),

@@ -67,7 +67,7 @@ pub(super) fn parameter_reached_by(definitions: &[Definition], ty: &Type) -> Rea
 pub(super) fn can_be_changed_by_a_call(definitions: &[Definition], ty: &Type) -> bool {
     match ty {
         Type::Reference(_) => false,
-        Type::MutableReference(_) => true,
+        given if given.lends_to_change() => true,
         given => searched(definitions, is_storage, HashSet::new(), given).is_break(),
     }
 }
@@ -95,6 +95,11 @@ impl Changes {
 
     pub(super) fn reach(&self, scope: &Scope, read_at: Moment, value: &Expr) -> bool {
         value.any(&|part| self.reach_part(scope, read_at, part))
+    }
+
+    pub(super) fn reach_names(&self, Moment(read_at): Moment, value: &Expr) -> bool {
+        let mut names = value.locals().into_iter();
+        names.any(|name| self.last.get(name).is_some_and(|at| *at > read_at))
     }
 
     pub(super) fn reach_outside_calls(&self, scope: &Scope, read_at: Moment, value: &Expr) -> bool {

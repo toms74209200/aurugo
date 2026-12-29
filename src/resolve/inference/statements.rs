@@ -9,8 +9,9 @@ use crate::primitive::{
     Arithmetic, Bitwise, Counting, Direction, Division, Extent, Integer, Limit, PartOf, Range,
 };
 use crate::program::{
-    Block, Call, Callee, Change, Control, Expr, Kind, Lent, Let, Listed, LocalId, Lookup, LoopForm,
-    LoopId, Parts, Pattern, Place, Reached, Root, Statement, Step, StoredField, Taking, Walk,
+    Block, Call, Callee, Change, Control, Expr, Given, Kind, Lent, Let, Listed, LocalId, Lookup,
+    LoopForm, LoopId, Parts, Pattern, Place, Reached, Root, Statement, Step, StoredField, Taking,
+    Walk,
 };
 use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;
@@ -662,6 +663,7 @@ impl<'a> Inference<'a> {
         items: OpenExpr,
         pattern: &AtLeastOne<syntax::Pattern>,
     ) -> Result<(LoopForm<Inferred, Unknown>, Vec<OpenStatement>), Error> {
+        let items = self.iterable(line, items)?;
         let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) else {
             let (parts, taken_apart) = self.parts(line, items.ty, pattern)?;
             let items = Box::new(items);
@@ -683,7 +685,7 @@ impl<'a> Inference<'a> {
         let (order, walk, items) = match walked(&self.unknowns, iterator, slot) {
             Walked::Listed(order, walk, items) => (order, walk, items),
             Walked::Entries(entry, items) => {
-                let ([key, value], taken_apart) = self.entry(entry, pattern, outside)?;
+                let ([key, value], taken_apart) = self.entry("(..)", entry, pattern, outside)?;
                 let parts = Parts::Entry { key, value };
                 return Ok((LoopForm::Each { parts, items }, taken_apart));
             }
@@ -693,23 +695,34 @@ impl<'a> Inference<'a> {
             }
         };
         let (listed, taken_apart) = match (walk, self.unknowns.found(item)) {
-            (Walk::CharIndices | Walk::Enumerated, Inferred::Value(Value::Tuple(parts)))
+            (Walk::CharIndices | Walk::Enumerated(_), Inferred::Value(Value::Tuple(parts)))
                 if let Ok(part) = parts.types().into_iter().collect::<Vec<_>>().try_into() =>
             {
-                let ([index, element], taken_apart) = self.entry(part, pattern, outside)?;
+                let of = "enumerate";
+                let ([index, element], taken_apart) = self.entry(of, part, pattern, outside)?;
                 (Listed::Indexed { index, element }, taken_apart)
             }
-            (Walk::Elements | Walk::Chars | Walk::CharIndices | Walk::Enumerated, _) => {
+            (Walk::Elements(_) | Walk::Chars | Walk::CharIndices | Walk::Enumerated(_), _) => {
                 let (element, taken_apart) = element(self)?;
                 (Listed::Element(element), taken_apart)
             }
         };
-        let form = match order {
-            Order::FromStart => LoopForm::Each {
+        let form = match (walk, order) {
+            (Walk::Elements(Given::ByPointer) | Walk::Enumerated(Given::ByPointer), order) => {
+                LoopForm::Lent {
+                    counting: match order {
+                        Order::FromStart => Counting::Up,
+                        Order::FromEnd => Counting::Down,
+                    },
+                    parts: listed,
+                    items,
+                }
+            }
+            (_, Order::FromStart) => LoopForm::Each {
                 parts: Parts::Listed(listed),
                 items,
             },
-            Order::FromEnd => LoopForm::Backward {
+            (_, Order::FromEnd) => LoopForm::Backward {
                 parts: listed,
                 items,
             },
@@ -724,12 +737,7 @@ impl<'a> Inference<'a> {
         pattern: &AtLeastOne<syntax::Pattern>,
     ) -> Result<(Parts, Vec<OpenStatement>), Error> {
         let outside = self.visible.len();
-        if self.is_mutable(items) {
-            let construct = "loop over";
-            let name = "&mut".to_string();
-            let reason = Reason::Meaning { construct, name };
-            return Err(Error { line, reason });
-        }
+        let is_mutable = self.is_mutable(items);
         let (references, value) = self.unknowns.behind(items);
         let part = |slot| match references {
             0 => Inferred::Value(Value::Open(slot)),
@@ -749,9 +757,11 @@ impl<'a> Inference<'a> {
                 let (local, taken_apart) = variable(pattern, part(member))?;
                 return Ok((Parts::Member(local), taken_apart.into_iter().collect()));
             }
+            (Value::HashMap(..), ..) if is_mutable => "&mut HashMap",
             (Value::HashMap(key, value), 0 | 1, pattern) => {
                 let entry = [key, value].map(part);
-                let ([key, value], taken_apart) = self.entry(entry, pattern, outside)?;
+                let of = "(..)";
+                let ([key, value], taken_apart) = self.entry(of, entry, pattern, outside)?;
                 return Ok((Parts::Entry { key, value }, taken_apart));
             }
             (Value::Option(_), ..) => "Option",
@@ -769,6 +779,7 @@ impl<'a> Inference<'a> {
 
     fn entry(
         &mut self,
+        of: &'static str,
         [key, value]: [Inferred; 2],
         pattern: &AtLeastOne<syntax::Pattern>,
         outside: usize,
@@ -785,11 +796,8 @@ impl<'a> Inference<'a> {
             let taken_apart = first.into_iter().chain(second);
             return Ok(([key, value], taken_apart.collect()));
         }
-        let parts = AtLeastOne {
-            first: Some(key),
-            more: vec![Some(value)],
-        };
-        let ty = Inferred::Value(Value::Tuple(self.unknowns.tuple(first.line, parts)));
+        let line = first.line;
+        let ty = self.unknowns.pair(Origin { line, of }, [key, value]);
         let pattern = self.pattern(pattern, Matched::new(ty), outside)?;
         let locals = [key, value].map(|ty| (self.hidden(ty), ty));
         let read = locals.map(|(local, ty)| {

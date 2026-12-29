@@ -50,10 +50,10 @@ use crate::primitive::{
 };
 use crate::program::{
     Access, Base, Call, Callee, ChangedBy, Closure, Constant, Content, DefaultId, Definition,
-    Effect, Expr, Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held,
-    Holder, Interface, Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId,
-    Passing, Place, Position, Program, Reached, Receiver, Side, Step, Storage, StoredField, Type,
-    TypeId, Walk,
+    Effect, Expr, Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Given,
+    Held, Holder, Interface, Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId,
+    ParsedId, Passing, Place, Position, Program, Reached, Receiver, Side, Step, Storage,
+    StoredField, Type, TypeId, Walk,
 };
 use crate::sizes::{self, Element};
 
@@ -702,6 +702,13 @@ enum Form {
     Statements,
 }
 
+fn iterator_over(given: Given) -> HelperName {
+    match given {
+        Given::ByValue => HelperName::IterSlice,
+        Given::ByPointer => HelperName::IterPointers,
+    }
+}
+
 fn form_by_effect(ty: &Type) -> Form {
     match ty {
         Type::Function { effect, .. } | Type::Iterator(_, effect) if *effect >= Effect::Outside => {
@@ -715,7 +722,7 @@ fn is_changing(source: &Expr<Type>) -> bool {
     match &source.kind {
         Kind::Call(call) => {
             let mut operands = call.operands().into_iter();
-            operands.any(|operand| matches!(operand.ty, Type::MutableReference(_)))
+            operands.any(|operand| operand.ty.lends_to_change())
         }
         Kind::Consumed { iterator, .. } => {
             matches!(iterator.ty, Type::Iterator(_, Effect::Behind))
@@ -1724,8 +1731,10 @@ impl Lowering<'_, '_> {
             Kind::Iterated(walk, source) => {
                 let Lifted { before, value } = self.value(source);
                 let (helper, around) = match walk {
-                    Walk::Elements => (HelperName::IterSlice, None),
-                    Walk::Enumerated => (HelperName::IterSlice, Some(HelperName::EnumerateIter)),
+                    Walk::Elements(given) => (iterator_over(*given), None),
+                    Walk::Enumerated(given) => {
+                        (iterator_over(*given), Some(HelperName::EnumerateIter))
+                    }
                     Walk::Chars => (HelperName::IterChars, None),
                     Walk::CharIndices => (HelperName::IterCharIndices, None),
                 };

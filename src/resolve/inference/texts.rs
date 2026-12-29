@@ -2,7 +2,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
-use crate::program::{Change, Expr, Kind, Statement, Taking, Walk};
+use crate::program::{Change, Expr, Given, Kind, Statement, Taking, Walk};
 use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::references::OpenKind;
@@ -176,7 +176,7 @@ impl Inference<'_> {
     ) -> OpenExpr {
         let element = self.unknowns.slot(Origin { line, of: "Vec" }, Some(item));
         let ty = Inferred::Value(Value::Vec(element));
-        let kind = Kind::Iterated(Walk::Elements, Box::new(Expr { ty, kind }));
+        let kind = Kind::Iterated(Walk::Elements(Given::ByValue), Box::new(Expr { ty, kind }));
         let ty = self.unknowns.iterator(line, item, &[], asking);
         Expr { ty, kind }
     }

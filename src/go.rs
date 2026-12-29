@@ -4249,6 +4249,16 @@ func (it *sliceIter[T]) Next() Option[T] {
 	return Some(next)
 }"#,
             ),
+            HelperName::IterPointers => (
+                "returns an iterator over pointers to the elements of a slice.",
+                r#"[T any](values []T) Iterator[*T] {
+	pointers := make([]*T, len(values))
+	for index := range values {
+		pointers[index] = &values[index]
+	}
+	return iterSlice(pointers)
+}"#,
+            ),
             HelperName::IterRange => (
                 "returns an iterator over the numbers from start to the one before end.",
                 r#"[T integer](start, end T) Iterator[T] {
@@ -8704,6 +8714,7 @@ func F() {
             (HelperName::CompareKeys, "compareKeys"),
             (HelperName::ProgramArgs, "programArgs"),
             (HelperName::IterSlice, "iterSlice"),
+            (HelperName::IterPointers, "iterPointers"),
             (HelperName::IterRange, "iterRange"),
             (HelperName::IterInclusive, "iterInclusive"),
             (HelperName::IterRangeBy, "iterRangeBy"),

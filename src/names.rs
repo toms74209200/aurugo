@@ -450,6 +450,7 @@ names_of_go!(
         CompareKeys "compareKeys",
         ProgramArgs "programArgs",
         IterSlice "iterSlice",
+        IterPointers "iterPointers",
         IterRange "iterRange",
         IterInclusive "iterInclusive",
         IterRangeOf "iterRangeOf",
@@ -753,6 +754,7 @@ impl HelperName {
             | HelperName::CompareKeys
             | HelperName::ProgramArgs
             | HelperName::IterSlice
+            | HelperName::IterPointers
             | HelperName::IterChars
             | HelperName::IterRunesFrom
             | HelperName::IterCharIndices
@@ -872,6 +874,7 @@ impl HelperName {
             HelperName::DebugOptions | HelperName::DebugResults => &[HelperName::DebugValues],
             HelperName::EscapeChar => &[HelperName::EscapedRunes],
             HelperName::ProgramArgs => &[HelperName::MapIter, HelperName::IterSlice],
+            HelperName::IterPointers => &[HelperName::IterSlice],
             HelperName::IterFrom | HelperName::LendFrom => &[HelperName::Add],
             HelperName::SignumFloat => &[HelperName::QuietNan],
             HelperName::ParseFloat => &[HelperName::QuietNan, HelperName::PointFirst],
