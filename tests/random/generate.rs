@@ -3682,17 +3682,37 @@ impl Generator {
         let next = self.key(key, scope, 0);
         let made = self.leaf(value, typed, scope);
         let [first, second] = [(); 2].map(|()| self.change_of_value(value, "named", scope, depth));
-        let looked_up = format!("let mut key: {of} = {sought}; ");
+        let (looked_up, read, held) = match self.below(4) {
+            0 => (format!("let mut key: {of} = {sought}; "), "key", "key"),
+            1 => (
+                format!("let mut held: Vec<{of}> = vec![{sought}]; let read = &held[..]; "),
+                "read[0]",
+                "held[0]",
+            ),
+            2 => (
+                format!("let mut held: Box<{of}> = Box::new({sought}); let read = &held; "),
+                "(**read)",
+                "(*held)",
+            ),
+            _ => (
+                format!(
+                    "let mut held: (u8, Box<{of}>) = (0, Box::new({sought})); let read = &held; "
+                ),
+                "(*read.1)",
+                "(*held.1)",
+            ),
+        };
         let change = match self.below(4) {
             0 => format!(
-                "if let Some(named) = {place}.get_mut(&key) {{ key = {next}; {first}; {second}; }} \
-                 else {{ {place}.insert(key.clone(), {made}); }}"
+                "if let Some(named) = {place}.get_mut(&{read}) {{ {held} = {next}; {first}; {second}; }} \
+                 else {{ {place}.insert({read}.clone(), {made}); }}"
             ),
             1 => {
                 let guard = self.leaf(Type::Bool, typed, scope);
                 format!(
-                    "match {place}.get_mut(&key) {{ Some(named) if {guard} => {{ {first}; }} \
-                     Some(named) => {{ {second}; }} None => {{ {place}.insert(key.clone(), {made}); }} }}"
+                    "match {place}.get_mut(&{read}) {{ Some(named) if {guard} => {{ {first}; }} \
+                     Some(named) => {{ {held} = {next}; {second}; }} \
+                     None => {{ {place}.insert({read}.clone(), {made}); }} }}"
                 )
             }
             2 => {
@@ -3700,17 +3720,17 @@ impl Generator {
                 let change = self.change_of_value(value, "named", scope, depth);
                 self.loops = loops;
                 format!(
-                    "let mut turns = 0; while let Some(named) = {place}.get_mut(&key) {{ turns += 1; {change}; \
-                     if turns > 2 {{ {place}.remove(&key); }} }}"
+                    "let mut turns = 0; while let Some(named) = {place}.get_mut(&{read}) {{ turns += 1; {change}; \
+                     if turns > 2 {{ {place}.remove(&{read}); }} }}"
                 )
             }
             _ => format!(
-                "let named = {place}.entry(key.clone()).or_insert({made}); key = {next}; {first}; {second};"
+                "let named = {place}.entry({read}.clone()).or_insert({made}); {held} = {next}; {first}; {second};"
             ),
         };
         self.calls += 1;
         let (name, call) = (key.in_names(), self.calls);
-        format!("{{ {looked_up}{change} trace_{name}({call}, key); }}")
+        format!("{{ {looked_up}{change} trace_{name}({call}, {held}.clone()); }}")
     }
 
     fn change_of_value(&mut self, ty: Type, lent: &str, scope: &Scope, depth: u32) -> String {
