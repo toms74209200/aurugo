@@ -7442,6 +7442,9 @@ impl Generator {
             "let mut other = count; let first = other(); count = other; first * 10 + count()",
             "if count() > 2 { made(count) } else { count() }",
             "let mut other = *&count; other() * 10 + made(other)",
+            "let mut once = |ended: Option<usize>| -> Option<usize> { \
+             let more = ended?; let mut other = count; let seen = other() + more; count = other; Some(seen) }; \
+             once(Some(3)).unwrap_or(0) + once(None).unwrap_or(1) + once(Some(5)).unwrap_or(0) * 10",
         ]);
         format!(
             "{{ let mut turn: usize = {start}; \
