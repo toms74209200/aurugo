@@ -24,7 +24,13 @@ pub(super) fn used_by<A>(method: &Changing<A>) -> Used<'static> {
             _,
         ) => Used::Calculated,
         Changing::Alone(changing::Alone::Reverse)
-        | Changing::With(changing::With::AddMember | changing::With::DeleteKey, _)
+        | Changing::With(
+            changing::With::AddMember
+            | changing::With::DeleteKey
+            | changing::With::RetainEntries
+            | changing::With::RetainMembers,
+            _,
+        )
         | Changing::WithTwo(changing::WithTwo::SetValue | changing::WithTwo::Swap, _) => {
             Used::InPlace
         }
@@ -266,6 +272,12 @@ impl Lowering<'_, '_> {
             Changing::With(changing::With::Retain, (_, keep)) => {
                 self.called(HelperName::RetainElements, vec![read.address(), keep])
             }
+            Changing::With(changing::With::RetainEntries, (_, keep)) => {
+                self.called(HelperName::RetainEntries, vec![read, keep])
+            }
+            Changing::With(changing::With::RetainMembers, (_, keep)) => {
+                self.called(HelperName::RetainMembers, vec![read, keep])
+            }
             Changing::With(changing::With::AddMember, (_, index)) => {
                 let of = Box::new(place);
                 go::Statement::Assign {
@@ -500,6 +512,48 @@ mod tests {
     }
 
     #[test]
+    fn when_changed_by_with_retain_of_a_map_then_returns_a_call_with_a_pointer_to_the_value() {
+        let cases = [
+            (
+                "m.retain(|k, v| *k < *v);",
+                "retainEntries(m, func(k uint8, v *uint8) bool { return k < *v })",
+            ),
+            ("m.retain(kept);", "retainEntries(m, Kept)"),
+            (
+                "r.retain(|&k, v| k > 1);",
+                "retainEntries(*r, func(k uint8, v *[]uint8) bool { return k > 1 })",
+            ),
+            (
+                "r.retain(|_, v| { v.push(1); v.len() > 2 });",
+                "retainEntries(*r, func(value uint8, v *[]uint8) bool {
+                *v = append(*v, 1)
+                return uint(len(*v)) > 2
+                })",
+            ),
+            (
+                "n.get_mut(&1).unwrap().retain(kept);",
+                "var value map[uint8]uint8 = unwrapOption(getValue(n, 1))
+                retainEntries(value, Kept)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn kept(k: &u8, v: &mut u8) -> bool {{ *v += *k; *v > 1 }}
+                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, Vec<u8>>, mut n: HashMap<u8, HashMap<u8, u8>>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_taken_by_with_each_method_then_returns_the_helper_that_changes_the_vector() {
         let cases = [
             ("v.remove(i);", "removeElement(&v, i)"),
@@ -528,6 +582,14 @@ mod tests {
             ("let _ = s.insert(a);", "s[a] = struct{}{}"),
             ("r.insert(1);", "(*r)[1] = struct{}{}"),
             ("e.insert(E::B(a));", "e[EB{Field0: a}] = struct{}{}"),
+            (
+                "s.retain(|c| *c > 1);",
+                "retainMembers(s, func(c uint8) bool { return c > 1 })",
+            ),
+            (
+                "r.retain(|&c| c > 1);",
+                "retainMembers(*r, func(c uint8) bool { return c > 1 })",
+            ),
             ("s.remove(&a);", "delete(s, a)"),
             ("e.remove(&E::A);", "delete(e, EA{})"),
             ("b = s.insert(a);", "b = insertMember(s, a)"),

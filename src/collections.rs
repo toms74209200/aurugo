@@ -80,6 +80,8 @@ pub(crate) mod changing {
         ExtendCloned,
         Append,
         Retain,
+        RetainEntries,
+        RetainMembers,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]

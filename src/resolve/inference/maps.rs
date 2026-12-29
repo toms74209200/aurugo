@@ -1,6 +1,9 @@
+use crate::collections::Called;
 use crate::error::{Error, Reason};
-use crate::maps::{self, Called, Parameter, Receiver, Returned};
-use crate::program::{Access, Block, Closure, Expr, Kind, Lent, Place, Root, Step, Taking};
+use crate::maps::{self, Parameter, Receiver, Returned};
+use crate::program::{
+    Access, Block, Change, Closure, Expr, Kind, Lent, Place, Root, Statement, Step, Taking,
+};
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::references::{Holding, last_values};
 use crate::resolve::inference::statements::Evaluated;
@@ -76,6 +79,10 @@ impl Inference<'_> {
             };
             unsupported(construct, name)
         })?;
+        let changed = |inference: &mut Self, receiver| {
+            let place = inference.changed_inside(receiver);
+            place.ok_or_else(|| unsupported("target of the method", name))
+        };
         let (kind, returned) = match called {
             Called::Reading(method, returned) => {
                 let receiver = Box::new(receiver);
@@ -83,9 +90,14 @@ impl Inference<'_> {
                 let method = method.transposed()?;
                 (Kind::Read { receiver, method }, returned)
             }
+            Called::Changing(method) => {
+                let place = changed(self, receiver)?;
+                let method = method.map(|given| self.argument_of_map(key, given));
+                let change = Change::Library(method.transposed()?);
+                return Ok(Statement::Change { place, change }.into());
+            }
             Called::Taking(method, returned) => {
-                let place = self.changed_inside(receiver);
-                let place = place.ok_or_else(|| unsupported("target of the method", name))?;
+                let place = changed(self, receiver)?;
                 let method = method.map(|given| self.argument_of_map(key, given));
                 let taking = Taking::Library(method.transposed()?);
                 (Kind::Taking { place, taking }, returned)
@@ -113,6 +125,20 @@ impl Inference<'_> {
             Parameter::Key => self.typed(argument, Inferred::Value(Value::Open(key))),
             Parameter::Value(value) => self.typed(argument, Inferred::Value(Value::Open(value))),
             Parameter::Sought => self.key(argument, key),
+            Parameter::Predicate(of) => {
+                let line = argument.line;
+                let value = match of {
+                    Receiver::MapTo(value) => {
+                        let value = Inferred::Value(Value::Open(value));
+                        let value = self.unknowns.mutable_reference(line, value);
+                        Some(Inferred::MutableReference(value))
+                    }
+                    Receiver::Set => None,
+                };
+                let entry = [Inferred::Reference(key)].into_iter().chain(value);
+                let holds = Some(Inferred::Value(Value::Bool));
+                self.function(line, argument, (entry.collect(), holds))
+            }
         };
         argument.map(Box::new)
     }
@@ -475,9 +501,35 @@ mod tests {
     }
 
     #[test]
+    fn when_method_of_map_with_retain_then_returns_its_line_only_for_another_function() {
+        let cases = [
+            ("m.retain(|k, v| { *v += *k; *v > 1 });", true),
+            ("m.retain(|&k, v| k > 1);", true),
+            ("m.retain(|_, v| { *v = 1; true });", true),
+            ("m.retain(kept);", true),
+            ("s.retain(|b| *b > 1);", true),
+            ("s.retain(|&b| b > 1);", true),
+            ("s.retain(is_kept);", true),
+            ("m.retain(\n|k, v| *v);", false),
+            ("m.retain(|k, v| {\n*k += 1; true });", false),
+            ("s.retain(\n|b| *b);", false),
+            ("s.retain(\n1);", false),
+        ];
+        for (body, is_valid) in cases {
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}};
+                fn kept(k: &u8, v: &mut u8) -> bool {{ *v += *k; *v > 1 }} fn is_kept(b: &u8) -> bool {{ *b > 1 }}
+                fn f(mut m: HashMap<u8, u8>, mut s: HashSet<u8>) {{ {body} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            let expected = (!is_valid).then_some(4);
+            assert_eq!(found.err().map(|error| error.line), expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_method_of_map_with_unsupported_method_of_a_set_then_returns_its_name_with_its_line() {
         let cases = [
-            ("retain", "|b| *b > 1"),
             ("extend", "s.clone()"),
             ("iter", ""),
             ("drain", ""),

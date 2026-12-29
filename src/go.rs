@@ -3409,6 +3409,28 @@ func (it *splitIter) Next() Option[string] {
 	*values = slices.DeleteFunc(*values, func(value T) bool { return !keep(value) })
 }"#,
             ),
+            HelperName::RetainEntries => (
+                "removes the entries that are not to be kept. The values may be changed by keep.",
+                r#"[K comparable, V any](values map[K]V, keep func(key K, value *V) bool) {
+	for key, value := range inOrder(values) {
+		if keep(key, &value) {
+			values[key] = value
+		} else {
+			delete(values, key)
+		}
+	}
+}"#,
+            ),
+            HelperName::RetainMembers => (
+                "removes the members that are not to be kept.",
+                r#"[T comparable](members map[T]struct{}, keep func(member T) bool) {
+	for member := range inOrder(members) {
+		if !keep(member) {
+			delete(members, member)
+		}
+	}
+}"#,
+            ),
             HelperName::InsertValue => (
                 "sets the value of a key and returns the one it had, or None.",
                 r#"[K comparable, V any](values map[K]V, key K, value V) Option[V] {
@@ -8458,6 +8480,8 @@ func F() {
             (HelperName::TruncateSlice, "truncateSlice"),
             (HelperName::MoveElements, "moveElements"),
             (HelperName::RetainElements, "retainElements"),
+            (HelperName::RetainEntries, "retainEntries"),
+            (HelperName::RetainMembers, "retainMembers"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
             (HelperName::InsertMember, "insertMember"),

@@ -1,21 +1,4 @@
-use crate::collections::{Reading, Taking, reading, taking};
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Called<P, R> {
-    Reading(Reading<P>, R),
-    Taking(Taking<P>, R),
-}
-
-impl<P, R> Called<P, R> {
-    pub(crate) fn given<A>(self, arguments: &[A]) -> Option<Called<(P, &A), R>> {
-        Some(match self {
-            Called::Reading(method, returned) => {
-                Called::Reading(method.given(arguments)?, returned)
-            }
-            Called::Taking(method, returned) => Called::Taking(method.given(arguments)?, returned),
-        })
-    }
-}
+use crate::collections::{Called, Changing, Reading, Taking, changing, reading, taking};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Receiver<V> {
@@ -28,6 +11,7 @@ pub(crate) enum Parameter<V> {
     Key,
     Value(V),
     Sought,
+    Predicate(Receiver<V>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,6 +56,13 @@ pub(crate) fn method<V: Copy>(
         ("remove", Receiver::MapTo(value)) => {
             let method = Taking::With(taking::With::Entry, Parameter::Sought);
             Called::Taking(method, Returned::OptionOfValue(value))
+        }
+        ("retain", _) => {
+            let retained = match of {
+                Receiver::MapTo(_) => changing::With::RetainEntries,
+                Receiver::Set => changing::With::RetainMembers,
+            };
+            Called::Changing(Changing::With(retained, Parameter::Predicate(of)))
         }
         _ => return None,
     })
