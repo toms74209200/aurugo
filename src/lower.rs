@@ -1036,23 +1036,21 @@ impl Lowering<'_, '_> {
             Kind::Borrow(place) => self.may_change_while_lent(place, &lifted.value),
             _ => Some(lifted.value.clone()),
         };
-        let Some(changing) = changing else {
-            return lifted;
-        };
-        let (changes, scope) = (&self.changes, &self.scope);
+        let is_changed = changing.is_some_and(|changing| {
+            let changes = &self.changes;
+            changes.reach_outside_calls(&self.scope, read_at, &changing)
+        });
         match later {
-            Form::ExpressionAfterStatements | Form::Statements
-                if changes.reach(scope, read_at, &changing) =>
-            {
+            _ if !is_changed => lifted,
+            Form::Expression => Lifted {
+                before: lifted.before,
+                value: self.helped(HelperName::Itself, None, vec![lifted.value]),
+            },
+            Form::ExpressionAfterStatements | Form::Statements => {
                 let (name, before) = self.stored(name_of_value(&source.ty), &source.ty, lifted);
                 let value = go::Expr::Local(name);
                 Lifted { before, value }
             }
-            Form::Expression if changes.reach_outside_calls(scope, read_at, &changing) => Lifted {
-                before: lifted.before,
-                value: self.helped(HelperName::Itself, None, vec![lifted.value]),
-            },
-            Form::Expression | Form::ExpressionAfterStatements | Form::Statements => lifted,
         }
     }
 
@@ -6282,6 +6280,11 @@ mod tests {
         let cases = [
             (
                 "b: Box<S>",
+                "h(r(&b.n, 1), take(b));",
+                "H(R(b.N, 1), Take(b))",
+            ),
+            (
+                "b: Box<S>",
                 "h(b.n, take(b));",
                 "H(itself(b.N), Take(b))",
             ),
@@ -6333,6 +6336,14 @@ mod tests {
     fn when_lower_with_operand_that_changes_something_else_then_returns_reads_in_place() {
         let cases = [
             (
+                "mut c: Box<S>",
+                "let b = Box::new(S { n: 1, k: 2 }); let x = &b; l(x.n, &mut c); h(b.n, take(c));",
+                "var b *S = new(S{N: 1, K: 2})
+                var x *S = b
+                L(x.N, c)
+                H(b.N, Take(c))",
+            ),
+            (
                 "b: Box<S>, c: Box<S>",
                 "h(b.n, take(c));",
                 "H(b.N, Take(c))",
@@ -6370,7 +6381,7 @@ mod tests {
                 "use std::collections::HashMap;
                 struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} fn change(&mut self) -> u8 {{ self.n += 1; self.n }} }}
                 struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
-                fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
+                fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn l(a: u8, b: &mut S) {{}} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
