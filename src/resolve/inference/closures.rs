@@ -1155,6 +1155,10 @@ mod tests {
                 1,
             ),
             (
+                "let d = v.iter().flat_map(|a| v.iter().map(|b| b + *o)); o = h; d.count();",
+                1,
+            ),
+            (
                 "v.iter().map(|a| v.iter().map(|b| b + *o).take({ o = h; 2 })).flatten().count();",
                 1,
             ),

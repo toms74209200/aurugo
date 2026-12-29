@@ -890,7 +890,8 @@ impl Inference<'_> {
             (0, Value::Range(kind, end)) => self.numbers_in_turn(by, (kind, end))?,
             _ => self.given_in_turn(by, item)?,
         };
-        let made_of = [source.ty, item];
+        self.uses.push(item);
+        let made_of = [source.ty];
         let (source, asking) = match (asking.fused, asking.is_heard_after_end()) {
             (Fused::ByType, _) => (source, asking),
             (Fused::Never, false) => (source, asking.unequal_when_empty()),
