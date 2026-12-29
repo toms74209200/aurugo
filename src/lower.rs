@@ -1047,10 +1047,14 @@ impl Lowering<'_, '_> {
         });
         match later {
             _ if !is_changed => lifted,
-            Form::Expression => Lifted {
-                before: lifted.before,
-                value: self.helped(HelperName::Itself, None, vec![lifted.value]),
-            },
+            Form::Expression => {
+                let of = ty(self.support.named, &source.ty);
+                let type_argument = (!is_exact(&lifted.value, &of)).then_some(of);
+                Lifted {
+                    before: lifted.before,
+                    value: self.helped(HelperName::Itself, type_argument, vec![lifted.value]),
+                }
+            }
             Form::ExpressionAfterStatements | Form::Statements => {
                 let (name, before) = self.stored(name_of_value(&source.ty), &source.ty, lifted);
                 let value = go::Expr::Local(name);
@@ -6299,6 +6303,11 @@ mod tests {
                 "H(itself(b.N), H(c, Take(b)))",
             ),
             (
+                "b: Box<S>",
+                "E::A(b.n) == E::B(take(b));",
+                "_ = itself[E](EA{Field0: b.N}) == EB{Field0: Take(b)}",
+            ),
+            (
                 "b: Box<S>, c: u8",
                 "c == 1 && b.n == take(b);",
                 "_ = c == 1 && itself(b.N) == Take(b)",
@@ -6321,7 +6330,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap;
                 struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} fn change(&mut self) -> u8 {{ self.n += 1; self.n }} }}
-                struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
+                #[derive(PartialEq)] enum E {{ A(u8), B(u8) }} struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
                 fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
                 fn f({parameters}) {{ {body} }}"
             );
