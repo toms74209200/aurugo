@@ -5,8 +5,8 @@ use crate::error::{Error, Reason};
 use crate::parsed::IntErrorKind;
 use crate::primitive::{Ability, Derived};
 use crate::program::{
-    Constraint, Effect, FunctionId, Held, ParameterId, ParameterName, TooManyParts, TraitId, Type,
-    TypeId,
+    Constraint, Effect, FunctionId, Held, NamedFunction, ParameterId, ParameterName, TooManyParts,
+    TraitId, Type, TypeId,
 };
 use crate::resolve::names::NamedItem;
 use crate::resolve::{
@@ -248,7 +248,11 @@ fn known(library: &str) -> Option<Known> {
     }
 }
 
-pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<Type>, Error> {
+pub(super) fn function(
+    types: Types<'_>,
+    bounds: &Bounds<'_>,
+    named: Option<NamedFunction>,
+) -> Result<Option<Type>, Error> {
     let Some((called, syntax::FunctionType { parameters, result })) = function_type(bounds) else {
         return Ok(None);
     };
@@ -258,17 +262,17 @@ pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<T
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
-    let named = |bound: &syntax::Bound| match types.item(&bound.name) {
+    let library = |bound: &syntax::Bound| match types.item(&bound.name) {
         NamedItem::Library(library) => known(&library),
         _ => None,
     };
-    let has_fixed_captures = match named(called) {
+    let has_fixed_captures = match library(called) {
         Some(Known::Fn) => true,
         Some(Known::OtherFunction) => false,
         _ => return Err(unsupported("bound", called)),
     };
     let mut others = bounds.iter().filter(|bound| !std::ptr::eq(**bound, called));
-    let other = others.find(|bound| match named(bound) {
+    let other = others.find(|bound| match library(bound) {
         Some(Known::WithoutMethods) => false,
         Some(Known::Duplicate) => !has_fixed_captures,
         Some(Known::Fn | Known::OtherFunction) | None => true,
@@ -287,6 +291,7 @@ pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<T
     let result = result.map(inside).transpose()?;
     let effect = Effect::Nothing;
     Ok(Some(Type::Function {
+        named,
         parameters,
         result,
         effect,

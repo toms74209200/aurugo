@@ -1156,7 +1156,9 @@ impl Inference<'_> {
         let of = "Iterator";
         Ok(Asked {
             iterator: Expr {
-                ty: self.unknowns.iterator(line, item, &[], asking.clone()),
+                ty: self
+                    .unknowns
+                    .iterator(line, item, &[items.ty], asking.clone()),
                 kind: Kind::Iterated(Walk::Elements, Box::new(items)),
             },
             item: self.unknowns.slot(Origin { line, of }, Some(item)),

@@ -224,8 +224,7 @@ impl Inference<'_> {
             let is_copied = match captured.capturing {
                 Capturing::ByMove => self.changes[changes.start..].contains(&Root::Itself(of)),
                 Capturing::AsUsed => {
-                    let is_itself = |function: &Identity| *function == captured.closure;
-                    let mut replaced = self.replaced_while_used(captured, of, &is_itself);
+                    let mut replaced = self.replaced_while_used(captured, of);
                     if replaced.clone().any(|replaced| replaced.is_in_box) {
                         return Err(unsupported(
                             "change in a Box before the last use of a closure",
@@ -257,14 +256,10 @@ impl Inference<'_> {
             self.is_changed_in(captured.changes_inside.clone(), captured.copied.of)
         });
         let opened = captured.flat_map(|captured| {
-            let may_be_itself = |function: &Identity| {
-                *function == captured.closure || !self.closures.contains(function)
-            };
             let opened = self.opened_through(captured.copied.of);
             opened.filter(move |local| {
                 self.opened_behind(*local).is_some_and(|reference| {
-                    let mut replaced =
-                        self.replaced_while_used(captured, reference, &may_be_itself);
+                    let mut replaced = self.replaced_while_used(captured, reference);
                     replaced.any(|replaced| replaced.root == Root::Itself(reference))
                 })
             })
@@ -286,25 +281,32 @@ impl Inference<'_> {
         &'r self,
         captured: &'r Captured,
         local: LocalId,
-        is_sought: &'r impl Fn(&Identity) -> bool,
     ) -> impl Iterator<Item = &'r Replaced> + Clone {
+        let closure = self.unknowns.last_identity(captured.closure);
         let replaced = self.replaced[captured.replaced_until..].iter();
         replaced.filter(move |replaced| {
             let since = replaced.used_before.iter().copied();
             let since = since.filter(|before| *before >= captured.used_until).min();
             let uses = since.map_or(&[][..], |before| &self.uses[before..]);
             let mut uses = uses.iter();
-            replaced.root.local() == local && uses.any(|ty| self.is_or_holds(*ty, is_sought))
+            replaced.root.local() == local
+                && uses.any(|ty| self.held_by(*ty, HashSet::new()).contains(&closure))
         })
     }
 
-    fn is_or_holds(&self, ty: Inferred, is_sought: &impl Fn(&Identity) -> bool) -> bool {
-        let run = self.unknowns.functions_run_by(ty);
-        let captured = self.captured.iter();
-        let captured = captured.filter(|captured| run.contains(&captured.closure));
-        let mut of = captured.map(|captured| captured.copied.of);
-        run.iter().any(is_sought)
-            || of.any(|local| self.is_or_holds(self.locals[local.0].1, is_sought))
+    fn held_by(&self, ty: Inferred, held: HashSet<Identity>) -> HashSet<Identity> {
+        let functions = self.unknowns.functions_run_by(ty).into_iter();
+        functions.fold(held, |mut held, function| {
+            if !held.insert(function) {
+                return held;
+            }
+            let captured = self.captured.iter();
+            let captured = captured
+                .filter(|captured| self.unknowns.last_identity(captured.closure) == function);
+            captured.fold(held, |held, captured| {
+                self.held_by(self.locals[captured.copied.of.0].1, held)
+            })
+        })
     }
 
     pub(super) fn replaced(&mut self, place: &OpenPlace) {
@@ -446,7 +448,6 @@ impl Inference<'_> {
         };
         let effect = inside.fold(direct, Effect::max);
         let slots = self.unknowns.function(line, types, due.value());
-        self.closures.push(slots.identity);
         let copies = captured.into_iter().map(|of| {
             let to = LocalId(self.locals.len());
             let (name, ty) = self.locals[of.0].clone();
@@ -492,7 +493,7 @@ impl Inference<'_> {
 mod tests {
     use crate::error::{Error, Reason};
     use crate::parse::parse;
-    use crate::program::ChangedBy;
+    use crate::program::{ChangedBy, Usage};
     use crate::resolve::resolve;
 
     #[test]
@@ -920,6 +921,115 @@ mod tests {
             });
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_new_target_beside_a_closure_given_back_then_returns_error_if_it_runs() {
+        let cases = [
+            ("let mut d = same(\n|| *o += 1); o = h; d();", Some("o")),
+            (
+                "let mut d = same(same(\n|| *o += 1)); o = h; d();",
+                Some("o"),
+            ),
+            ("let mut d = s.give(\n|| *o += 1); o = h; d();", Some("o")),
+            (
+                "let mut d = S::<u8>::of(\n|| *o += 1); o = h; d();",
+                Some("o"),
+            ),
+            (
+                "let mut d = loop { break same(\n|| *o += 1); }; o = h; d();",
+                Some("o"),
+            ),
+            (
+                "let c =\n|| *o += 1; let mut d = if b { same(c) } else { c }; o = h; d();",
+                Some("o"),
+            ),
+            (
+                "let mut d = same(\n|| *o += 1); let mut e = move || d(); o = h; e();",
+                Some("o"),
+            ),
+            (
+                "let mut d = same(\n|| *o += 1); loop { d(); if b { o = h; break; } } d();",
+                Some("o"),
+            ),
+            ("run(same(\n|| *o += 1), { o = h; 1 });", Some("o")),
+            (
+                "let d = v.iter().map(with(\n|n| { *o += n; *n })); o = h; d.count();",
+                Some("o"),
+            ),
+            (
+                "let mut d = first(\n|| *o += 1, || *p += 1); o = h; d();",
+                Some("o"),
+            ),
+            (
+                "let mut d = first(|| *o += 1, || *p += 1); p = h; d();",
+                None,
+            ),
+            ("let mut d = same(|| *o += 1); d(); o = h;", None),
+            ("run(same(|| *o += 1), 1); o = h;", None),
+            ("let mut d = same(move || *o += 1); o = h; d();", None),
+        ];
+        for (body, name) in cases {
+            let source = format!(
+                "struct S<T>(T); impl<T> S<T> {{ fn give<F: FnMut()>(&self, f: F) -> F {{ f }} fn of<F: FnMut()>(f: F) -> F {{ f }} }}
+                fn same<F: FnMut()>(f: F) -> F {{ f }} fn with<F: FnMut(&u8) -> u8>(f: F) -> F {{ f }} fn run<F: FnMut()>(mut f: F, a: u8) {{ f(); }}
+                fn first<F: FnMut(), G: FnMut()>(f: F, mut g: G) -> F {{ g(); f }}
+                fn f<'a>(mut o: &'a mut u8, h: &'a mut u8, mut p: &'a mut u8, s: S<u8>, v: &[u8], b: bool) {{ {body} }}"
+            );
+            let construct = "replacement before the last use of a closure that changes";
+            let expected = name.map(|name| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 5, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_new_target_after_a_closure_given_back_then_returns_a_copy_if_it_runs() {
+        let cases = [
+            ("let d = same(|| *o); o = h; d();", 1),
+            ("let c = same(|| *o); let d = same(|| c()); o = h; d();", 1),
+            ("let c = || *o; let d = lent(&c); o = h; d();", 1),
+            (
+                "let c = || *o; let e = Some(&c); let d = || e.unwrap()(); o = h; d();",
+                1,
+            ),
+            (
+                "let c = || *o; let e = (1, &c); let d = || (e.1)(); o = h; d();",
+                1,
+            ),
+            (
+                "let c = || *o; let e = vec![&c]; let d = e.iter().map(|c| c()); o = h; d.count();",
+                1,
+            ),
+            (
+                "let c = || *o; let e = vec![&c]; v.iter().zip(&e).map({ o = h; |(_, c)| c() }).count();",
+                1,
+            ),
+            ("let c = || *o; S(&c).with(|c| c(), { o = h; 1 });", 1),
+            ("\"a\".replace(test(|c| *o == 1), { o = h; \"b\" });", 1),
+            ("let d = first(|| *o, || *p); o = h; p = h; d();", 1),
+            ("let d = same(|| *o); d(); o = h;", 0),
+            ("let d = same(|| *o); o = h; let e = || 1; same(e)();", 0),
+            ("let d = same(|| *o); o = h; g();", 0),
+        ];
+        for (body, copies) in cases {
+            let source = format!(
+                "struct S<T>(T); impl<T> S<T> {{ fn with(&self, f: impl Fn(&T) -> u8, a: u8) -> u8 {{ f(&self.0) + a }} }}
+                fn same<F: Fn() -> u8>(f: F) -> F {{ f }} fn lent<F: Fn() -> u8>(f: &F) -> &F {{ f }} fn test<F: Fn(char) -> bool>(f: F) -> F {{ f }}
+                fn first<F: Fn() -> u8, G: Fn() -> u8>(f: F, g: G) -> F {{ g(); f }}
+                fn f<'a>(mut o: &'a u8, h: &'a u8, mut p: &'a u8, v: &[u8], g: impl Fn() -> u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let changed = program.functions.last().unwrap().locals.iter();
+            let changed = changed.skip(5);
+            let changed = changed.filter(|local| local.usage != Usage::NeverRead);
+            let copied = changed.filter(|local| ["o", "p"].contains(&local.name.as_str()));
+            assert_eq!(copied.count(), copies, "{body}");
         }
     }
 

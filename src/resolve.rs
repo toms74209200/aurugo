@@ -25,9 +25,9 @@ use crate::parsed::{IntErrorKind, ParseError};
 use crate::primitive::{Ability, Derived, Float, Integer, RangeKind, Units};
 use crate::program::{
     ByHand, Constant, Content, Debugged, Definition, DerivedMethod, Function, FunctionId, Held,
-    Holder, Interface, InterfaceMethod, NamedConstant, Need, Needed, ParameterId, ParameterName,
-    PassedFunctions, Passing, Position, Program, Storage, StoredField, TooManyParts, TraitId, Type,
-    TypeId, TypeParameter, Written, WrittenFields,
+    Holder, Interface, InterfaceMethod, NamedConstant, NamedFunction, Need, Needed, ParameterId,
+    ParameterName, PassedFunctions, Passing, Position, Program, Storage, StoredField, TooManyParts,
+    TraitId, Type, TypeId, TypeParameter, Written, WrittenFields,
 };
 use crate::resolve::capacities::{AllUses, Uses};
 use crate::resolve::constants::values::{Initializer, Values};
@@ -168,7 +168,7 @@ impl<'a> Types<'a> {
     }
 
     fn implementor(&self, of: &syntax::Pattern, bounds: &[syntax::Bound]) -> Result<Type, Error> {
-        if let Some(function) = generics::function(*self, &bounds.iter().collect())? {
+        if let Some(function) = generics::function(*self, &bounds.iter().collect(), None)? {
             return Ok(function);
         }
         let line = of.line;
@@ -352,8 +352,9 @@ impl Signature {
             parameters: &parameters,
             ..types.at(source.module)
         };
-        let functions = functions.into_iter().filter_map(|(name, bounds)| {
-            let function = generics::function(types, &bounds).transpose()?;
+        let functions = (0..).map(NamedFunction).zip(functions);
+        let functions = functions.filter_map(|(id, (name, bounds))| {
+            let function = generics::function(types, &bounds, Some(id)).transpose()?;
             Some(function.map(|ty| (name, ty)))
         });
         let functions: Vec<_> = functions.collect::<Result<_, _>>()?;
@@ -4992,6 +4993,7 @@ mod tests {
             (
                 "let c = |b: _| -> _ { b }; c(a);",
                 Type::Function {
+                    named: None,
                     parameters: vec![Rc::clone(&number)],
                     result: Some(Rc::clone(&number)),
                     effect: Effect::Nothing,

@@ -61,8 +61,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    AtBothEnds, Demand, FunctionSlots, Identity, Inferred, Mismatch, Origin, RangeEnds, Slot,
-    Slots, TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
+    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, Slots,
+    TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -298,7 +298,6 @@ struct Inference<'a> {
     borrowed: Vec<LocalId>,
     uses: Vec<Inferred>,
     captured: Vec<Captured>,
-    closures: Vec<Identity>,
     shared: HashSet<LocalId>,
     changed_behind_by_closures: HashSet<LocalId>,
     moved: HashSet<LocalId>,
@@ -476,7 +475,6 @@ fn inferred<'a>(
         borrowed: Vec::new(),
         uses: Vec::new(),
         captured: Vec::new(),
-        closures: Vec::new(),
         shared: HashSet::new(),
         changed_behind_by_closures: HashSet::new(),
         moved: HashSet::new(),
@@ -1145,7 +1143,7 @@ impl<'a> Inference<'a> {
                 constraint,
             });
         }
-        let within = Within::Instance(slots);
+        let within = Within::Call(slots, self.unknowns.call());
         let own = slots.types().zip(&declared.parameters);
         let own = own.skip(owner.map_or(0, |owner| owner.of.parameters.len()));
         let named = own.filter_map(|(ty, parameter)| match parameter.name {
