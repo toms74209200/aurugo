@@ -1,7 +1,9 @@
 use crate::error::{Error, Reason};
-use crate::program::{Access, Block, Closure, Expr, Kind, Lent, Place, Root, Step};
+use crate::maps::{self, Called, Parameter, Returned};
+use crate::program::{Access, Block, Closure, Expr, Kind, Lent, Place, Root, Step, Taking};
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::references::{Holding, last_values};
+use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
@@ -58,6 +60,57 @@ impl<'s> Entry<'s> {
 }
 
 impl Inference<'_> {
+    pub(super) fn method_of_map(
+        &mut self,
+        name: &syntax::Name,
+        (receiver, key, value): (OpenExpr, Slot, Slot),
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let line = name.line;
+        let called = maps::method(&name.text, value);
+        let called = called.and_then(|called| called.given(arguments));
+        let called = called.ok_or_else(|| unsupported("method of a HashMap", name))?;
+        let (kind, returned) = match called {
+            Called::Reading(method, returned) => {
+                let receiver = Box::new(receiver);
+                let method = method.map(|given| self.argument_of_map(key, given));
+                let method = method.transposed()?;
+                (Kind::Read { receiver, method }, returned)
+            }
+            Called::Taking(method, returned) => {
+                let place = self.changed_inside(receiver);
+                let place = place.ok_or_else(|| unsupported("target of the method", name))?;
+                let method = method.map(|given| self.argument_of_map(key, given));
+                let taking = Taking::Library(method.transposed()?);
+                (Kind::Taking { place, taking }, returned)
+            }
+        };
+        let option = |inference: &mut Self, inside| {
+            let origin = Origin { line, of: "Option" };
+            Value::Option(inference.unknowns.slot(origin, Some(inside)))
+        };
+        let ty = Inferred::Value(match returned {
+            Returned::Usize => Value::USIZE,
+            Returned::Bool => Value::Bool,
+            Returned::OptionOfValue(value) => option(self, Inferred::Value(Value::Open(value))),
+            Returned::OptionOfReference(value) => option(self, Inferred::Reference(value)),
+        });
+        Ok(Expr { ty, kind }.into())
+    }
+
+    fn argument_of_map(
+        &mut self,
+        key: Slot,
+        (parameter, argument): (Parameter<Slot>, &syntax::Expr),
+    ) -> Result<Box<OpenExpr>, Error> {
+        let argument = match parameter {
+            Parameter::Key => self.typed(argument, Inferred::Value(Value::Open(key))),
+            Parameter::Value(value) => self.typed(argument, Inferred::Value(Value::Open(value))),
+            Parameter::Sought => self.key(argument, key),
+        };
+        argument.map(Box::new)
+    }
+
     pub(super) fn in_map(&self, map: &Unsettled) -> Option<[Slot; 2]> {
         match self.unknowns.steps(map.expr().ty).value {
             Value::HashMap(key, value) => Some([key, value]),

@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::{self, Case, CharOrByte};
-use crate::collections::{self, Changing, Reading, changing, reading, taking};
+use crate::collections::{Changing, changing};
 use crate::error::{Error, Reason};
 use crate::floats;
 use crate::integers;
@@ -383,52 +383,8 @@ impl<'a> Inference<'a> {
                 let change = Change::Library(method);
                 return Ok(Statement::Change { place, change }.into());
             }
-            (Value::HashMap(key, value), "insert", [new_key, new_value]) => {
-                let place = changed(self, receiver)?;
-                let entry = [
-                    Box::new(self.typed(new_key, open(key))?),
-                    Box::new(self.typed(new_value, open(value))?),
-                ];
-                let method = collections::Taking::WithTwo(taking::WithTwo::Replaced, entry);
-                let taking = Taking::Library(method);
-                let kind = Kind::Taking { place, taking };
-                (Returned::OptionOf(open(value)), kind)
-            }
-            (Value::HashMap(key, value), "remove", [removed]) => {
-                let place = changed(self, receiver)?;
-                let removed = Box::new(self.key(removed, key)?);
-                let method = collections::Taking::With(taking::With::Entry, removed);
-                let taking = Taking::Library(method);
-                let kind = Kind::Taking { place, taking };
-                (Returned::OptionOf(open(value)), kind)
-            }
-            (Value::HashMap(..), "len", []) => {
-                let receiver = Box::new(receiver);
-                let method = Reading::Alone(reading::Alone::Len);
-                let kind = Kind::Read { receiver, method };
-                (Returned::Value(Value::USIZE), kind)
-            }
-            (Value::HashMap(..), "is_empty", []) => {
-                let receiver = Box::new(receiver);
-                let method = Reading::Alone(reading::Alone::IsEmpty);
-                let kind = Kind::Read { receiver, method };
-                (Returned::Value(Value::Bool), kind)
-            }
-            (Value::HashMap(key, value), "get", [sought]) => {
-                let sought = Box::new(self.key(sought, key)?);
-                let kind = Kind::Read {
-                    receiver: Box::new(receiver),
-                    method: Reading::With(reading::With::Value, sought),
-                };
-                (Returned::OptionOf(Inferred::Reference(value)), kind)
-            }
-            (Value::HashMap(key, _), "contains_key", [sought]) => {
-                let sought = Box::new(self.key(sought, key)?);
-                let kind = Kind::Read {
-                    receiver: Box::new(receiver),
-                    method: Reading::With(reading::With::HasKey, sought),
-                };
-                (Returned::Value(Value::Bool), kind)
+            (Value::HashMap(key, value), _, _) => {
+                return self.method_of_map(&method.name, (receiver, key, value), arguments);
             }
             (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
                 if !self.is_mutable(receiver.ty) =>
@@ -451,7 +407,6 @@ impl<'a> Inference<'a> {
                 let receiver = (receiver, vectors::Receiver::Slice, element);
                 return self.method_of_vector(&method.name, receiver, arguments);
             }
-            (Value::HashMap(..), _, _) => return Err(unsupported("method of a HashMap")),
             (Value::Defined(id, _), _, _) => {
                 let construct = match self.items.declarations[id.0].inside {
                     Inside::Struct(_) => "method of a struct",
