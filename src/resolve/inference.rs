@@ -766,8 +766,8 @@ pub(super) fn function<'a>(
     };
     let read = inference.reads.into_iter();
     let read: HashSet<LocalId> = read.chain(read_in_copies).collect();
-    let changes = inference.changes.iter().map(|root| root.local());
-    let changed_at_all: HashSet<LocalId> = changes.chain(changed_in_copies.clone()).collect();
+    let changed_also_behind: HashSet<LocalId> =
+        inference.changes.iter().map(|root| root.local()).collect();
     let changed: HashSet<LocalId> = inference
         .changes
         .into_iter()
@@ -791,10 +791,12 @@ pub(super) fn function<'a>(
             (false, true) => Usage::OnlyChanged,
             (false, false) => Usage::NeverRead,
         },
-        changed_by: match (shared.contains(&id), changed_at_all.contains(&id)) {
-            (true, _) => ChangedBy::Closures,
-            (false, true) => ChangedBy::Statements,
-            (false, false) => ChangedBy::Nothing,
+        changed_by: match shared.contains(&id) {
+            true => ChangedBy::Closures,
+            false if changed.contains(&id) || changed_also_behind.contains(&id) => {
+                ChangedBy::Statements
+            }
+            false => ChangedBy::Nothing,
         },
     });
     let locals = locals.collect();

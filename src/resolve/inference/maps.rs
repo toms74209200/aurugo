@@ -267,6 +267,9 @@ mod tests {
             "a = matches!(m.get_mut(&1), Some(c) if *c > 1);",
             "if let Some(c) = t.get_mut(1) { c.or_insert(2); }",
             "let Some(c) = t.get_mut(1) else { return; }; c.or_insert(2);",
+            "let c = |k: &'a mut HashMap<u8, Box<u8>>| { let d = &mut **k.entry(1).or_default(); return d; };",
+            "let mut c: HashMap<u8, Option<u8>> = HashMap::new(); match *c.entry(1).or_insert(None) { ref mut d => *d = Some(1) }",
+            "let c = None; let Some(d): Option<u8> = c else { return; }; r(&d);",
             "t.entry(1).or_insert(2);",
             "t.get_mut(1).unwrap();",
         ];

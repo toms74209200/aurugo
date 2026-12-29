@@ -667,6 +667,23 @@ mod tests {
     }
 
     #[test]
+    fn when_reassigned_with_nothing_open_behind_it_then_returns_a_program() {
+        let cases = [
+            "if let E::A(b) = a { *b = 1; } a = d;",
+            "if let E::A(b) = a { let mut c = || *b += 1; c(); } a = d;",
+            "{ let b = m.entry(1).or_insert(2); *b = 1; } m = n;",
+            "if let Some(b) = m.get_mut(&1) { *b = 1; } m = n;",
+        ];
+        for body in cases {
+            let source = format!(
+                "use std::collections::HashMap; enum E {{ A(u8), N }} fn f<'a>(mut a: &'a mut E, d: &'a mut E, mut m: &'a mut HashMap<u8, u8>, n: &'a mut HashMap<u8, u8>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(program.is_ok(), "{body}: {program:?}");
+        }
+    }
+
+    #[test]
     fn when_reassigned_with_value_of_a_map_behind_it_then_returns_the_name() {
         let cases = [
             ("a", "let b = a.entry(1).or_insert(2);\na = c; *b = 1;"),

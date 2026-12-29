@@ -3049,12 +3049,55 @@ mod tests {
                 }
                 g(1)",
             ),
+            (
+                "let c = &mut s.entry(k).or_default().n; k += 1; *c += 1",
+                "var key uint8 = k
+                var value S = orInsert(s, key, S{N: 0, V: []uint8{}, M: map[uint8]uint8{}})
+                var c *uint8 = &value.N
+                k = add(k, 1)
+                *c = add(*c, 1)
+                s[key] = value",
+            ),
+            (
+                "let mut g = move || { let c = m.entry(k).or_insert(0); k += 1; *c = k; }; g()",
+                "var m2 map[uint8]uint8 = m
+                var k2 uint8 = k
+                var g func() = func() {
+                var key uint8 = k2
+                var c uint8 = orInsert(m2, key, 0)
+                k2 = add(k2, 1)
+                c = k2
+                m2[key] = c
+                }
+                g()",
+            ),
+            (
+                "if let O::V(d) = y { d.entry(a).or_default()[0] = 1; }",
+                "asOV, isOV := (*y).(OV)
+                if isOV {
+                var d *map[uint8][]uint8 = &asOV.Field0
+                var value []uint8 = orInsert(*d, a, []uint8{})
+                value[0] = 1
+                *y = asOV
+                }",
+            ),
+            (
+                "if let O::V(d) = y { let c = d.entry(a).or_default(); c[0] = 1; c.push(2); }",
+                "asOV, isOV := (*y).(OV)
+                if isOV {
+                var d *map[uint8][]uint8 = &asOV.Field0
+                var c []uint8 = orInsert(*d, a, []uint8{})
+                c[0] = 1
+                c = append(c, 2)
+                (*d)[a] = c
+                }",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
                 "use std::collections::HashMap; #[derive(Default)] struct S {{ n: u8, v: Vec<u8>, m: HashMap<u8, u8> }}
-                impl S {{ fn up(&mut self) {{ self.n += 1; }} }} enum E {{ A(u8), B }} struct M {{ l: Option<&'static L>, v: HashMap<u8, u8> }} struct L {{ n: M }}
-                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<u8, E>, mut w: Vec<HashMap<u8, u8>>, mut b: HashMap<u8, Box<u8>>, mut l: L, mut k: u8, mut i: usize, a: u8, x: &u8, o: Option<u8>) {{ {body}; }}"
+                impl S {{ fn up(&mut self) {{ self.n += 1; }} }} enum E {{ A(u8), B }} enum O {{ V(HashMap<u8, Vec<u8>>), N }} struct M {{ l: Option<&'static L>, v: HashMap<u8, u8> }} struct L {{ n: M }}
+                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<u8, E>, mut w: Vec<HashMap<u8, u8>>, mut b: HashMap<u8, Box<u8>>, mut l: L, y: &mut O, mut k: u8, mut i: usize, a: u8, x: &u8, o: Option<u8>) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -3170,10 +3213,17 @@ mod tests {
                 }
                 }",
             ),
+            (
+                "q(p(a), m.get_mut(&a).unwrap())",
+                "var value uint8 = P(a)
+                var value2 uint8 = unwrapOption(getValue(m, a))
+                Q(value, &value2)
+                m[a] = value2",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; struct S {{ n: u8, v: Vec<u8> }} enum E {{ A(u8), B }} fn u(a: &mut u8) -> u8 {{ *a += 1; *a }} fn t(a: &mut u8, b: &mut u8) {{}} fn n(a: &mut u8, b: u8) {{}} fn l(a: &mut [u8]) {{}} fn i(a: &mut E) {{}} fn r(a: &u8) {{}}
+                "use std::collections::HashMap; struct S {{ n: u8, v: Vec<u8> }} enum E {{ A(u8), B }} fn u(a: &mut u8) -> u8 {{ *a += 1; *a }} fn t(a: &mut u8, b: &mut u8) {{}} fn n(a: &mut u8, b: u8) {{}} fn l(a: &mut [u8]) {{}} fn i(a: &mut E) {{}} fn r(a: &u8) {{}} fn p(a: u8) -> u8 {{ a }} fn q(a: u8, b: &mut u8) {{}}
                 fn f(mut m: HashMap<u8, u8>, mut o: HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut h: HashMap<u8, E>, mut w: Vec<u8>, mut k: u8, a: u8) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
@@ -3447,11 +3497,18 @@ mod tests {
                 var c bool = option.some && option.value > 1
                 _ = c",
             ),
+            (
+                "if let Some(c) = &mut j && let Some(d) = c { *d += 1; }",
+                "if j.some && j.value.some {
+                var d *uint8 = &j.value.value
+                *d = add(*d, 1)
+                }",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8, v: Vec<u8>, o: Option<u8> }} enum E {{ A(u8), B }} struct R<'a> {{ r: &'a Option<u8> }}
-                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<u8, E>, mut o: HashMap<u8, Option<u8>>, p: &mut Option<S>, q: &Option<R<'_>>, mut k: u8, a: u8) {{ {body}; }}"
+                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut v: HashMap<u8, Vec<u8>>, mut n: HashMap<u8, HashMap<u8, u8>>, mut e: HashMap<u8, E>, mut o: HashMap<u8, Option<u8>>, p: &mut Option<S>, mut j: Option<Option<u8>>, q: &Option<R<'_>>, mut k: u8, a: u8) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
