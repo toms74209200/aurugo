@@ -5,7 +5,7 @@ use crate::names::{ExportedName, MAIN};
 use crate::primitive::{Ending, Layout, Presentation, Stream};
 use crate::program::Type;
 use crate::resolve::names::{FreeFunction, NamedItem, Names, Namespace};
-use crate::resolve::{Header, Signature};
+use crate::resolve::{Header, Signature, SignatureParameter};
 use crate::syntax::{self, Block, Expr, Fields, Kind, Pattern, PatternForm, Piece, Statement};
 
 const ERROR: &str = "error";
@@ -45,7 +45,7 @@ impl<'a> Entry<'a> {
 
 pub(super) fn reporter(
     written: &syntax::Type,
-    result: Option<&Type>,
+    result: Option<&Type<SignatureParameter>>,
 ) -> Result<(Header, syntax::Function), Error> {
     let line = written.line();
     let at = Line(line);

@@ -692,6 +692,15 @@ fn unchanged<T>(value: T) -> T {
 fn given_back<F: FnMut()>(step: F) -> F {
     step
 }
+fn read_back<T, F: Fn() -> T>(read: F) -> F {
+    read
+}
+fn read_beside<T>(read: impl Fn() -> T, _other: u8) -> T {
+    read()
+}
+fn lent_back<T, F: Fn() -> T>(read: &F) -> &F {
+    read
+}
 fn stepped(mut step: impl FnMut()) {
     step();
 }
@@ -4522,8 +4531,9 @@ impl Generator {
             Feature::OrdersOfMaps => self.orders_of_maps(),
             Feature::Entries => self.changed_entries(scope),
             Feature::OperandsBehindPointers => self.read_before_a_change(scope),
-            Feature::ChangesOfOldTargets => match self.below(3) {
+            Feature::ChangesOfOldTargets => match self.below(4) {
                 0 => self.changed_while_open(scope),
+                1 => self.read_after_a_new_target(scope),
                 _ => self.changed_after_a_new_target(scope),
             },
         }
@@ -7399,6 +7409,35 @@ impl Generator {
              {{ let mut held = &mut one; let next = &mut two; {made} {order} \
              if let {pattern} = {place} {{ {other}; }} }} \
              trace_owned({call}, format!(\"{{one:?}} {{two:?}}\")); }}"
+        )
+    }
+
+    fn read_after_a_new_target(&mut self, scope: &Scope) -> String {
+        let typed = Literals::TypedByContext;
+        let ty = self.one_of(&[Type::U8, Type::String, Type::Tuple(PAIR), Type::F64]);
+        let of = ty.in_rust();
+        let [first, second] = [(); 2].map(|()| self.leaf(ty, typed, scope));
+        let read = self.one_of(&["|| held.clone()", "read_back(|| held.clone())"]);
+        let later = self.one_of(&[
+            "let later = read;",
+            "let later = read_back(read);",
+            "let later = read_back(|| read());",
+            "let later = lent_back(&read);",
+            "let kept = Some(&read); let later = || kept.unwrap()();",
+            "let kept = (1, &read); let later = move || (kept.1)();",
+            "let kept = vec![&read]; let later = read_back(|| kept[0]());",
+        ]);
+        let seen = self.one_of(&[
+            "held = next; let seen = later();",
+            "let before = later(); held = next; let seen = (before, later());",
+            "let seen = read_beside(read_back(later), { held = next; 1 });",
+        ]);
+        self.calls += 1;
+        let call = self.calls;
+        format!(
+            "{{ let one: {of} = {first}; let two: {of} = {second}; let mut held = &one; let next = &two; \
+             let read = {read}; {later} {seen} \
+             trace_owned({call}, format!(\"{{seen:?}} {{held:?}}\")); }}"
         )
     }
 

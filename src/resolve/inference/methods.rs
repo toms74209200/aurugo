@@ -437,7 +437,9 @@ impl<'a> Inference<'a> {
                     ("into_iter", (0, _)) => (open(element), Way::Owned),
                     _ => (Inferred::Reference(element), Way::ByIndex),
                 };
-                let ty = self.unknowns.iterator(line, item, &[], way.into());
+                let ty = self
+                    .unknowns
+                    .iterator(line, item, &[receiver.ty], way.into());
                 let kind = Kind::Iterated(Walk::Elements, Box::new(receiver));
                 return Ok(Expr { ty, kind }.into());
             }

@@ -10,7 +10,7 @@ use crate::program::{
 };
 use crate::resolve::names::NamedItem;
 use crate::resolve::{
-    Declaration, Inside, Sharing, Types, WrittenMethod, repeated, ty, written_tuple,
+    Declaration, Inside, Parameter, Sharing, Types, WrittenMethod, repeated, ty, written_tuple,
 };
 use crate::syntax;
 
@@ -248,7 +248,10 @@ fn known(library: &str) -> Option<Known> {
     }
 }
 
-pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<Type>, Error> {
+pub(super) fn function<P: Parameter>(
+    types: Types<'_>,
+    bounds: &Bounds<'_>,
+) -> Result<Option<Type<P>>, Error> {
     let Some((called, syntax::FunctionType { parameters, result })) = function_type(bounds) else {
         return Ok(None);
     };
@@ -276,14 +279,14 @@ pub(super) fn function(types: Types<'_>, bounds: &Bounds<'_>) -> Result<Option<T
     if let Some(other) = other {
         return Err(unsupported("bound", other));
     }
-    let inside = |ty: Type| {
-        let inside = ty.inside();
+    let inside = |ty: Type<P>| {
+        let inside = P::inside(ty);
         inside.map_err(|TooManyParts| unsupported("size of the type inside", called))
     };
     let parameters = parameters.iter().map(|written| inside(ty(types, written)?));
     let parameters = parameters.collect::<Result<_, _>>()?;
     let result = result.as_ref().map(|written| ty(types, written));
-    let result = result.transpose()?.filter(|ty| *ty != Type::Unit);
+    let result = result.transpose()?.filter(|ty| !matches!(ty, Type::Unit));
     let result = result.map(inside).transpose()?;
     let effect = Effect::Nothing;
     Ok(Some(Type::Function {

@@ -42,6 +42,7 @@ impl Inference<'_> {
                 (Patterned::Replacing, [source, with]) => {
                     let (sought, argument) = self.sought_in_text(name, source)?;
                     let with = self.argument_of_text((Parameter::Text, with))?;
+                    self.uses.push(argument.ty);
                     let method = reading::WithTwo::ReplacedText(sought.into());
                     (Reading::WithTwo(method, [argument, with]), Returned::String)
                 }
