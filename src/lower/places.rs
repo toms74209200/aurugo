@@ -2941,6 +2941,12 @@ mod tests {
                 })",
             ),
             (
+                "a[c(1) as usize].entry(1).and_modify(g).and_modify(h)",
+                "var index uint = uint(C(1))
+                modifyValue(a[index], 1, G)
+                modifyValue(a[index], 1, H)",
+            ),
+            (
                 "m.entry(1).and_modify({ i = 2; g }).and_modify({ i = 3; h })",
                 "var value func(*uint8)
                 {

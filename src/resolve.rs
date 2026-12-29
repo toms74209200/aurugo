@@ -4033,14 +4033,23 @@ mod tests {
             "t(Some(Ok(1u8) == Err(true)).unwrap());",
             "t(Some(a).unwrap_or(Ok(1u8) == Err(true)));",
             "t(Some(Ok(1u8) == Err(true)).unwrap_or(a));",
+            "m.entry(Ok(1u8) == Err(true)).and_modify(|c| *c = true);",
+            "m.entry(a).and_modify(|c| *c = Ok(1u8) == Err(true)).and_modify(|c| *c = true);",
+            "m.entry(a).and_modify(|c| *c = true).and_modify(|c| *c = Ok(1u8) == Err(true));",
+            "m.entry(Ok(1u8) == Err(true)).and_modify(|c| *c = true).or_insert(a);",
+            "m.entry(a).and_modify(|c| *c = Ok(1u8) == Err(true)).and_modify(|c| *c = true).or_insert(a);",
+            "m.entry(a).and_modify(|c| *c = true).and_modify(|c| *c = Ok(1u8) == Err(true)).or_insert(a);",
+            "m.entry(a).and_modify(|c| *c = true).or_insert(Ok(1u8) == Err(true));",
+            "m.retain(|_, _| Ok(1u8) == Err(true));",
+            "u.retain(|_| Ok(1u8) == Err(true));",
         ];
         for body in cases {
             let source = format!(
-                "use std::collections::HashMap; struct S {{ a: bool }}
+                "use std::collections::{{HashMap, HashSet}}; struct S {{ a: bool }}
                 impl S {{ fn h<T>(&mut self, a: bool) -> bool {{ a }} fn k(&mut self, a: bool) {{}} }}
                 fn g<T>() {{}} fn id<T>(a: T) -> T {{ a }} fn t(a: bool) {{}}
                 fn f(mut a: bool, mut n: u8, mut s: S, mut v: Vec<bool>, mut w: Vec<Vec<bool>>,
-                    mut m: HashMap<bool, bool>) {{ {body} }}"
+                    mut m: HashMap<bool, bool>, mut u: HashSet<bool>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             let used = program.map(|program| program.library().contains(&LibraryType::Result));
