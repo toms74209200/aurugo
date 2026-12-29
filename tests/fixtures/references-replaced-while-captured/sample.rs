@@ -190,4 +190,51 @@ pub fn run() {
     {
         println!("yes {s}");
     }
+    in_chains();
+}
+fn in_chains() {
+    let numbers = vec![1, 2, 3];
+    let mut s = "a";
+    let mut sums = vec![0];
+    sums.extend(numbers.iter().map(|x| x + s.len()).take({
+        s = "bbb";
+        2
+    }));
+    println!("{sums:?} {s}");
+    let mut s = "a";
+    let mut text = String::new();
+    text.extend(numbers.iter().map(|x| s.repeat(*x)).skip({
+        s = "bbb";
+        1
+    }));
+    println!("{text} {s}");
+    let mut s = "a";
+    let mut pairs = Vec::new();
+    pairs.extend(
+        numbers
+            .iter()
+            .zip(numbers.iter().map(|x| x + s.len()).take({
+                s = "bbb";
+                2
+            })),
+    );
+    println!("{pairs:?} {s}");
+    let mut s = "a";
+    let inner = numbers.iter().flat_map(|_| {
+        numbers.iter().map(|y| y + s.len()).take({
+            s = "bbb";
+            2
+        })
+    });
+    println!("{:?} {s}", inner.collect::<Vec<_>>());
+    let (mut a, mut b) = (1, 10);
+    let mut r = &mut a;
+    let mut sums = Vec::new();
+    sums.extend(numbers.iter().map(|x| {
+        *r += x;
+        *r
+    }));
+    r = &mut b;
+    *r += 1;
+    println!("{sums:?} {a} {b}");
 }
