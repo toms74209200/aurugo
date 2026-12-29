@@ -440,6 +440,28 @@ mod tests {
     }
 
     #[test]
+    fn when_extended_with_references_to_what_is_never_copied_then_returns_their_type() {
+        let cases = [
+            ("&'a str", true),
+            ("&'a String", true),
+            ("&'a [u8]", true),
+            ("&'a Vec<u8>", true),
+            ("&'a HashMap<u8, u8>", true),
+            ("&'a HashSet<u8>", true),
+            ("&'a Box<u8>", true),
+            ("&'a u8", false),
+            ("&'a Option<u8>", false),
+        ];
+        for (item, is_known) in cases {
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; fn f<'a>(v: Vec<{item}>) {{ let mut a = Vec::new(); a.extend(v); }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_known, "{item}: {program:?}");
+        }
+    }
+
+    #[test]
     fn when_calculation_with_reference_set_later_then_returns_a_value() {
         for value in ["b + 1", "1 + b", "b + b"] {
             let source = format!(
