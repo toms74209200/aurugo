@@ -1910,6 +1910,16 @@ mod tests {
                 "Option",
             ),
             (
+                "v.iter().map(|a| v.iter())\n.enumerate().count();",
+                "iterator inside",
+                "enumerate",
+            ),
+            (
+                "v.iter().map(|a| v.iter())\n.zip(1..3).count();",
+                "iterator inside",
+                "zip",
+            ),
+            (
                 "for a in\nv.iter().map(|a| v.iter()) {}",
                 "iterator inside",
                 "for",

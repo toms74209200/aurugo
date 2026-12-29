@@ -2892,6 +2892,30 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_body_that_wraps_a_large_type_then_returns_error_only_above_the_limit() {
+        let cases = [
+            ("let\nb; b = Some(a);", "let"),
+            ("vec![a]\n.iter().count();", "Iterator"),
+            ("(1..3)\n.flat_map(|b| Some(a)).count();", "flat_map"),
+        ];
+        for (body, name) in cases {
+            for (parts, is_resolved) in [(126, true), (127, false)] {
+                let taken = format!("({})", "u8, ".repeat(parts));
+                let source = format!("fn f(a: {taken}) {{ {body} }}");
+                let expected = Error {
+                    line: 2,
+                    reason: Reason::Meaning {
+                        construct: "size of the type inside",
+                        name: name.to_string(),
+                    },
+                };
+                let error = resolve(&parse(0, &source).unwrap().items.into()).err();
+                assert_eq!(error, (!is_resolved).then_some(expected), "{body} {parts}");
+            }
+        }
+    }
+
+    #[test]
     fn when_resolve_with_reference_or_tuple_around_a_large_type_then_returns_error_with_its_line() {
         let large = format!("({})", "u8, ".repeat(128));
         let cases = [

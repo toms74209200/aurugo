@@ -804,6 +804,8 @@ mod tests {
             ("let a:\n&[_] = &vec![|| n];", "closure inside", "[_]"),
             ("let a =\n|| || n;", "closure inside", "|..|"),
             ("let a =\n|b| b; a(|| n);", "closure inside", "|..|"),
+            ("let a =\n&mut || n;", "closure inside", "&mut"),
+            ("v.iter()\n.map(|a| || n).count();", "closure inside", "map"),
             ("let a =\nt;", "function as a value", "t"),
         ];
         for (body, construct, name) in cases {
