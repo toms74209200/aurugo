@@ -875,7 +875,7 @@ impl Lowering<'_, '_> {
         let Lifted { before, value: key } = self.once((of, key), Again::InTheStatement);
         let first = first.lifted;
         let before = before.into_iter().chain(first.before).collect();
-        let next = [&key, &first.value];
+        let next = [&first.value];
         let reached = self.reached((place, Used::InPlace), steps, before, next);
         let reached = self.without_calls(reached, Again::InTheStatement);
         let opened = self.opened(reached.start, reached.steps);
