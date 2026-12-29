@@ -13,12 +13,20 @@ enum Shape {
 use Shape::Circle;
 
 #[derive(Debug)]
+struct Inside {
+    shape: Shape,
+    maybe: Option<Shape>,
+    deeper: Box<(Shape, u8)>,
+}
+#[derive(Debug)]
 struct Holder {
     shape: Shape,
     pair: (Shape, u8),
     maybe: Option<Shape>,
     boxed: Box<Shape>,
     list: Vec<Shape>,
+    inside: Box<Inside>,
+    boxed_pair: Box<(Shape, u8)>,
 }
 
 fn run_once(mut step: impl FnMut()) {
@@ -194,6 +202,51 @@ fn in_fields<'a>(mut a: &'a mut Holder, b: &'a mut Holder) {
     of_element();
     a.shape = Shape::Empty;
 }
+fn in_fields_behind_a_box<'a>(mut a: &'a mut Holder, b: &'a mut Holder) {
+    let mut of_field = {
+        let Circle(n) = &mut a.inside.shape else {
+            return;
+        };
+        move || *n += 1
+    };
+    let mut of_tuple = {
+        let Circle(n) = &mut a.boxed_pair.0 else {
+            return;
+        };
+        move || *n += 2
+    };
+    let mut of_option = {
+        let Some(Circle(n)) = &mut a.inside.maybe else {
+            return;
+        };
+        move || *n += 3
+    };
+    let mut of_deeper = {
+        let Circle(n) = &mut a.inside.deeper.0 else {
+            return;
+        };
+        move || *n += 4
+    };
+    a = b;
+    of_field();
+    of_tuple();
+    of_option();
+    of_deeper();
+    if let Circle(n) = &mut a.inside.shape {
+        *n += 10;
+    }
+    a.boxed_pair.1 = 5;
+}
+fn still_open<'a>(mut a: &'a mut Holder, b: &'a mut Holder) {
+    if let Circle(n) = &mut a.inside.shape {
+        *n += 1;
+        a = b;
+        *n += 1;
+    }
+    if let Circle(n) = &mut a.inside.shape {
+        *n += 10;
+    }
+}
 fn gone_before<'a>(mut a: &'a mut Shape, b: &'a mut Shape) {
     if let Circle(n) = a {
         let mut step = || *n += 1;
@@ -211,6 +264,12 @@ fn holder_of(n: u8) -> Holder {
         maybe: Some(Circle(n)),
         boxed: Box::new(Circle(n)),
         list: vec![Circle(n)],
+        inside: Box::new(Inside {
+            shape: Circle(n),
+            maybe: Some(Circle(n)),
+            deeper: Box::new((Circle(n), n)),
+        }),
+        boxed_pair: Box::new((Circle(n), n)),
     }
 }
 
@@ -243,5 +302,9 @@ pub fn run() {
     println!("{a:?} {b:?}");
     let (mut a, mut b) = (holder_of(1), holder_of(1));
     in_fields(&mut a, &mut b);
+    println!("{a:?} {b:?}");
+    in_fields_behind_a_box(&mut a, &mut b);
+    println!("{a:?} {b:?}");
+    still_open(&mut a, &mut b);
     println!("{a:?} {b:?}");
 }
