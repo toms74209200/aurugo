@@ -887,6 +887,7 @@ impl Inference<'_> {
             (0, Value::Range(kind, end)) => self.numbers_in_turn(by, (kind, end))?,
             _ => self.given_in_turn(by, item)?,
         };
+        self.uses.push(item);
         let made_of = [source.ty];
         let (source, asking) = match (asking.fused, asking.is_heard_after_end()) {
             (Fused::ByType, _) => (source, asking),
@@ -1135,7 +1136,7 @@ impl Inference<'_> {
     }
 
     fn iterated(&mut self, by: &syntax::Name, source: &syntax::Expr) -> Result<Asked, Error> {
-        let items = self.source(source)?;
+        let items = self.source_of_adapter(source)?;
         self.each_of((source.line, &by.text), items, Asks::InSteps)
     }
 
@@ -1185,11 +1186,12 @@ impl Inference<'_> {
         source: &syntax::Expr,
     ) -> Result<OpenExpr, Error> {
         let line = source.line;
+        let items = self.source(source)?;
         let Asked {
             iterator,
             item,
             asking,
-        } = self.iterated(by, source)?;
+        } = self.each_of((line, &by.text), items, Asks::InSteps)?;
         let asking = asked_by(asking, (line, &by.text), Asks::AtOnce)?;
         self.kept_at_once((line, &by.text), &asking)?;
         let item = Inferred::Value(Value::Open(item));

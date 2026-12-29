@@ -234,7 +234,6 @@ impl Inference<'_> {
             asking,
         } = self.each_of(by, source, Asks::AtOnce)?;
         self.kept_at_once(by, &asking)?;
-        self.uses.push(iterator.ty);
         Ok((iterator, Inferred::Value(Value::Open(item))))
     }
 

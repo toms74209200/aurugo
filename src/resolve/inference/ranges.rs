@@ -383,6 +383,12 @@ impl Inference<'_> {
     }
 
     pub(super) fn source(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
+        let value = self.source_of_adapter(source)?;
+        self.uses.push(value.ty);
+        Ok(value)
+    }
+
+    pub(super) fn source_of_adapter(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
         let line = source.line;
         let value = self.expr(source, None)?;
         match self.unknowns.behind(value.ty) {
