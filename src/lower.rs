@@ -6436,6 +6436,17 @@ mod tests {
                 H(c, value)",
             ),
             (
+                "mut p: P",
+                "r(&p.c, { p.b.n = 7; 3 });",
+                "var value uint8
+                {
+                    p.B.N = 7
+                    value = 3
+                }
+                R(p.C, value)",
+            ),
+            ("p: P", "r(&p.c, take(p.b));", "R(p.C, Take(p.B))"),
+            (
                 "mut b: Box<S>",
                 "r(&{ 1 }, { b.n = 7; 3 });",
                 "var value uint8
