@@ -941,10 +941,13 @@ impl Lowering<'_, '_> {
         if self.locals[local.0].changed_by == ChangedBy::Nothing {
             self.scope.never_changes(&name);
         }
-        let definitions = self.support.named.definitions;
-        let by = reached_by(definitions, &self.locals[local.0].ty);
-        self.scope.reached(&name, by);
+        self.reached_by_type(&name, &self.locals[local.0].ty);
         self.names.insert(local, name);
+    }
+
+    fn reached_by_type(&mut self, name: &LocalName, ty: &Type) {
+        let by = reached_by(self.support.named.definitions, ty);
+        self.scope.reached(name, by);
     }
 
     fn variable(
@@ -959,6 +962,7 @@ impl Lowering<'_, '_> {
             }
             Form::Statements => {
                 let name = self.scope.introduce(rust_name);
+                self.reached_by_type(&name, &source.ty);
                 let declare = go::Statement::Declare {
                     name: name.clone(),
                     ty: ty(self.support.named, &source.ty),
@@ -977,6 +981,7 @@ impl Lowering<'_, '_> {
         lifted: Lifted,
     ) -> (LocalName, Vec<go::Statement>) {
         let name = self.scope.introduce(rust_name);
+        self.reached_by_type(&name, stored);
         let var = go::Statement::Var {
             name: name.clone(),
             ty: ty(self.support.named, stored),
@@ -6335,6 +6340,21 @@ mod tests {
     #[test]
     fn when_lower_with_operand_that_changes_something_else_then_returns_reads_in_place() {
         let cases = [
+            (
+                "mut c: Box<S>",
+                "h(*{ let a = 1; Box::new(a) }, { c.n = 7; 3 });",
+                "var value *uint8
+                {
+                    var a uint8 = 1
+                    value = new(a)
+                }
+                var value2 uint8
+                {
+                    c.N = 7
+                    value2 = 3
+                }
+                H(*value, value2)",
+            ),
             (
                 "mut c: Box<S>",
                 "let b = Box::new(S { n: 1, k: 2 }); let x = &b; l(x.n, &mut c); h(b.n, take(c));",
