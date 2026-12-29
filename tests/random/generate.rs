@@ -570,6 +570,10 @@ fn same<T: PartialEq>(first: &T, second: &T) -> bool {
 fn put_in<T>(place: &mut T, value: T) {
     *place = value;
 }
+fn opened<T: Clone>(mut held: Box<T>, value: T) -> T {
+    *held = value;
+    (*held).clone()
+}
 fn repeated<T: Clone>(value: T, count: usize) -> Vec<T> {
     let mut held = Held::new(value);
     let mut next = 0;
@@ -1223,10 +1227,11 @@ enum Feature {
     Ranges,
     OrdersOfMaps,
     Entries,
+    OperandsBehindPointers,
 }
 
 impl Feature {
-    const ALL: [Feature; 32] = [
+    const ALL: [Feature; 33] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1259,6 +1264,7 @@ impl Feature {
         Feature::Ranges,
         Feature::OrdersOfMaps,
         Feature::Entries,
+        Feature::OperandsBehindPointers,
     ];
 }
 
@@ -4501,6 +4507,7 @@ impl Generator {
             }
             Feature::OrdersOfMaps => self.orders_of_maps(),
             Feature::Entries => self.changed_entries(scope),
+            Feature::OperandsBehindPointers => self.read_before_a_change(scope),
         }
     }
 
@@ -7158,6 +7165,110 @@ impl Generator {
             "{{ let mut other = {third}; let mut seen = {made}; let size = {taken}; \
              trace_usize({call}, {used}); trace_usize({last}, {seen}.len() + other.len()); }}"
         )
+    }
+
+    fn read_before_a_change(&mut self, scope: &Scope) -> String {
+        let typed = Literals::TypedByContext;
+        let ty = self.one_of(&[
+            Type::U8,
+            Type::I64,
+            Type::String,
+            Type::Tuple(PAIR),
+            Type::F64,
+        ]);
+        let of = ty.in_rust();
+        let [made, next, value] = [(); 3].map(|()| self.leaf(ty, typed, scope));
+        let form = self.below(5);
+        let (held, read, place) = match form {
+            0 => (
+                format!("let mut held: Box<{of}> = Box::new({made});"),
+                "(*held)",
+                "held",
+            ),
+            1 => (
+                format!("let mut held: Box<{of}> = Box::new({made}); let read = &held;"),
+                "(**read)",
+                "held",
+            ),
+            2 => (
+                format!("let mut held: (u8, Box<{of}>) = (0, Box::new({made})); let read = &held;"),
+                "(*read.1)",
+                "held.1",
+            ),
+            3 => (
+                format!(
+                    "let mut held: Held<Box<{of}>> = Held {{ value: Box::new({made}), items: vec![] }}; \
+                     let read = &held.value;"
+                ),
+                "(**read)",
+                "held.value",
+            ),
+            _ => (
+                format!(
+                    "let mut held: Vec<Box<{of}>> = vec![Box::new({made})]; let read = &held[0];"
+                ),
+                "(**read)",
+                "held[0]",
+            ),
+        };
+        let change = match self.below(7) {
+            0 => format!("*{place} = {next};"),
+            1 => format!("{place} = Box::new({next});"),
+            2 => format!("put_in(&mut *{place}, {next});"),
+            3 => format!("put_in(&mut {place}, Box::new({next}));"),
+            4 => format!("let other = &mut {place}; **other = {next};"),
+            5 => format!("let mut change = || {{ *{place} = {next}; }}; change();"),
+            _ => format!("for turn in 0..3 {{ if turn == 1 {{ *{place} = {next}; }} }}"),
+        };
+        let is_moved = form < 4 && self.below(3) == 0;
+        let [later, left] = match is_moved {
+            true => [format!("opened({place}, {next})"), String::new()],
+            false => {
+                self.calls += 1;
+                let (name, left) = (ty.in_names(), self.copied(ty, &format!("(*{place})")));
+                let left = format!("trace_{name}({}, {left});", self.calls);
+                [format!("{{ {change} {value} }}"), left]
+            }
+        };
+        let first = self.copied(ty, read);
+        let compared = match ty {
+            Type::Tuple(_) => format!("{{ {first} }}"),
+            _ => first.clone(),
+        };
+        let name = ty.in_names();
+        self.calls += 1;
+        let call = self.calls;
+        let seen = match self.below(8) {
+            0 => format!("trace_{name}({call}, choose(true, {first}, {later}));"),
+            1 => format!("trace_{name}({call}, ({first}, {later}).0);"),
+            2 => {
+                format!("let list = vec![{first}, {later}]; trace_{name}({call}, list[0].clone());")
+            }
+            3 => format!("trace_{name}({call}, paired({first}, {later}).0);"),
+            4 => format!(
+                "let whole: Held<{of}> = Held {{ value: {first}, items: vec![{later}] }}; \
+                 trace_{name}({call}, whole.value);"
+            ),
+            5 => format!("trace_bool({call}, {compared} == {later});"),
+            6 => {
+                format!("trace_{name}({call}, match ({first}, {later}) {{ (first, _) => first }});")
+            }
+            _ => match ty {
+                Type::U8 | Type::I64 | Type::String | Type::Tuple(_) => {
+                    let stored = self.one_of(&["insert", "entry"]);
+                    let stored = match stored {
+                        "insert" => format!("found.insert({first}, {later});"),
+                        _ => format!("found.entry({first}).or_insert({later});"),
+                    };
+                    format!(
+                        "let mut found: HashMap<{of}, {of}> = HashMap::new(); {stored} \
+                         trace_bool({call}, found.contains_key(&{made}));"
+                    )
+                }
+                _ => format!("trace_bool({call}, {first} < {later});"),
+            },
+        };
+        format!("{{ {held} {seen} {left} }}")
     }
 
     fn changed_in_steps(&mut self) -> String {
