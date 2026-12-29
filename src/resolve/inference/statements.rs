@@ -28,7 +28,9 @@ use crate::resolve::inference::{
     Body, ByPath, Inference, Itself, MethodOf, OpenExpr, OpenField, Written, common, positions,
 };
 use crate::resolve::names::{BlockNames, LibraryFunction};
-use crate::resolve::unknowns::{Asking, Back, Fused, Inferred, Origin, Size, Unknown, Value, Way};
+use crate::resolve::unknowns::{
+    Asking, Back, Fused, Inferred, Origin, Size, SlotOf, Unknown, Value, Way,
+};
 use crate::resolve::{CalledFunction, Types, written_tuple};
 use crate::syntax;
 
@@ -675,7 +677,13 @@ impl<'a> Inference<'a> {
         let iterator = self.behind(items.into());
         let outside = self.visible.len();
         let ty = Some(Inferred::Value(Value::Open(item)));
-        let slot = self.unknowns.slot(Origin { line, of: "for" }, ty);
+        let slot = self.unknowns.slot(
+            Origin {
+                line,
+                of: SlotOf::For,
+            },
+            ty,
+        );
         let item = Inferred::Value(Value::Open(slot));
         let element = |inference: &mut Self| {
             let pattern = inference.pattern(pattern, Matched::new(item), outside)?;
@@ -685,7 +693,8 @@ impl<'a> Inference<'a> {
         let (order, walk, items) = match walked(&self.unknowns, iterator, slot) {
             Walked::Listed(order, walk, items) => (order, walk, items),
             Walked::Entries(entry, items) => {
-                let ([key, value], taken_apart) = self.entry("(..)", entry, pattern, outside)?;
+                let ([key, value], taken_apart) =
+                    self.entry(SlotOf::BuiltIn("(..)"), entry, pattern, outside)?;
                 let parts = Parts::Entry { key, value };
                 return Ok((LoopForm::Each { parts, items }, taken_apart));
             }
@@ -698,7 +707,7 @@ impl<'a> Inference<'a> {
             (Walk::CharIndices | Walk::Enumerated(_), Inferred::Value(Value::Tuple(parts)))
                 if let Ok(part) = parts.types().into_iter().collect::<Vec<_>>().try_into() =>
             {
-                let of = "enumerate";
+                let of = SlotOf::Enumerate;
                 let ([index, element], taken_apart) = self.entry(of, part, pattern, outside)?;
                 (Listed::Indexed { index, element }, taken_apart)
             }
@@ -760,7 +769,7 @@ impl<'a> Inference<'a> {
             (Value::HashMap(..), ..) if is_mutable => "&mut HashMap",
             (Value::HashMap(key, value), 0 | 1, pattern) => {
                 let entry = [key, value].map(part);
-                let of = "(..)";
+                let of = SlotOf::BuiltIn("(..)");
                 let ([key, value], taken_apart) = self.entry(of, entry, pattern, outside)?;
                 return Ok((Parts::Entry { key, value }, taken_apart));
             }
@@ -779,7 +788,7 @@ impl<'a> Inference<'a> {
 
     fn entry(
         &mut self,
-        of: &'static str,
+        of: SlotOf<'a>,
         [key, value]: [Inferred; 2],
         pattern: &AtLeastOne<syntax::Pattern>,
         outside: usize,

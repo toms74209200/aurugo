@@ -16,7 +16,7 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unending::{Ends, Start, Unending};
 use crate::resolve::unknowns::{
-    Asking, Back, Fused, Inferred, Origin, Ran, Running, Size, Slot, Unknowns, Value, Way,
+    Asking, Back, Fused, Inferred, Origin, Ran, Running, Size, Slot, SlotOf, Unknowns, Value, Way,
 };
 use crate::syntax;
 use crate::texts;
@@ -256,7 +256,13 @@ impl Inference<'_> {
             }
             ("copied" | "cloned", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
-                let to = self.unknowns.slot(Origin { line, of: "&" }, None);
+                let to = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::Reference,
+                    },
+                    None,
+                );
                 self.same(line, open(item), Inferred::Reference(to))?;
                 if name == "copied" {
                     let ty = self.unknowns.iterator(line, open(to), &[itself], asking);
@@ -286,7 +292,7 @@ impl Inference<'_> {
             }
             ("enumerate", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
-                let of = "enumerate";
+                let of = SlotOf::Enumerate;
                 let parts = [Inferred::Value(Value::USIZE), open(item)];
                 let pair = self.unknowns.pair(Origin { line, of }, parts);
                 let asking = Asking {
@@ -397,7 +403,13 @@ impl Inference<'_> {
                     "zip" => {
                         self.zipped(line, &asking, &other.asking)?;
                         let parts = [item, other.item].map(open);
-                        let pair = self.unknowns.pair(Origin { line, of: "zip" }, parts);
+                        let pair = self.unknowns.pair(
+                            Origin {
+                                line,
+                                of: SlotOf::Zip,
+                            },
+                            parts,
+                        );
                         let adapter = match least {
                             Way::ByIndex => AdapterWith::ZipIndexed,
                             Way::Stepped
@@ -498,7 +510,7 @@ impl Inference<'_> {
             }
             ("last", [], []) => {
                 self.at_once((line, name), unasked, Asks::AtOnce)?;
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let last = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(last));
                 (ty, Method::Alone(ConsumerAlone::Last))
@@ -506,7 +518,7 @@ impl Inference<'_> {
             (_, [], []) if let Some(extreme) = Extreme::named(name) => {
                 self.at_once((line, name), unasked, Asks::NextThenAtOnce)?;
                 self.totally_ordered.push((line, open(item)));
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(found));
                 (ty, Method::Alone(ConsumerAlone::Extreme(extreme)))
@@ -515,15 +527,16 @@ impl Inference<'_> {
                 if let Some(extreme) = name.strip_suffix("_by_key").and_then(Extreme::named) =>
             {
                 self.at_once((line, name), unasked, Asks::NextThenAtOnce)?;
-                let of = match extreme {
+                let name = match extreme {
                     Extreme::Min => "min_by_key",
                     Extreme::Max => "max_by_key",
                 };
+                let of = SlotOf::BuiltIn(name);
                 let key = open(self.unknowns.slot(Origin { line, of }, None));
                 let taken = vec![Inferred::Reference(item)];
                 let function = self.function(line, function, (taken, Some(key)))?;
                 self.totally_ordered.push((line, key));
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(found));
                 let with = ConsumerWith::ExtremeByKey(extreme);
@@ -532,7 +545,7 @@ impl Inference<'_> {
             ("nth" | "nth_back", [], [number]) => {
                 let number = self.typed(number, Inferred::Value(Value::USIZE))?;
                 unasked.by((line, name), Asks::ByNumber(passed(&number)))?;
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let nth = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(nth));
                 (ty, Method::With(ConsumerWith::Nth, Box::new(number)))
@@ -748,7 +761,7 @@ impl Inference<'_> {
         };
         unasked.by(by, asks)?;
         let (line, _) = by;
-        let of = "Option";
+        let of = SlotOf::BuiltIn("Option");
         let item = Inferred::Value(Value::Open(item));
         let one = self.unknowns.slot(Origin { line, of }, Some(item));
         Ok(Inferred::Value(Value::Option(one)))
@@ -763,7 +776,7 @@ impl Inference<'_> {
         let given = Inferred::Value(Value::Open(item));
         let bool = Inferred::Value(Value::Bool);
         let mut option = |inside| {
-            let of = "Option";
+            let of = SlotOf::BuiltIn("Option");
             let inside = self.unknowns.slot(Origin { line, of }, inside);
             Inferred::Value(Value::Option(inside))
         };
@@ -805,12 +818,16 @@ impl Inference<'_> {
         let (given, shown) = (open(item), Inferred::Reference(item));
         let mut made = |of| self.unknowns.slot(Origin { line, of }, None);
         let (parameter, result, item) = match by {
-            ByClosure::Map | ByClosure::FlatMap => {
-                let changed = open(made(by.name()));
+            ByClosure::Map => {
+                let changed = open(made(SlotOf::Map));
+                (given, Some(changed), changed)
+            }
+            ByClosure::FlatMap => {
+                let changed = open(made(SlotOf::FlatMap));
                 (given, Some(changed), changed)
             }
             ByClosure::FilterMap | ByClosure::MapWhile => {
-                let some = made(by.name());
+                let some = made(SlotOf::BuiltIn(by.name()));
                 let result = Inferred::Value(Value::Option(some));
                 (given, Some(result), open(some))
             }
@@ -1079,8 +1096,14 @@ impl Inference<'_> {
             [Ran::Closure, _] | [_, Ran::Closure] => Ran::Closure,
             [Ran::Clone(first), Ran::Clone(second)] => {
                 let parts = [first, second].map(|slot| Inferred::Value(Value::Open(slot)));
-                let pair = self.unknowns.pair(Origin { line, of: "(..)" }, parts);
-                let of = "clone";
+                let pair = self.unknowns.pair(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("(..)"),
+                    },
+                    parts,
+                );
+                let of = SlotOf::BuiltIn("clone");
                 Ran::Clone(self.unknowns.slot(Origin { line, of }, Some(pair)))
             }
         }
@@ -1192,7 +1215,7 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
-        let of = "Iterator";
+        let of = SlotOf::Iterator;
         Ok(Asked {
             iterator: Expr {
                 ty: self
@@ -1240,6 +1263,7 @@ impl Inference<'_> {
             (Some(written), _) => self.written_type(written),
             (None, Some(expected)) => Ok(expected),
             (None, None) => {
+                let of = SlotOf::BuiltIn(of);
                 let into = self.unknowns.slot(Origin { line, of }, None);
                 Ok(Inferred::Value(Value::Open(into)))
             }
@@ -1254,7 +1278,8 @@ impl Inference<'_> {
     ) -> Result<Option<Gathered>, Error> {
         let Gathered { line, into, .. } = gathered;
         let into = self.unknowns.found(into);
-        let mut given = || self.unknowns.slot(Origin { line, of: name }, None);
+        let of = SlotOf::BuiltIn(name);
+        let mut given = || self.unknowns.slot(Origin { line, of }, None);
         let (values, given, inside) = match into {
             Inferred::Value(Value::Option(inside)) => {
                 let given = given();
@@ -1347,7 +1372,10 @@ impl Inference<'_> {
             (Inferred::Value(Value::HashMap(key, value)), by) => {
                 self.gathered_at_once((line, name), by)?;
                 let entry = [key, value].map(|slot| Inferred::Value(Value::Open(slot)));
-                let origin = Origin { line, of: "(..)" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("(..)"),
+                };
                 let entry = self.unknowns.pair(origin, entry);
                 self.same(line, item, entry)
             }
@@ -2237,6 +2265,32 @@ mod tests {
             let reason = Reason::Meaning { construct, name };
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), Some(Error { line: 3, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_type_parameter_of_any_name_then_returns_it_with_the_line_of_the_call() {
+        for name in ["T", "zip", "call", "map", "enumerate", "Iterator", "Option"] {
+            let cases = [
+                (
+                    "for (x, y) in v.iter_mut().zip(&mut w) {\ng(x, y); }",
+                    "mutable reference inside",
+                ),
+                (
+                    "for (x, y) in v.iter_mut().enumerate().zip(w.iter_mut().enumerate()) {\ng(x, y); }",
+                    "mutable reference inside",
+                ),
+                ("\ng(v.iter(), v.iter());", "iterator inside"),
+            ];
+            for (body, construct) in cases {
+                let source = format!(
+                    "fn g<{name}>(a: {name}, b: {name}) {{}} fn f(mut v: Vec<u8>, mut w: Vec<u8>) {{ {body} }}"
+                );
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), Some(Error { line: 2, reason }), "{source}");
+            }
         }
     }
 

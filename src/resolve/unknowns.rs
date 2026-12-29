@@ -130,18 +130,6 @@ pub(crate) struct Changes {
     pub(crate) captured: Vec<Inferred>,
 }
 
-const KEEPS_WHAT_IT_LENDS: [&str; 9] = [
-    "let",
-    "_",
-    "|..|",
-    "call",
-    "Iterator",
-    "for",
-    "map",
-    "enumerate",
-    "zip",
-];
-
 impl Changes {
     const NOTHING: Self = Changes {
         effect: Effect::Nothing,
@@ -503,7 +491,64 @@ struct Argument<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Origin<'a> {
     pub(crate) line: usize,
-    pub(crate) of: &'a str,
+    pub(crate) of: SlotOf<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SlotOf<'a> {
+    Let,
+    Omitted,
+    Reference,
+    MutableReference,
+    Closure,
+    Call,
+    Iterator,
+    For,
+    Map,
+    FlatMap,
+    Enumerate,
+    Zip,
+    BuiltIn(&'static str),
+    Parameter(&'a str),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kept {
+    Closure,
+    Iterator,
+    Lent,
+}
+
+impl<'a> SlotOf<'a> {
+    pub(crate) fn name(self) -> &'a str {
+        match self {
+            SlotOf::Let => "let",
+            SlotOf::Omitted => "_",
+            SlotOf::Reference => "&",
+            SlotOf::MutableReference => "&mut",
+            SlotOf::Closure => "|..|",
+            SlotOf::Call => "call",
+            SlotOf::Iterator => "Iterator",
+            SlotOf::For => "for",
+            SlotOf::Map => "map",
+            SlotOf::FlatMap => "flat_map",
+            SlotOf::Enumerate => "enumerate",
+            SlotOf::Zip => "zip",
+            SlotOf::BuiltIn(name) | SlotOf::Parameter(name) => name,
+        }
+    }
+
+    fn keeps(self, kept: Kept) -> bool {
+        let all: &[Kept] = match self {
+            SlotOf::Let | SlotOf::Omitted => &[Kept::Closure, Kept::Iterator, Kept::Lent],
+            SlotOf::Reference => &[Kept::Closure],
+            SlotOf::MutableReference | SlotOf::FlatMap => &[Kept::Iterator],
+            SlotOf::Closure | SlotOf::Iterator | SlotOf::Map => &[Kept::Iterator, Kept::Lent],
+            SlotOf::Call | SlotOf::For | SlotOf::Enumerate | SlotOf::Zip => &[Kept::Lent],
+            SlotOf::BuiltIn(_) | SlotOf::Parameter(_) => &[],
+        };
+        all.contains(&kept)
+    }
 }
 
 pub(crate) struct Steps {
@@ -575,12 +620,18 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn open(&mut self, line: usize) -> Inferred {
-        let origin = Origin { line, of: "let" };
+        let origin = Origin {
+            line,
+            of: SlotOf::Let,
+        };
         Inferred::Value(Value::Open(self.slot(origin, None)))
     }
 
     pub(crate) fn open_or_function(&mut self, line: usize, function: FunctionSlots) -> Inferred {
-        let origin = Origin { line, of: "let" };
+        let origin = Origin {
+            line,
+            of: SlotOf::Let,
+        };
         let slot = self.slot(origin, None);
         self.functions_if_any.insert(slot, function);
         Inferred::Value(Value::Open(slot))
@@ -595,18 +646,24 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn reference(&mut self, line: usize, to: Inferred) -> Inferred {
-        let origin = Origin { line, of: "&" };
+        let origin = Origin {
+            line,
+            of: SlotOf::Reference,
+        };
         Inferred::Reference(self.slot(origin, Some(to)))
     }
 
     pub(crate) fn range(&mut self, line: usize, kind: RangeKind, ty: Inferred) -> Inferred {
         self.ranges.push(RangeEnds { line, kind, ty });
-        let of = kind.name();
+        let of = SlotOf::BuiltIn(kind.name());
         Inferred::Value(Value::Range(kind, self.slot(Origin { line, of }, Some(ty))))
     }
 
     pub(crate) fn mutable_reference(&mut self, line: usize, to: Inferred) -> Slot {
-        let origin = Origin { line, of: "&mut" };
+        let origin = Origin {
+            line,
+            of: SlotOf::MutableReference,
+        };
         self.slot(origin, Some(to))
     }
 
@@ -620,7 +677,13 @@ impl<'a> Unknowns<'a> {
     pub(crate) fn vec(&mut self, line: usize, expected: Option<Inferred>) -> Slot {
         match expected.map(|ty| self.found(ty)) {
             Some(Inferred::Value(Value::Vec(element))) => element,
-            _ => self.slot(Origin { line, of: "Vec" }, None),
+            _ => self.slot(
+                Origin {
+                    line,
+                    of: SlotOf::BuiltIn("Vec"),
+                },
+                None,
+            ),
         }
     }
 
@@ -629,7 +692,7 @@ impl<'a> Unknowns<'a> {
         {
             return (key, value);
         }
-        let of = "HashMap";
+        let of = SlotOf::BuiltIn("HashMap");
         let [key, value] = [None, None].map(|ty| self.slot(Origin { line, of }, ty));
         self.key(line, key);
         (key, value)
@@ -639,7 +702,7 @@ impl<'a> Unknowns<'a> {
         if let Some(Inferred::Value(Value::HashSet(member))) = expected.map(|ty| self.found(ty)) {
             return member;
         }
-        let of = "HashSet";
+        let of = SlotOf::BuiltIn("HashSet");
         let member = self.slot(Origin { line, of }, None);
         self.key(line, member);
         member
@@ -665,7 +728,7 @@ impl<'a> Unknowns<'a> {
         let arguments = parameters.iter().map(|parameter| Argument {
             origin: Origin {
                 line,
-                of: parameter.name.written(),
+                of: SlotOf::Parameter(parameter.name.written()),
             },
             ty: None,
         });
@@ -673,7 +736,13 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn tuple(&mut self, line: usize, parts: AtLeastOne<Option<Inferred>>) -> TupleSlots {
-        self.parts(Origin { line, of: "(..)" }, parts)
+        self.parts(
+            Origin {
+                line,
+                of: SlotOf::BuiltIn("(..)"),
+            },
+            parts,
+        )
     }
 
     pub(crate) fn pair(&mut self, origin: Origin<'a>, [first, second]: [Inferred; 2]) -> Inferred {
@@ -698,7 +767,10 @@ impl<'a> Unknowns<'a> {
         parameters: Vec<Inferred>,
         result: Option<Inferred>,
     ) -> FunctionSlots {
-        let origin = Origin { line, of: "|..|" };
+        let origin = Origin {
+            line,
+            of: SlotOf::Closure,
+        };
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|ty| Argument {
             origin,
@@ -726,7 +798,7 @@ impl<'a> Unknowns<'a> {
         made_of: &[Inferred],
         asking: Asking,
     ) -> Inferred {
-        let of = "Iterator";
+        let of = SlotOf::Iterator;
         let item = self.slot(Origin { line, of }, Some(item));
         let changes = Changes {
             effect: Effect::Nothing,
@@ -745,7 +817,7 @@ impl<'a> Unknowns<'a> {
         item: Inferred,
         asking: Asking,
     ) -> Inferred {
-        let of = "Iterator";
+        let of = SlotOf::Iterator;
         let item = self.slot(Origin { line, of }, Some(item));
         let changes = Changes {
             effect: Effect::Behind,
@@ -955,7 +1027,10 @@ impl<'a> Unknowns<'a> {
             Type::Defined(id, arguments) => {
                 let arguments = arguments.iter().map(|ty| self.declared(line, ty, within));
                 let arguments = arguments.map(|ty| Argument {
-                    origin: Origin { line, of: "<_>" },
+                    origin: Origin {
+                        line,
+                        of: SlotOf::BuiltIn("<_>"),
+                    },
                     ty: Some(ty),
                 });
                 let arguments = arguments.collect();
@@ -974,17 +1049,20 @@ impl<'a> Unknowns<'a> {
             }
             Type::Box(inside) => {
                 let inside = self.declared(line, inside, within);
-                let origin = Origin { line, of: "Box" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("Box"),
+                };
                 Inferred::Value(Value::Box(self.slot(origin, Some(inside))))
             }
             Type::Option(inside) => {
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let origin = Origin { line, of };
                 let inside = self.declared(line, inside, within);
                 Inferred::Value(Value::Option(self.slot(origin, Some(inside))))
             }
             Type::Result(value, error) => {
-                let of = "Result";
+                let of = SlotOf::BuiltIn("Result");
                 let origin = Origin { line, of };
                 let [value, error] = [value, error].map(|ty| {
                     let ty = self.declared(line, ty, within);
@@ -994,23 +1072,29 @@ impl<'a> Unknowns<'a> {
             }
             Type::Vec(element) => {
                 let element = self.declared(line, element, within);
-                let origin = Origin { line, of: "Vec" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("Vec"),
+                };
                 Inferred::Value(Value::Vec(self.slot(origin, Some(element))))
             }
             Type::Slice(element) => {
                 let element = self.declared(line, element, within);
-                let origin = Origin { line, of: "[_]" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("[_]"),
+                };
                 Inferred::Value(Value::Slice(self.slot(origin, Some(element))))
             }
             Type::HashMap(key, value) => {
-                let of = "HashMap";
+                let of = SlotOf::BuiltIn("HashMap");
                 let types = [key, value].map(|ty| Some(self.declared(line, ty, within)));
                 let [key, value] = types.map(|ty| self.slot(Origin { line, of }, ty));
                 self.key(line, key);
                 Inferred::Value(Value::HashMap(key, value))
             }
             Type::HashSet(member) => {
-                let of = "HashSet";
+                let of = SlotOf::BuiltIn("HashSet");
                 let member = self.declared(line, member, within);
                 let member = self.slot(Origin { line, of }, Some(member));
                 self.key(line, member);
@@ -1039,7 +1123,7 @@ impl<'a> Unknowns<'a> {
             }
             Type::Iterator(item, effect) => {
                 let item = self.declared(line, item, within);
-                let of = "Iterator";
+                let of = SlotOf::Iterator;
                 let item = self.slot(Origin { line, of }, Some(item));
                 let asking = Asking {
                     from_end: FromEnd::Never,
@@ -1388,20 +1472,20 @@ impl<'a> Unknowns<'a> {
             let ty = self.closed(&known, &mut closed, slot, Type::MOST_PARTS)?;
             let origin = self.slots[slot.0].origin;
             match *ty {
-                Type::Function { .. } if !["let", "_", "&"].contains(&origin.of) => {
+                Type::Function { .. } if !origin.of.keeps(Kept::Closure) => {
                     Err(Unsolved::Closure(origin))
                 }
-                Type::Iterator(..)
-                    if !["let", "_", "&mut", "|..|", "map", "flat_map", "Iterator"]
-                        .contains(&origin.of) =>
-                {
+                Type::Iterator(..) if !origin.of.keeps(Kept::Iterator) => {
                     Err(Unsolved::Iterator(origin))
                 }
                 Type::Reference(ref to) if to.lends_to_change() => {
                     let line = origin.line;
-                    Err(Unsolved::MutableReference(Origin { line, of: "&" }))
+                    Err(Unsolved::MutableReference(Origin {
+                        line,
+                        of: SlotOf::Reference,
+                    }))
                 }
-                ref ty if ty.lends_to_change() && !KEEPS_WHAT_IT_LENDS.contains(&origin.of) => {
+                ref ty if ty.lends_to_change() && !origin.of.keeps(Kept::Lent) => {
                     Err(Unsolved::MutableReference(origin))
                 }
                 _ => Ok(ty),
@@ -1870,7 +1954,10 @@ mod tests {
     #[test]
     fn when_equate_with_open_arguments_then_returns_one_type_for_all() {
         let line = RandomState::new().hash_one("line") as usize;
-        let origin = Origin { line, of: "None" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("None"),
+        };
         let expected = Type::Option(Rc::new(Type::Bool));
         for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
             let mut unknowns = Unknowns::default();
@@ -1891,7 +1978,10 @@ mod tests {
     #[test]
     fn when_option_with_expected_type_then_returns_what_is_inside_it() {
         let line = RandomState::new().hash_one("line") as usize;
-        let origin = Origin { line, of: "Some" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("Some"),
+        };
         let mut unknowns = Unknowns::default();
         let expected =
             unknowns.declared(line, &<Type>::Option(Rc::new(Type::Bool)), Within::Function);
@@ -1903,7 +1993,10 @@ mod tests {
     fn when_equate_with_reference_to_itself_then_returns_mismatch() {
         let line = RandomState::new().hash_one("line") as usize;
         let mut unknowns = Unknowns::default();
-        let origin = Origin { line, of: "None" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("None"),
+        };
         let open = Inferred::Value(Value::Open(unknowns.option(origin, None)));
         let reference = unknowns.reference(line, open);
         assert_eq!(unknowns.equate(open, reference), Err(Mismatch));
@@ -1913,7 +2006,10 @@ mod tests {
     fn when_solve_with_open_argument_then_returns_its_origin() {
         let line = RandomState::new().hash_one("line") as usize;
         let mut unknowns = Unknowns::default();
-        let origin = Origin { line, of: "Ok" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("Ok"),
+        };
         unknowns.result(origin, None);
         assert_eq!(unknowns.solve(None), Err(Unsolved::Argument(origin)));
     }
@@ -1922,7 +2018,10 @@ mod tests {
     fn when_solve_with_type_inside_itself_then_returns_its_origin() {
         let line = RandomState::new().hash_one("line") as usize;
         let mut unknowns = Unknowns::default();
-        let origin = Origin { line, of: "None" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("None"),
+        };
         let inside = unknowns.option(origin, None);
         let [inside, option] = [Value::Open(inside), Value::Option(inside)].map(Inferred::Value);
         unknowns.equate(inside, option).unwrap();
@@ -1932,7 +2031,10 @@ mod tests {
     #[test]
     fn when_solve_with_argument_of_many_parts_then_returns_error_only_above_the_limit() {
         let line = RandomState::new().hash_one("line") as usize;
-        let origin = Origin { line, of: "Some" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("Some"),
+        };
         for (layers, is_solved) in [(128, true), (129, false)] {
             let mut unknowns = Unknowns::default();
             (0..layers).fold(Inferred::Value(Value::Bool), |inside, _| {
@@ -1951,7 +2053,10 @@ mod tests {
     #[test]
     fn when_solve_with_text_known_after_its_many_parts_then_returns_error_only_above_the_limit() {
         let line = RandomState::new().hash_one("line") as usize;
-        let origin = Origin { line, of: "Some" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("Some"),
+        };
         for (layers, is_solved) in [(128, true), (129, false)] {
             let mut unknowns = Unknowns::default();
             let outermost = unknowns.option(origin, None);
@@ -1975,7 +2080,10 @@ mod tests {
     #[test]
     fn when_equate_with_types_that_double_in_size_then_returns_ok() {
         let line = RandomState::new().hash_one("line") as usize;
-        let origin = Origin { line, of: "Ok" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("Ok"),
+        };
         let mut unknowns = Unknowns::default();
         let [left, right] = [(); 2].map(|()| {
             (0..100).fold(Inferred::Value(Value::Bool), |inside, _| {

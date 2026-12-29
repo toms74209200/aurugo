@@ -8,7 +8,7 @@ use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Asking, Inferred, Origin, Value, Way};
+use crate::resolve::unknowns::{Asking, Inferred, Origin, SlotOf, Value, Way};
 use crate::syntax;
 use crate::texts::{
     self, Iterated, Parameter, Patterned, Receiver, Returned, Separator, Sought, Split,
@@ -174,7 +174,13 @@ impl Inference<'_> {
         (item, asking): (Inferred, Asking),
         kind: OpenKind,
     ) -> OpenExpr {
-        let element = self.unknowns.slot(Origin { line, of: "Vec" }, Some(item));
+        let element = self.unknowns.slot(
+            Origin {
+                line,
+                of: SlotOf::BuiltIn("Vec"),
+            },
+            Some(item),
+        );
         let ty = Inferred::Value(Value::Vec(element));
         let kind = Kind::Iterated(Walk::Elements(Given::ByValue), Box::new(Expr { ty, kind }));
         let ty = self.unknowns.iterator(line, item, &[], asking);
@@ -188,7 +194,10 @@ impl Inference<'_> {
             inference.unknowns.slot(origin, Some(byte))
         };
         let option = |inference: &mut Self, inside| {
-            let origin = Origin { line, of: "Option" };
+            let origin = Origin {
+                line,
+                of: SlotOf::BuiltIn("Option"),
+            };
             Inferred::Value(Value::Option(inference.unknowns.slot(origin, Some(inside))))
         };
         match returned {
@@ -200,10 +209,12 @@ impl Inference<'_> {
             }
             Returned::String => Inferred::Value(Value::String),
             Returned::Bytes => {
-                let slice = Inferred::Value(Value::Slice(bytes(self, "[_]")));
+                let slice = Inferred::Value(Value::Slice(bytes(self, SlotOf::BuiltIn("[_]"))));
                 self.unknowns.reference(line, slice)
             }
-            Returned::VecOfBytes => Inferred::Value(Value::Vec(bytes(self, "Vec"))),
+            Returned::VecOfBytes => {
+                Inferred::Value(Value::Vec(bytes(self, SlotOf::BuiltIn("Vec"))))
+            }
             Returned::Char => Inferred::Value(Value::Char),
             Returned::OptionOfChar => option(self, Inferred::Value(Value::Char)),
             Returned::OptionOfUsize => option(self, Inferred::Value(Value::USIZE)),

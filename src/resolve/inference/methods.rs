@@ -24,7 +24,9 @@ use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, field_of_library};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value, Way};
+use crate::resolve::unknowns::{
+    Inferred, Mismatch, Origin, Slot, SlotOf, Steps, Unknown, Value, Way,
+};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
 use crate::texts;
@@ -506,7 +508,10 @@ impl<'a> Inference<'a> {
         let value = match returned {
             Returned::Value(value) => value,
             Returned::OptionOf(inside) => {
-                let origin = Origin { line, of: "Option" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("Option"),
+                };
                 Value::Option(self.unknowns.slot(origin, Some(inside)))
             }
         };

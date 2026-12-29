@@ -7,7 +7,7 @@ use crate::resolve::at_end::Asks;
 use crate::resolve::inference::postponed::{Extended, Postponed};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
+use crate::resolve::unknowns::{Inferred, Origin, Slot, SlotOf, Value};
 use crate::syntax;
 use crate::vectors::{self, Parameter, Receiver, Returned};
 
@@ -64,7 +64,10 @@ impl Inference<'_> {
             }
         };
         let option = |inference: &mut Self, inside| {
-            let origin = Origin { line, of: "Option" };
+            let origin = Origin {
+                line,
+                of: SlotOf::BuiltIn("Option"),
+            };
             Value::Option(inference.unknowns.slot(origin, Some(inside)))
         };
         let open = Value::Open(element);

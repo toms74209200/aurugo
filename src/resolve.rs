@@ -40,7 +40,7 @@ use crate::resolve::generics::{
 };
 use crate::resolve::inference::{Body, Itself, Resolved, TypedMethod, Written as WrittenItem};
 use crate::resolve::names::{FreeFunction, NamedItem, Names, Namespace, Scope};
-use crate::resolve::unknowns::{Inferred, Origin, Unknowns, Value, Within};
+use crate::resolve::unknowns::{Inferred, Origin, SlotOf, Unknowns, Value, Within};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -165,7 +165,10 @@ impl Parameter for WrittenParameter {
         match self {
             WrittenParameter::Named(id) => within.argument(*id),
             WrittenParameter::Omitted => {
-                let origin = Origin { line, of: "_" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::Omitted,
+                };
                 Inferred::Value(Value::Open(unknowns.slot(origin, None)))
             }
         }
