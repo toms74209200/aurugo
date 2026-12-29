@@ -6341,6 +6341,30 @@ mod tests {
     fn when_lower_with_operand_that_changes_something_else_then_returns_reads_in_place() {
         let cases = [
             (
+                "mut c: Box<S>, o: Option<Box<S>>",
+                "if let Some(x) = o { h(x.n, { c.n = 7; 3 }); }",
+                "if o.some {
+                    var x *S = o.value
+                    var value uint8
+                    {
+                        c.N = 7
+                        value = 3
+                    }
+                    H(x.N, value)
+                }",
+            ),
+            (
+                "mut c: Box<S>, mut v: Vec<Box<S>>",
+                "h(v.remove(0).n, { c.n = 7; 3 });",
+                "var value *S = removeElement(&v, 0)
+                var value2 uint8
+                {
+                    c.N = 7
+                    value2 = 3
+                }
+                H(value.N, value2)",
+            ),
+            (
                 "mut c: Box<S>",
                 "h(*{ let a = 1; Box::new(a) }, { c.n = 7; 3 });",
                 "var value *uint8
