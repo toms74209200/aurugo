@@ -3403,6 +3403,15 @@ func (it *splitIter) Next() Option[string] {
 	*from = []T{}
 }"#,
             ),
+            HelperName::ModifyValue => (
+                "lets change change the value of a key, if it has one.",
+                r#"[K comparable, V any](values map[K]V, key K, change func(value *V)) {
+	if value, found := values[key]; found {
+		change(&value)
+		values[key] = value
+	}
+}"#,
+            ),
             HelperName::RetainElements => (
                 "removes the elements that are not to be kept.",
                 r#"[T any](values *[]T, keep func(value T) bool) {
@@ -8469,6 +8478,7 @@ func F() {
             (HelperName::GetValue, "getValue"),
             (HelperName::OrInsert, "orInsert"),
             (HelperName::OrInsertWith, "orInsertWith"),
+            (HelperName::ModifyValue, "modifyValue"),
             (HelperName::HasKey, "hasKey"),
             (HelperName::PopLast, "popLast"),
             (HelperName::WithCapacity, "withCapacity"),

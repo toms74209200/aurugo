@@ -172,9 +172,7 @@ impl<'a> Inference<'a> {
                     let lent = self.value_lent((of, slots), &entry, method, arguments)?;
                     return Ok(lent.into());
                 }
-                let of = (of, read_before);
-                let called = self.method_on(of, entry.method, entry.arguments, None)?;
-                self.value_of(receiver.line, called)?.into()
+                self.called_in_turn((of, read_before), &entry)?
             }
             _ => self.receiver(receiver)?,
         };

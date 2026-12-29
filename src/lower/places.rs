@@ -1,5 +1,6 @@
 use std::slice;
 
+use crate::at_least_one::AtLeastOne;
 use crate::go;
 use crate::lower::changes::Moment;
 use crate::lower::collections::{used_by, values};
@@ -12,8 +13,8 @@ use crate::lower::{
 use crate::names::{HelperName, LocalName};
 use crate::primitive::{Arithmetic, Cut, Integer};
 use crate::program::{
-    Access, Change, ChangedBy, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root,
-    Step, Storage, StoredField, Taking, Type,
+    Access, Change, ChangedBy, ChangingCall, Expr, Inserted, Kind, Lent, LocalId, Place, Position,
+    Root, Step, Storage, StoredField, Taking, Type,
 };
 
 enum Evaluated<'a> {
@@ -50,7 +51,7 @@ impl Evaluated<'_> {
             Evaluated::Part(Cut::Between(ends, _)) => ends.iter().any(Read::calls),
             Evaluated::Value(Entry { key, access, .. }) => {
                 let (_, key) = key;
-                key.calls() || access.argument().is_some_and(|(_, read)| read.calls())
+                key.calls() || access.arguments().any(|(_, read)| read.calls())
             }
         }
     }
@@ -131,15 +132,22 @@ enum Origin {
 }
 
 impl Origin {
-    fn lifted(access: Access<Lifted>) -> (Vec<go::Statement>, Self) {
+    fn lifted(access: Access<Lifted>) -> (Vec<Lifted>, Vec<go::Statement>, Self) {
+        let unmodified = Vec::new();
         match access {
-            Access::OrInserted(Lifted { before, value }) => (before, Origin::Ready(value)),
-            Access::OrInsertedBy(Lifted { before, value }) => (before, Origin::made(value)),
+            Access::Entry {
+                modified_by,
+                inserted: Inserted::Value(Lifted { before, value }),
+            } => (modified_by, before, Origin::Ready(value)),
+            Access::Entry {
+                modified_by,
+                inserted: Inserted::MadeBy(Lifted { before, value }),
+            } => (modified_by, before, Origin::made(value)),
             Access::Unwrapped(Some(Lifted { before, value })) => {
-                (before, Origin::Unwrapped(Some(value)))
+                (unmodified, before, Origin::Unwrapped(Some(value)))
             }
-            Access::Unwrapped(None) => (Vec::new(), Origin::Unwrapped(None)),
-            Access::IfAny => (Vec::new(), Origin::IfAny),
+            Access::Unwrapped(None) => (unmodified, Vec::new(), Origin::Unwrapped(None)),
+            Access::IfAny => (unmodified, Vec::new(), Origin::IfAny),
         }
     }
 
@@ -369,17 +377,18 @@ impl Lowering<'_, '_> {
                 let read = first_read.unwrap_or_else(|| go::Expr::from(&opened.target));
                 let changed = self.changed_by(method, opened.target.clone(), read);
                 let opened = opened.with_after(after);
-                (reached.before, opened, changed)
+                (reached.before, opened, vec![changed])
             }
             Change::Call(call) => {
                 let (before, opened, callee, arguments) = self.changing(place, call);
                 let changed = go::Statement::Call { callee, arguments };
-                (before, opened, changed)
+                (before, opened, vec![changed])
             }
+            Change::ValueIfAny { key, by } => self.modified_if_any(place, key, by),
         };
         self.changed(place.root);
         let before = before.into_iter().chain(opened.before);
-        before.chain([changed]).chain(opened.after).collect()
+        before.chain(changed).chain(opened.after).collect()
     }
 
     pub(super) fn taken(&mut self, place: &Place<Type>, taking: &Taking<Type>) -> Taken {
@@ -642,14 +651,16 @@ impl Lowering<'_, '_> {
         }
     }
 
+    fn evaluated_before_next(&mut self, source: &Expr<Type>) -> Read {
+        let outside = self.scope.enter();
+        let lifted = self.value(source);
+        self.scope.none_changes_since(&outside);
+        let read_at = self.changes.now();
+        Read { lifted, read_at }
+    }
+
     fn evaluated<'a>(&mut self, place: &'a Place<Type>) -> Vec<Evaluated<'a>> {
-        let mut index = |source: &Expr<Type>| {
-            let outside = self.scope.enter();
-            let lifted = self.value(source);
-            self.scope.none_changes_since(&outside);
-            let read_at = self.changes.now();
-            Read { lifted, read_at }
-        };
+        let mut index = |source: &Expr<Type>| self.evaluated_before_next(source);
         let steps = place.steps.iter().map(|step| match step {
             Step::Field(field, ty) => Evaluated::Field(field, ty),
             Step::Element(source) => Evaluated::Element(index(source)),
@@ -774,19 +785,22 @@ impl Lowering<'_, '_> {
     ) -> Reached<'a> {
         let Entry { key, access, value } = entry;
         let (of, key) = key;
-        let next = match access.argument() {
-            Some((_, argument)) if argument.calls() => Next::Calls,
-            Some(_) | None => Next::Reads,
+        let next = match access.arguments().any(|(_, argument)| argument.calls()) {
+            true => Next::Calls,
+            false => Next::Reads,
         };
         let key = self.before_next(("key", of), key, next);
         let access = access.map(|(ty, Read { lifted, read_at })| self.kept(ty, lifted, read_at));
-        let (before_origin, origin) = Origin::lifted(access);
+        let (modified_by, before_origin, origin) = Origin::lifted(access);
         let unread = origin.unread(used, before_next);
-        let is_named_once = match used {
-            Used::Read | Used::InPlace => true,
-            Used::Replaced => unread.is_some(),
-            Used::Appended | Used::Calculated | Used::Opened | Used::Lent | Used::Named(_) => false,
-        };
+        let is_named_once = modified_by.is_empty()
+            && match used {
+                Used::Read | Used::InPlace => true,
+                Used::Replaced => unread.is_some(),
+                Used::Appended | Used::Calculated | Used::Opened | Used::Lent | Used::Named(_) => {
+                    false
+                }
+            };
         let again = match used {
             Used::Lent | Used::Named(_) => Again::Later,
             Used::Read
@@ -803,9 +817,11 @@ impl Lowering<'_, '_> {
                 self.once((of, key), again),
             ),
         };
-        let before = key.before.into_iter().chain(before_origin);
-        reached.before.extend(before);
+        reached.before.extend(key.before);
         let key = key.value;
+        let modified = self.modified(&reached.read(), (of, &key), modified_by);
+        reached.before.extend(modified);
+        reached.before.extend(before_origin);
         if let Some(unread) = unread {
             reached.before.extend(unread);
             reached.steps.push(Settled::Element(key));
@@ -828,6 +844,53 @@ impl Lowering<'_, '_> {
             false => Settled::Value { key, read },
         });
         reached
+    }
+
+    fn modified(
+        &mut self,
+        map: &go::Expr,
+        (of, key): (&Type, &go::Expr),
+        by: impl IntoIterator<Item = Lifted>,
+    ) -> Vec<go::Statement> {
+        let by = by.into_iter().flat_map(|Lifted { before, value }| {
+            let arguments = vec![map.clone(), self.generic(of, key.clone()), value];
+            let callee = self.helper(HelperName::ModifyValue, None);
+            let modified = go::Statement::Call { callee, arguments };
+            before.into_iter().chain([modified])
+        });
+        by.collect()
+    }
+
+    fn modified_if_any(
+        &mut self,
+        place: &Place<Type>,
+        source: &Expr<Type>,
+        by: &AtLeastOne<Expr<Type>>,
+    ) -> (Vec<go::Statement>, Opened, Vec<go::Statement>) {
+        let of = &source.ty;
+        let steps = self.evaluated(place);
+        let key = self.evaluated_before_next(source);
+        let AtLeastOne { first, more } = by.borrowed().map(|by| self.evaluated_before_next(by));
+        let next = match more.iter().chain([&first]).any(Read::calls) {
+            true => Next::Calls,
+            false => Next::Reads,
+        };
+        let key = self.before_next(("key", of), key, next);
+        let Lifted { before, value: key } = self.once((of, key), Again::InTheStatement);
+        let first = first.lifted;
+        let before = before.into_iter().chain(first.before).collect();
+        let next = [&key, &first.value];
+        let reached = self.reached((place, Used::InPlace), steps, before, next);
+        let reached = self.without_calls(reached, Again::InTheStatement);
+        let opened = self.opened(reached.start, reached.steps);
+        let first = Lifted {
+            before: Vec::new(),
+            value: first.value,
+        };
+        let more = more.into_iter().map(|read| read.lifted);
+        let by = [first].into_iter().chain(more);
+        let modified = self.modified(&go::Expr::from(&opened.target), (of, &key), by);
+        (reached.before, opened, modified)
     }
 
     fn copied<'a>(
@@ -2812,6 +2875,113 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; fn c(a: u8) -> u8 {{ a }} struct M {{ l: Option<&'static L>, v: HashMap<u8, Vec<u8>> }} struct L {{ n: M }}
                 fn f(mut m: HashMap<u8, u8>, mut a: Vec<HashMap<u8, u8>>, mut l: L, i: usize) {{ {body}; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_value_of_map_with_and_modify_then_returns_each_change_in_the_order_of_rust() {
+        let cases = [
+            (
+                "m.entry(1).and_modify(g).or_insert(2)",
+                "modifyValue(m, 1, G)
+                orInsert(m, 1, 2)",
+            ),
+            ("m.entry(1).and_modify(g)", "modifyValue(m, 1, G)"),
+            (
+                "m.entry(c(1)).and_modify(g).and_modify(h)",
+                "var key uint8 = C(1)
+                modifyValue(m, key, G)
+                modifyValue(m, key, H)",
+            ),
+            (
+                "*m.entry(c(1)).and_modify(g).or_default() += c(3)",
+                "var value uint8 = C(3)
+                var key uint8 = C(1)
+                modifyValue(m, key, G)
+                m[key] = add(m[key], value)",
+            ),
+            (
+                "*m.entry(1).and_modify(g).or_insert(c(2)) = 3",
+                "modifyValue(m, 1, G)
+                orInsert(m, 1, C(2))
+                m[1] = 3",
+            ),
+            (
+                "let x = m.entry(1).and_modify(g).or_insert_with(d); *x = 3",
+                "modifyValue(m, 1, G)
+                var x uint8 = orInsertWith(m, 1, D)
+                x = 3
+                m[1] = x",
+            ),
+            (
+                "a[i].entry(k).and_modify(|x| { i = 1; k = *x; }).or_insert(k)",
+                "var value uint = i
+                var value2 uint8 = k
+                modifyValue(a[value], value2, func(x *uint8) {
+                i = 1
+                k = *x
+                })
+                orInsert(a[value], value2, k)",
+            ),
+            (
+                "a[i].entry(k).and_modify(|x| { i = 1; k = *x; })",
+                "var value2 uint = i
+                _ = a[value2]
+                var value uint8 = k
+                modifyValue(a[value2], value, func(x *uint8) {
+                i = 1
+                k = *x
+                })",
+            ),
+            (
+                "m.entry(1).and_modify({ i = 2; g }).and_modify({ i = 3; h })",
+                "var value func(*uint8)
+                {
+                i = 2
+                value = G
+                }
+                modifyValue(m, 1, value)
+                var value2 func(*uint8)
+                {
+                i = 3
+                value2 = H
+                }
+                modifyValue(m, 1, value2)",
+            ),
+            (
+                "let x = b && *m.entry(1).and_modify(g).or_insert(2) == 3",
+                "var x bool
+                if b {
+                modifyValue(m, 1, G)
+                var value uint8 = orInsert(m, 1, 2)
+                x = value == 3
+                } else {
+                x = false
+                }
+                _ = x",
+            ),
+            (
+                "l.n.v.entry(1).and_modify(g)",
+                "var value M = l.N.Get()
+                modifyValue(value.V, 1, G)
+                l.N = NewBox(value)",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn c(a: u8) -> u8 {{ a }} fn d() -> u8 {{ 1 }} fn g(a: &mut u8) {{}} fn h(a: &mut u8) {{}}
+                struct M {{ l: Option<&'static L>, v: HashMap<u8, u8> }} struct L {{ n: M }}
+                fn f(mut m: HashMap<u8, u8>, mut a: Vec<HashMap<u8, u8>>, mut l: L, mut i: usize, mut k: u8, b: bool) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

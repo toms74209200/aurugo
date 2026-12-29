@@ -1,1 +1,1 @@
-line 4: unsupported: method of an entry of a HashMap `and_modify`
+line 4: unsupported: method of an entry of a HashMap `key`

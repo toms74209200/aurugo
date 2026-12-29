@@ -345,6 +345,7 @@ names_of_go!(
         GetValue "getValue",
         OrInsert "orInsert",
         OrInsertWith "orInsertWith",
+        ModifyValue "modifyValue",
         HasKey "hasKey",
         PopLast "popLast",
         WithCapacity "withCapacity",
@@ -631,6 +632,7 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::OrInsert
             | HelperName::OrInsertWith
+            | HelperName::ModifyValue
             | HelperName::HasKey
             | HelperName::PopLast
             | HelperName::WithCapacity
@@ -953,6 +955,7 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::OrInsert
             | HelperName::OrInsertWith
+            | HelperName::ModifyValue
             | HelperName::HasKey
             | HelperName::PopLast
             | HelperName::WithCapacity

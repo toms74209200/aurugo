@@ -723,7 +723,7 @@ fn is_changing(source: &Expr<Type>) -> bool {
 fn makes_entry(place: &Place<Type>) -> bool {
     match place.steps.last() {
         Some(Step::Value { access, .. }) => match access {
-            Access::OrInserted(_) | Access::OrInsertedBy(_) => true,
+            Access::Entry { .. } => true,
             Access::Unwrapped(_) | Access::IfAny => false,
         },
         _ => false,
@@ -739,8 +739,7 @@ fn form_of_place(place: &Place<Type>) -> Form {
             forms.fold(Form::Expression, Form::max)
         }
         Step::Value { key, access, .. } => {
-            let argument = access.argument().into_iter();
-            let forms = argument.map(|argument| form(argument));
+            let forms = access.arguments().map(|argument| form(argument));
             forms.fold(form(key), Form::max)
         }
     });
