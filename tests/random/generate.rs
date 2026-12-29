@@ -4522,7 +4522,10 @@ impl Generator {
             Feature::OrdersOfMaps => self.orders_of_maps(),
             Feature::Entries => self.changed_entries(scope),
             Feature::OperandsBehindPointers => self.read_before_a_change(scope),
-            Feature::ChangesOfOldTargets => self.changed_after_a_new_target(scope),
+            Feature::ChangesOfOldTargets => match self.below(3) {
+                0 => self.changed_while_open(scope),
+                _ => self.changed_after_a_new_target(scope),
+            },
         }
     }
 
@@ -7395,6 +7398,45 @@ impl Generator {
             "{{ let mut one: {whole} = {before}{first}{after}; let mut two: {whole} = {before}{second}{after}; \
              {{ let mut held = &mut one; let next = &mut two; {made} {order} \
              if let {pattern} = {place} {{ {other}; }} }} \
+             trace_owned({call}, format!(\"{{one:?}} {{two:?}}\")); }}"
+        )
+    }
+
+    fn changed_while_open(&mut self, scope: &Scope) -> String {
+        let typed = Literals::TypedByContext;
+        let ty = self.one_of(&[Type::U8, Type::String, Type::Tuple(PAIR), Type::F64]);
+        let of = ty.in_rust();
+        let (whole, [before, after], place) = self.one_of(&[
+            (
+                "Box<Held<Way<T, u8>>>",
+                ["Box::new(Held { items: vec![], value: Way::V1(", ") })"],
+                "held.value",
+            ),
+            (
+                "Held<Box<(Way<T, u8>, u8)>>",
+                [
+                    "Held { items: vec![], value: Box::new((Way::V1(",
+                    "), 1)) }",
+                ],
+                "held.value.0",
+            ),
+        ]);
+        let whole = whole.replace('T', &of);
+        let [first, second, third] = [(); 3].map(|()| self.leaf(ty, typed, scope));
+        let [change, other] = [(); 2].map(|()| self.change_of_value(ty, "named", &vec![], 0));
+        let changed = match self.below(4) {
+            0 => format!("held = next; {change};"),
+            1 => format!("{change}; held = next; {other};"),
+            2 => format!("put_in(named, {{ held = next; {third} }});"),
+            _ => format!("*named = {{ held = next; {third} }};"),
+        };
+        self.calls += 1;
+        let call = self.calls;
+        format!(
+            "{{ let mut one: {whole} = {before}{first}{after}; let mut two: {whole} = {before}{second}{after}; \
+             {{ let mut held = &mut one; let next = &mut two; \
+             if let Way::V1(named) = &mut {place} {{ {changed} }} \
+             if let Way::V1(named) = &mut {place} {{ {other}; }} }} \
              trace_owned({call}, format!(\"{{one:?}} {{two:?}}\")); }}"
         )
     }
