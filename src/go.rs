@@ -6025,7 +6025,7 @@ impl Expr {
         self.any(&Expr::is_call)
     }
 
-    pub(crate) fn is_call(&self) -> bool {
+    fn is_call(&self) -> bool {
         match self {
             Expr::Call { callee, .. } => callee.is_function(),
             Expr::Formatted(_) => true,
