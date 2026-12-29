@@ -3234,6 +3234,22 @@ mod tests {
                 c = add(c, 1)
                 w[index][key] = c",
             ),
+            (
+                "for d in 0..a { let c = m.entry(d).or_insert(0); *c += 1; }",
+                "for d := range a {
+                var c uint8 = orInsert(m, d, 0)
+                c = add(c, 1)
+                m[d] = c
+                }",
+            ),
+            (
+                "for d in vec![a, k] { let c = m.entry(d).or_insert(0); *c += 1; }",
+                "for _, d := range []uint8{a, k} {
+                var c uint8 = orInsert(m, d, 0)
+                c = add(c, 1)
+                m[d] = c
+                }",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
