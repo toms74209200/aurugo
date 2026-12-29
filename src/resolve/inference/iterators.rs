@@ -373,7 +373,8 @@ impl Inference<'_> {
             ("zip" | "chain", [], [other]) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
                 let line_of_other = other.line;
-                let other = self.iterated(&method.name, other)?;
+                let other = self.source_of_adapter(other)?;
+                let other = self.each_of((line_of_other, name), other, Asks::InSteps)?;
                 let least = asking.way.min(other.asking.way);
                 let (item, way, at_end, from_end, unending, adapter) = match name {
                     "zip" => {
@@ -1134,11 +1135,6 @@ impl Inference<'_> {
         Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)))
     }
 
-    fn iterated(&mut self, by: &syntax::Name, source: &syntax::Expr) -> Result<Asked, Error> {
-        let items = self.source(source)?;
-        self.each_of((source.line, &by.text), items, Asks::InSteps)
-    }
-
     pub(super) fn each_of(
         &mut self,
         (line, by): (usize, &str),
@@ -1185,13 +1181,15 @@ impl Inference<'_> {
         source: &syntax::Expr,
     ) -> Result<OpenExpr, Error> {
         let line = source.line;
+        let by = (line, by.text.as_str());
+        let items = self.source(source)?;
         let Asked {
             iterator,
             item,
             asking,
-        } = self.iterated(by, source)?;
-        let asking = asked_by(asking, (line, &by.text), Asks::AtOnce)?;
-        self.kept_at_once((line, &by.text), &asking)?;
+        } = self.each_of(by, items, Asks::InSteps)?;
+        let asking = asked_by(asking, by, Asks::AtOnce)?;
+        self.kept_at_once(by, &asking)?;
         let item = Inferred::Value(Value::Open(item));
         self.asked(Postponed::PartOfText { line, item })?;
         let kind = Kind::Consumed {

@@ -1064,6 +1064,52 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_new_target_beside_a_closure_in_a_chain_then_returns_error_if_it_runs() {
+        let consumers = [
+            ("t.extend(", ");"),
+            ("t.extend(", ".map(|a| a + 1));"),
+            ("s.extend(", ".map(|a| a.to_string()));"),
+            ("m.extend(", ".map(|a| (a, a)));"),
+            ("k.extend(", ");"),
+            ("for a in ", " {}"),
+            ("", ".collect::<Vec<_>>();"),
+            ("", ".sum::<u8>();"),
+            ("", ".next();"),
+            ("", ".nth(1);"),
+            ("", ".fold(0, |a, b| a + b);"),
+            ("", ".for_each(|a| {});"),
+            ("", ".any(|a| a == 1);"),
+        ];
+        let construct = "replacement before the last use of a closure that changes";
+        for (before, after) in consumers {
+            for (chain, end, name) in [
+                (
+                    "v.iter().map(\n|a| { *o += a; *a }).take({ o = h; 2 })",
+                    "",
+                    Some("o"),
+                ),
+                (
+                    "v.iter().map(\n|a| { *o += a; *a }).take(2)",
+                    "o = h;",
+                    None,
+                ),
+            ] {
+                let source = format!(
+                    "use std::collections::{{HashMap, HashSet}};
+                    fn f<'a>(mut o: &'a mut u8, h: &'a mut u8, v: &[u8], mut t: Vec<u8>, mut s: String, mut m: HashMap<u8, u8>, mut k: HashSet<u8>) {{ {before}{chain}{after} {end} }}"
+                );
+                let expected = name.map(|name| {
+                    let name = name.to_string();
+                    let reason = Reason::Meaning { construct, name };
+                    Error { line: 3, reason }
+                });
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), expected, "{before}{chain}{after}");
+            }
+        }
+    }
+
+    #[test]
     fn when_resolve_with_new_target_after_a_closure_given_back_then_returns_a_copy_if_it_runs() {
         let cases = [
             ("let d = same(|| *o); o = h; d();", 1),
@@ -1088,6 +1134,22 @@ mod tests {
             ("let c = || *o; S(&c).with(|c| c(), { o = h; 1 });", 1),
             ("\"a\".replace(test(|c| *o == 1), { o = h; \"b\" });", 1),
             ("let d = first(|| *o, || *p); o = h; p = h; d();", 1),
+            (
+                "let mut t = Vec::new(); t.extend(v.iter().map(|a| a + *o).take({ o = h; 2 }));",
+                1,
+            ),
+            (
+                "let mut s = String::new(); s.extend(\"a\".split(|a| *o == 1).take({ o = h; 2 }));",
+                1,
+            ),
+            (
+                "v.iter().zip(v.iter().map(|a| a + *o).take({ o = h; 2 })).count();",
+                1,
+            ),
+            (
+                "let d = v.iter().zip(v.iter().map(|a| a + *o).take({ o = h; 2 }));",
+                0,
+            ),
             (
                 "let c = || *o; let e = vec![&c]; let mut i = e.iter(); let mut d = || i.next().unwrap()(); o = h; d();",
                 1,
