@@ -614,6 +614,11 @@ mod tests {
                 value[1] = struct{}{}",
             ),
             (
+                "m.get_mut(&a).unwrap().retain(|c| *c > 1);",
+                "var value map[uint8]struct{} = unwrapOption(getValue(m, a))
+                retainMembers(value, func(c uint8) bool { return c > 1 })",
+            ),
+            (
                 "b = m.entry(a).or_default().insert(1);",
                 "var value map[uint8]struct{} = orInsert(m, a, map[uint8]struct{}{})
                 b = insertMember(value, 1)",

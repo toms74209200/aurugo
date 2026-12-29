@@ -537,6 +537,7 @@ mod tests {
         let target = "target of the method";
         let replaced = "argument that replaces the reference";
         let inside = "mutable reference inside";
+        let never = "value of type";
         let cases = [
             (of_map, "entry", "m\n.entry(1);"),
             (of_map, "get_mut", "m\n.get_mut(&1);"),
@@ -613,6 +614,9 @@ mod tests {
                 "match m.entry(1)\n.and_modify(u) { _ => {} }",
             ),
             (of_map, "get_mut", "m\n.get_mut(&1).and_modify(u).unwrap();"),
+            (never, "!", "t\n.entry(return).and_modify(1).or_insert(2);"),
+            (never, "!", "t.entry(1)\n.and_modify(return).or_insert(2);"),
+            (never, "!", "t.entry(1)\n.and_modify(return).and_modify(2);"),
             (replaced, "o", "o.entry(1)\n.and_modify({ o = h; u });"),
             (
                 replaced,
@@ -629,7 +633,7 @@ mod tests {
         for (construct, name, body) in cases {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8 }} impl S {{ fn p(&mut self) -> &mut u8 {{ &mut self.n }} fn q(&mut self) {{}} }}
-                #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
+                #[derive(Clone)] enum E {{ A(u8), B }} struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn and_modify(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} fn get_mut(&self, a: u8) -> Option<T> {{ None }} }}
                 fn r(a: &u8) {{}} fn u(a: &mut u8) {{}} fn l(a: &mut u8) -> &mut u8 {{ a }} fn mm(a: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ a }}
                 fn f<'a>(mut m: HashMap<u8, u8>, b: &'a mut Box<HashMap<u8, u8>>, mut w: Vec<HashMap<u8, u8>>, mut s: HashMap<u8, S>, mut e: HashMap<u8, E>, mut v: HashMap<u8, Vec<u8>>, t: T, mut o: &'a mut HashMap<u8, u8>, h: &'a mut HashMap<u8, u8>, mut a: bool, mut y: Vec<u8>) {{ {body} }}"
             );
@@ -676,6 +680,24 @@ mod tests {
     }
 
     #[test]
+    fn when_method_of_another_type_with_and_modify_then_returns_each_local_once() {
+        let cases = [
+            "{ let a = T; a }.entry(1).and_modify(2).or_insert(3);",
+            "{ let a = T; a }.entry(1).and_modify(2).and_modify(3);",
+        ];
+        for body in cases {
+            let source = format!(
+                "struct T; impl T {{ fn entry(&self, b: u8) -> T {{ T }} fn and_modify(&self, b: u8) -> T {{ T }} fn or_insert(&self, b: u8) {{}} }}
+                fn f() {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let locals = program.functions.iter().flat_map(|found| &found.locals);
+            let found = locals.filter(|local| local.name == "a").count();
+            assert_eq!(found, 1, "{body}");
+        }
+    }
+
+    #[test]
     fn when_method_of_map_with_retain_then_returns_its_line_only_for_another_function() {
         let cases = [
             ("m.retain(|k, v| { *v += *k; *v > 1 });", true),
@@ -689,12 +711,13 @@ mod tests {
             ("m.retain(|k, v| {\n*k += 1; true });", false),
             ("s.retain(\n|b| *b);", false),
             ("s.retain(\n1);", false),
+            ("w[\n\"a\"].retain(\n1);", false),
         ];
         for (body, is_valid) in cases {
             let source = format!(
                 "use std::collections::{{HashMap, HashSet}};
                 fn kept(k: &u8, v: &mut u8) -> bool {{ *v += *k; *v > 1 }} fn is_kept(b: &u8) -> bool {{ *b > 1 }}
-                fn f(mut m: HashMap<u8, u8>, mut s: HashSet<u8>) {{ {body} }}"
+                fn f(mut m: HashMap<u8, u8>, mut s: HashSet<u8>, mut w: Vec<HashMap<u8, u8>>) {{ {body} }}"
             );
             let found = resolve(&parse(0, &source).unwrap().items.into());
             let expected = (!is_valid).then_some(4);

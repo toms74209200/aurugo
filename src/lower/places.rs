@@ -3104,6 +3104,43 @@ mod tests {
             ),
             ("t.entry(1).and_modify(2)", "t.Entry(1).AndModify(2)"),
             (
+                "m.entry(k).and_modify(g); k = 2",
+                "modifyValue(m, k, G)
+                k = 2",
+            ),
+            (
+                "a[i].entry(1).and_modify(g); i = 2",
+                "modifyValue(a[i], 1, G)
+                i = 2",
+            ),
+            (
+                "a[m.len()].entry(1).and_modify({ m.entry(2).and_modify(g); h })",
+                "var value2 uint = uint(len(m))
+                _ = a[value2]
+                var value func(*uint8)
+                {
+                modifyValue(m, 2, G)
+                value = H
+                }
+                modifyValue(a[value2], 1, value)",
+            ),
+            (
+                "m.entry(1).and_modify({ i = 2; g }).and_modify({ i = 3; h }).or_insert(4)",
+                "var value func(*uint8)
+                {
+                i = 2
+                value = G
+                }
+                modifyValue(m, 1, value)
+                var value2 func(*uint8)
+                {
+                i = 3
+                value2 = H
+                }
+                modifyValue(m, 1, value2)
+                orInsert(m, 1, 4)",
+            ),
+            (
                 "m.entry(1).and_modify({ i = 2; g }).and_modify({ i = 3; h })",
                 "var value func(*uint8)
                 {
