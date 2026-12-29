@@ -1286,10 +1286,11 @@ enum Feature {
     ChangesOfOldTargets,
     Sets,
     CollectedMaps,
+    ChangedElements,
 }
 
 impl Feature {
-    const ALL: [Feature; 36] = [
+    const ALL: [Feature; 37] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1326,6 +1327,7 @@ impl Feature {
         Feature::ChangesOfOldTargets,
         Feature::Sets,
         Feature::CollectedMaps,
+        Feature::ChangedElements,
     ];
 }
 
@@ -4629,6 +4631,265 @@ impl Generator {
             },
             Feature::Sets => self.changed_sets(),
             Feature::CollectedMaps => self.collected_maps(scope),
+            Feature::ChangedElements => self.changed_elements(scope),
+        }
+    }
+
+    fn changed_elements(&mut self, scope: &Scope) -> String {
+        let start = variables(scope, Type::U8).pop().unwrap_or("3u8");
+        let element = self.one_of(&Element::ALL);
+        let values = [(); 9].map(|()| self.element_of_vector(element));
+        let [
+            first,
+            second,
+            third,
+            fourth,
+            fifth,
+            sixth,
+            seventh,
+            spare,
+            last,
+        ] = values;
+        let steps = (0..3 + self.below(6)).map(|_| {
+            let step = match self.below(3) {
+                0 => self.chain_over_places(element),
+                _ => self.loop_over_places(element),
+            };
+            self.calls += 1;
+            let call = self.calls;
+            format!(
+                "{{ {step} }} trace_owned({call}, format!(\"{{first:?}} {{second:?}} {{rows:?}} {{spare:?}}\"));"
+            )
+        });
+        let steps: Vec<String> = steps.collect();
+        let written = element.in_rust();
+        format!(
+            "{{ let start = {start}; let mut turns = 0usize; let mut spare: {written} = {spare}; \
+             let mut first: Vec<{written}> = vec![{first}, {second}, {third}]; \
+             let mut second: Vec<{written}> = vec![{fourth}, {last}]; \
+             let mut rows: Vec<Vec<{written}>> = vec![vec![{fifth}, {sixth}], vec![{seventh}], vec![]]; \
+             {} trace_owned(60_005, format!(\"{{spare:?}}\")); trace_usize(60_006, turns); }}",
+            steps.join(" ")
+        )
+    }
+
+    fn places_given_in_turn(&mut self) -> (&'static str, &'static str) {
+        let [skipped, taken, step] = [self.below(3), self.below(4), 1 + self.below(3)];
+        self.one_of(&[
+            ("", "x"),
+            (".rev()", "x"),
+            (".enumerate()", "(at, x)"),
+            (".enumerate().rev()", "(at, x)"),
+            (".rev().enumerate()", "(at, x)"),
+            (".enumerate().skip(1)", "(at, x)"),
+            ([".skip(0)", ".skip(1)", ".skip(2)"][skipped], "x"),
+            ([".take(0)", ".take(1)", ".take(2)", ".take(3)"][taken], "x"),
+            ([".step_by(1)", ".step_by(2)", ".step_by(3)"][step - 1], "x"),
+            (".skip(1).take(2).rev()", "x"),
+            (".rev().step_by(2).enumerate()", "(at, x)"),
+            (".chain(&mut *other)", "x"),
+            (".chain(other.iter_mut().rev()).skip(1)", "x"),
+            (".zip(&mut *other)", "(x, y)"),
+            (".zip(other.iter_mut().rev())", "(x, y)"),
+            (".zip(other.iter_mut()).rev()", "(x, y)"),
+            (".zip(other.iter_mut()).enumerate()", "(at, (x, y))"),
+        ])
+    }
+
+    fn change_of_place(&mut self, element: Element) -> String {
+        let [value, second] = [(); 2].map(|()| self.element_of_vector(element));
+        self.calls += 1;
+        let call = self.calls;
+        let inside = match element {
+            Element::Byte => "*x /= 2; *x += 1;".to_string(),
+            Element::Float => "*x *= -0.5;".to_string(),
+            Element::Text => format!("if *x == {second} {{ *x = \"changed\"; }}"),
+            Element::String => {
+                "x.push('z'); let long = x.len(); *x += &long.to_string();".to_string()
+            }
+            Element::Bytes => "for b in x.iter_mut() { *b /= 2; } x.push(9); \
+                               for (n, b) in x.iter_mut().enumerate().rev() { *b += n as u8; }"
+                .to_string(),
+            Element::Struct => "x.value /= 2; x.items.push(x.value); \
+                                x.items.iter_mut().for_each(|item| *item += 1);"
+                .to_string(),
+            Element::Enum => format!(
+                "match x {{ Way::V0 => *x = {second}, Way::V1(all) if all.len() > 1 => all.clear(), \
+                 Way::V1(all) => all.push(1), Way::V2 {{ value, len }} => {{ *value /= 2; \
+                 for n in len {{ *n += 1; }} if *value == 0 {{ *x = {value}; }} }} }}"
+            ),
+            Element::Tuple => "let (n, text) = x; *n /= 2; text.push('y');".to_string(),
+            Element::Option => format!(
+                "if let Some(all) = x {{ all.push(2); for n in all.iter_mut() {{ *n /= 2; }} }} \
+                 else {{ *x = {second}; }}"
+            ),
+            Element::Watched => "x.value /= 2;".to_string(),
+        };
+        match self.below(6) {
+            0 => format!("*x = {value};"),
+            1 => format!(
+                "let old = x.clone(); *x = {value}; trace_owned({call}, format!(\"{{old:?}} {{x:?}}\"));"
+            ),
+            2 => format!("put_in(x, {value});"),
+            3 => format!(
+                "let mut change = || {{ let old = x.clone(); *x = {value}; turns += 1; \
+                 trace_owned({call}, format!(\"{{old:?}} {{turns}}\")); }}; change(); change();"
+            ),
+            _ => inside,
+        }
+    }
+
+    fn body_over_places(&mut self, element: Element, pattern: &str) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        let shown = match pattern {
+            "x" => "trace_owned(CALL, format!(\"{x:?} {turns}\"));",
+            "(at, x)" => "trace_owned(CALL, format!(\"{at} {x:?} {turns}\"));",
+            "(x, y)" => "trace_owned(CALL, format!(\"{x:?} {y:?} {turns}\"));",
+            _ => "trace_owned(CALL, format!(\"{at} {x:?} {y:?} {turns}\"));",
+        };
+        let shown = shown.replace("CALL", &call.to_string());
+        let exchange = match pattern.contains('y') && self.below(2) == 0 {
+            true => "let old = x.clone(); *x = y.clone(); *y = old;",
+            false => "",
+        };
+        let changes = [(); 2].map(|()| self.change_of_place(element));
+        let changes = &changes[..1 + self.below(2)];
+        let changes: Vec<String> = changes
+            .iter()
+            .map(|change| format!("{{ {change} }}"))
+            .collect();
+        format!("turns += 1; {shown} {exchange} {}", changes.join(" "))
+    }
+
+    fn loop_over_places(&mut self, element: Element) -> String {
+        let row = format!("rows[{}]", self.below(3));
+        let places = self.shuffled(&["first", "second", row.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        let limit = 1 + self.below(3);
+        let turn = self.below(4);
+        if self.below(6) == 0 {
+            let body = self.body_over_places(element, "x");
+            let source =
+                self.one_of(&["rows[at].iter_mut()", "&mut rows[at][..]", "&mut rows[at]"]);
+            return format!(
+                "let mut at = {}; for x in {source} {{ at += 1; {body} }} trace_usize(60_007, at);",
+                self.below(3)
+            );
+        }
+        if self.below(6) == 0 {
+            let body = self.body_over_places(element, "x");
+            let row = self.one_of(&[
+                "row",
+                "row.iter_mut()",
+                "&mut row[..]",
+                "row.iter_mut().rev()",
+            ]);
+            let value = self.element_of_vector(element);
+            let after = match row {
+                "row" => "",
+                _ => "row.push(VALUE);",
+            };
+            let after = after.replace("VALUE", &value);
+            return format!(
+                "'rows: for (at, row) in rows.iter_mut().enumerate() {{ for x in {row} {{ {body} \
+                 if turns % 5 == {turn} {{ continue 'rows; }} if at == {limit} {{ break; }} }} {after} }}"
+            );
+        }
+        let (adapters, pattern) = self.places_given_in_turn();
+        let source = match adapters {
+            "" => self.one_of(&[
+                "r",
+                "&mut *r",
+                "r.iter_mut()",
+                "&mut r[..]",
+                "all_of(r)",
+                "lent(r)",
+            ]),
+            _ => self.one_of(&["r.iter_mut()", "r[..].iter_mut()", "all_of(r).iter_mut()"]),
+        };
+        let body = self.body_over_places(element, pattern);
+        let value = self.element_of_vector(element);
+        let (before, leaving, after) = match self.below(5) {
+            0 => (
+                "",
+                format!("if turns % 4 == {turn} {{ break; }}"),
+                String::new(),
+            ),
+            1 => (
+                "",
+                format!("if turns % 3 == {turn} {{ continue; }} *x = {value};"),
+                String::new(),
+            ),
+            2 if source != "r" => (
+                "let mut kept = &mut spare;",
+                "kept = x;".to_string(),
+                format!("*kept = {value};"),
+            ),
+            3 if !adapters.contains("other") => (
+                "",
+                format!("if turns % 2 == {} {{ r = other; break; }}", turn % 2),
+                match source {
+                    "r" | "all_of(r)" | "lent(r)" => String::new(),
+                    _ => format!("r.push({value});"),
+                },
+            ),
+            _ => ("", String::new(), String::new()),
+        };
+        format!(
+            "let mut r = &mut {place}; let other = &mut {other}; {before} \
+             for {pattern} in {source}{adapters} {{ {body} {leaving} }} {after}"
+        )
+    }
+
+    fn chain_over_places(&mut self, element: Element) -> String {
+        let row = format!("rows[{}]", self.below(2));
+        let places = self.shuffled(&["first", "second", row.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        let (adapters, pattern) = self.places_given_in_turn();
+        let body = self.body_over_places(element, pattern);
+        let limit = self.below(4);
+        self.calls += 1;
+        let call = self.calls;
+        let chain = match self.below(7) {
+            0 => format!("{{ SOURCE.for_each(|{pattern}| {{ {body} }}); 7 }}"),
+            1 => format!("SOURCE.map(|{pattern}| {{ {body} turns }}).sum::<usize>()"),
+            2 => format!("SOURCE.fold(1, |sum, {pattern}| {{ {body} sum * 2 + turns }})"),
+            3 => format!(
+                "{{ let found = SOURCE.any(|{pattern}| {{ {body} turns % 4 == {limit} }}); if found {{ 1 }} else {{ 2 }} }}"
+            ),
+            4 => format!(
+                "{{ let found = SOURCE.all(|{pattern}| {{ {body} turns % 4 != {limit} }}); if found {{ 1 }} else {{ 2 }} }}"
+            ),
+            5 => format!(
+                "SOURCE.position(|{pattern}| {{ {body} turns % 4 == {limit} }}).unwrap_or(9)"
+            ),
+            _ => format!(
+                "SOURCE.map(|{pattern}| {{ {body} turns }}).filter(|n| n % 3 != {limit}).count()"
+            ),
+        };
+        let source = self.one_of(&[
+            "PLACE.iter_mut()",
+            "PLACE[..].iter_mut()",
+            "all_of(&mut PLACE).iter_mut()",
+        ]);
+        let source = source.replace("PLACE", place);
+        let chain = chain.replace("SOURCE", &format!("{source}{adapters}"));
+        let chain = chain.replace("&mut *other", &format!("&mut {other}"));
+        let chain = chain.replace("other.", &format!("{other}."));
+        match self.below(4) {
+            0 => format!("let number = {chain}; trace_usize({call}, number);"),
+            1 => format!(
+                "let all = vec![{place}[0].clone(), {{ let number = {chain}; trace_usize({call}, number); \
+                 {place}[0].clone() }}, {place}[0].clone()]; trace_owned({call}, format!(\"{{all:?}}\"));"
+            ),
+            2 => format!(
+                "let number = {place}[0].clone(); \
+                 if {place}[0] == number && {chain} > {limit} && {place}[0] == number {{ trace_usize({call}, 1); }}"
+            ),
+            _ => format!(
+                "let mut later = || {chain}; let number = later(); trace_usize({call}, number + later());"
+            ),
         }
     }
 
