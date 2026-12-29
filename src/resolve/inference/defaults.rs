@@ -72,7 +72,7 @@ impl Items<'_> {
             }
             Type::Option(inside) => Kind::Constructed(Constructed::None(inside.as_ref().clone())),
             Type::Vec(_) => Kind::List(Vec::new()),
-            Type::HashMap(..) => Kind::EmptyMap,
+            Type::HashMap(..) | Type::HashSet(_) => Kind::EmptyMap,
             Type::Tuple(parts) => {
                 let parts = parts.borrowed();
                 let parts = parts.map(|part| self.default(part.as_ref().clone(), outside));

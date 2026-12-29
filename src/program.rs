@@ -347,6 +347,7 @@ pub(crate) enum Type<P = ParameterId> {
     Vec(Rc<Type<P>>),
     Slice(Rc<Type<P>>),
     HashMap(Rc<Type<P>>, Rc<Type<P>>),
+    HashSet(Rc<Type<P>>),
     Unit,
     Tuple(AtLeastOne<Rc<Type<P>>>),
     Function {
@@ -410,10 +411,41 @@ impl<P> Type<P> {
             | Type::Box(inside)
             | Type::Option(inside)
             | Type::Vec(inside)
+            | Type::HashSet(inside)
             | Type::Slice(inside)
             | Type::Iterator(inside, _)
             | Type::Range(_, inside) => vec![inside],
             Type::Result(first, second) | Type::HashMap(first, second) => vec![first, second],
+        }
+    }
+
+    pub(crate) fn key(&self) -> Option<&Self> {
+        match self {
+            Type::HashMap(key, _) | Type::HashSet(key) => Some(key),
+            Type::Bool
+            | Type::Integer(_)
+            | Type::Float(_)
+            | Type::Char
+            | Type::ExitCode
+            | Type::ParseError(_)
+            | Type::IntErrorKind
+            | Type::Str
+            | Type::String
+            | Type::Defined(..)
+            | Type::Object(_)
+            | Type::Parameter(_)
+            | Type::Reference(_)
+            | Type::MutableReference(_)
+            | Type::Box(_)
+            | Type::Option(_)
+            | Type::Result(..)
+            | Type::Vec(_)
+            | Type::Slice(_)
+            | Type::Unit
+            | Type::Tuple(_)
+            | Type::Function { .. }
+            | Type::Iterator(..)
+            | Type::Range(..) => None,
         }
     }
 
@@ -451,6 +483,7 @@ impl<P> Type<P> {
             Type::Slice(element) => Type::Slice(given(element)),
             Type::Result(value, error) => Type::Result(given(value), given(error)),
             Type::HashMap(key, value) => Type::HashMap(given(key), given(value)),
+            Type::HashSet(member) => Type::HashSet(given(member)),
             Type::Iterator(item, effect) => Type::Iterator(given(item), *effect),
             Type::Range(kind, end) => Type::Range(*kind, given(end)),
         }
@@ -500,9 +533,10 @@ impl Type {
     pub(crate) fn needs(&self, derived: Derived) -> Vec<Need> {
         match (self, derived) {
             (Type::Reference(_), Derived::Clone) => Vec::new(),
-            (Type::Box(_) | Type::Vec(_) | Type::HashMap(..) | Type::Slice(_), _) => {
-                vec![Need::Storage]
-            }
+            (
+                Type::Box(_) | Type::Vec(_) | Type::HashMap(..) | Type::HashSet(_) | Type::Slice(_),
+                _,
+            ) => vec![Need::Storage],
             _ => {
                 let own = match self {
                     Type::Defined(id, _) => Some(Need::Definition(*id)),
@@ -2782,6 +2816,7 @@ mod tests {
                 Type::HashMap(first(), second()),
                 Type::HashMap(bool(), char()),
             ),
+            (Type::HashSet(second()), Type::HashSet(char())),
         ];
         for (ty, expected) in cases {
             assert_eq!(

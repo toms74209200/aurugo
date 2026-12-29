@@ -1,1 +1,1 @@
-line 4: unsupported: key of a HashMap `Vec`
+line 4: unsupported: key of a HashMap or HashSet `Vec`

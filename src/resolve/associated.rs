@@ -890,12 +890,12 @@ mod tests {
             ),
             (
                 "impl Clone for S { fn clone(&self) -> S { S } } fn f(\na: HashMap<S, u8>) {}",
-                "key of a HashMap",
+                "key of a HashMap or HashSet",
                 "S",
             ),
             (
                 "impl PartialEq for S { fn eq(&self, a: &S) -> bool { true } } fn f(\na: HashMap<S, u8>) {}",
-                "key of a HashMap",
+                "key of a HashMap or HashSet",
                 "S",
             ),
         ];

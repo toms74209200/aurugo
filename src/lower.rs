@@ -404,6 +404,10 @@ fn ty(named: Named<'_>, written: &Type) -> go::Type {
             let [key, value] = [key, value].map(|inside| Box::new(ty(named, inside)));
             go::Type::Map(key, value)
         }
+        Type::HashSet(member) => {
+            let member = Box::new(ty(named, member));
+            go::Type::Map(member, Box::new(go::Type::Empty))
+        }
         Type::Unit => go::Type::Empty,
         Type::Tuple(parts) => {
             let name = LibraryType::Tuple(TupleSize::of(parts)).name();
@@ -463,6 +467,7 @@ fn name_of_value(ty: &Type) -> &'static str {
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
+        | Type::HashSet(_)
         | Type::Unit
         | Type::Tuple(_)
         | Type::Function { .. }
@@ -5724,10 +5729,15 @@ mod tests {
                 "var b bool = hasKey(m, E(EA{}))
                 _ = b",
             ),
+            (
+                "let b = s.contains(&E::A);",
+                "var b bool = hasKey(s, E(EA{}))
+                _ = b",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn f(v: &[u8], m: &HashMap<E, u8>, k: E, a: usize) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn f(v: &[u8], m: &HashMap<E, u8>, s: &HashSet<E>, k: E, a: usize) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -5769,10 +5779,15 @@ mod tests {
                 "var b bool = !(len(m) == 0)
                 _ = b",
             ),
+            (
+                "let b = h.len();",
+                "var b uint = uint(len(h))
+                _ = b",
+            ),
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: &Vec<u8>, m: HashMap<u8, u8>, s: &[u8]) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(v: &Vec<u8>, m: HashMap<u8, u8>, h: HashSet<u8>, s: &[u8]) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

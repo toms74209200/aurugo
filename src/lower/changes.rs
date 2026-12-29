@@ -39,7 +39,7 @@ fn searched(
 }
 
 fn is_storage(ty: &Type) -> bool {
-    matches!(ty, Type::Box(_) | Type::Vec(_) | Type::HashMap(..))
+    matches!(ty, Type::Box(_) | Type::Vec(_)) || ty.key().is_some()
 }
 
 fn is_reference(ty: &Type) -> bool {

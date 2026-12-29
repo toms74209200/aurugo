@@ -1,1 +1,1 @@
-line 4: unsupported: key of a HashMap `[_]`
+line 4: unsupported: key of a HashMap or HashSet `[_]`

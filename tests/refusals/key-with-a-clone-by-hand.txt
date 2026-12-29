@@ -1,1 +1,1 @@
-line 14: unsupported: key of a HashMap `Name`
+line 14: unsupported: key of a HashMap or HashSet `Name`

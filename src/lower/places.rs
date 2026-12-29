@@ -114,7 +114,7 @@ impl Used<'_> {
         };
         match (used, more) {
             _ if is_shared => Used::InPlace,
-            (Used::Opened, _) if matches!(changed, Type::HashMap(..)) => Used::InPlace,
+            (Used::Opened, _) if changed.key().is_some() => Used::InPlace,
             (Used::InPlace, _) => Used::InPlace,
             (used, []) => used,
             (Used::Lent, [_, ..]) => Used::Lent,

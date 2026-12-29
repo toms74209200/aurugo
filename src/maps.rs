@@ -18,6 +18,12 @@ impl<P, R> Called<P, R> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Receiver<V> {
+    MapTo(V),
+    Set,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Parameter<V> {
     Key,
     Value(V),
@@ -32,23 +38,30 @@ pub(crate) enum Returned<V> {
     OptionOfReference(V),
 }
 
-pub(crate) fn method<V: Copy>(name: &str, value: V) -> Option<Called<Parameter<V>, Returned<V>>> {
+pub(crate) fn method<V: Copy>(
+    name: &str,
+    of: Receiver<V>,
+) -> Option<Called<Parameter<V>, Returned<V>>> {
     let alone = |method, returned| Called::Reading(Reading::Alone(method), returned);
     let sought = |method, returned| {
         let method = Reading::With(method, Parameter::Sought);
         Called::Reading(method, returned)
     };
-    Some(match name {
-        "len" => alone(reading::Alone::Len, Returned::Usize),
-        "is_empty" => alone(reading::Alone::IsEmpty, Returned::Bool),
-        "contains_key" => sought(reading::With::HasKey, Returned::Bool),
-        "get" => sought(reading::With::Value, Returned::OptionOfReference(value)),
-        "insert" => {
+    Some(match (name, of) {
+        ("len", _) => alone(reading::Alone::Len, Returned::Usize),
+        ("is_empty", _) => alone(reading::Alone::IsEmpty, Returned::Bool),
+        ("contains_key", Receiver::MapTo(_)) | ("contains", Receiver::Set) => {
+            sought(reading::With::HasKey, Returned::Bool)
+        }
+        ("get", Receiver::MapTo(value)) => {
+            sought(reading::With::Value, Returned::OptionOfReference(value))
+        }
+        ("insert", Receiver::MapTo(value)) => {
             let parameters = [Parameter::Key, Parameter::Value(value)];
             let method = Taking::WithTwo(taking::WithTwo::Replaced, parameters);
             Called::Taking(method, Returned::OptionOfValue(value))
         }
-        "remove" => {
+        ("remove", Receiver::MapTo(value)) => {
             let method = Taking::With(taking::With::Entry, Parameter::Sought);
             Called::Taking(method, Returned::OptionOfValue(value))
         }

@@ -25,7 +25,7 @@ fn can_stay(end: &Expr<Type>) -> bool {
         Kind::Read {
             receiver,
             method: Reading::Alone(reading::Alone::Len),
-        } => is_place(receiver) && !matches!(without_references(&receiver.ty), Type::HashMap(..)),
+        } => is_place(receiver) && without_references(&receiver.ty).key().is_none(),
         _ => is_place(end),
     }
 }

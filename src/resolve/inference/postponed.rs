@@ -331,6 +331,7 @@ impl Inference<'_> {
             }
             Value::Slice(_) => "[_]",
             Value::HashMap(..)
+            | Value::HashSet(_)
             | Value::Object(_)
             | Value::Function(..)
             | Value::Iterator(..)

@@ -7,6 +7,7 @@ use crate::error::{Error, Reason};
 use crate::floats;
 use crate::integers;
 use crate::library::KIND;
+use crate::maps;
 use crate::parsed::ParseError;
 use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
@@ -355,10 +356,14 @@ impl<'a> Inference<'a> {
             (Value::String | Value::Str, "get", [sought]) => {
                 return self.found_at(line, (receiver, Searched::Text), sought);
             }
-            (Value::Vec(_) | Value::HashMap(..) | Value::String, "clear", []) => {
+            (
+                Value::Vec(_) | Value::HashMap(..) | Value::HashSet(_) | Value::String,
+                "clear",
+                [],
+            ) => {
                 let ty = receiver.ty;
                 let kind = match value {
-                    Value::HashMap(..) => Kind::EmptyMap,
+                    Value::HashMap(..) | Value::HashSet(_) => Kind::EmptyMap,
                     Value::String => Kind::Text(String::new()),
                     _ => Kind::List(Vec::new()),
                 };
@@ -384,7 +389,12 @@ impl<'a> Inference<'a> {
                 return Ok(Statement::Change { place, change }.into());
             }
             (Value::HashMap(key, value), _, _) => {
-                return self.method_of_map(&method.name, (receiver, key, value), arguments);
+                let receiver = (receiver, maps::Receiver::MapTo(value), key);
+                return self.method_of_map(&method.name, receiver, arguments);
+            }
+            (Value::HashSet(member), _, _) => {
+                let receiver = (receiver, maps::Receiver::Set, member);
+                return self.method_of_map(&method.name, receiver, arguments);
             }
             (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
                 if !self.is_mutable(receiver.ty) =>
@@ -863,6 +873,19 @@ mod tests {
             ("m.insert(\"a\".to_string(), k.clone())", "Option<String>"),
             ("m.remove(\"a\")", "Option<String>"),
             ("m.clone()", "HashMap<String, String>"),
+            ("h.len()", "usize"),
+            ("h.is_empty()", "bool"),
+            ("h.contains(\"a\")", "bool"),
+            ("h.contains(&k)", "bool"),
+            ("h.contains(k)", "bool"),
+            ("h.clone()", "HashSet<String>"),
+            ("HashSet::new()", "HashSet<String>"),
+            ("HashSet::default()", "HashSet<String>"),
+            ("HashSet::<String>::new()", "HashSet<String>"),
+            (
+                "{ let a: HashSet<String> = Default::default(); a }",
+                "HashSet<String>",
+            ),
             ("k.clone()", "String"),
             ("1u8.clone()", "u8"),
             ("1.to_string()", "String"),
@@ -874,8 +897,8 @@ mod tests {
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
                 let source = format!(
-                    "use std::collections::HashMap;
-                    fn f(v: Vec<String>, s: &[String], m: HashMap<String, String>, k: &String) -> {written} {{ {value} }}"
+                    "use std::collections::{{HashMap, HashSet}};
+                    fn f(v: Vec<String>, s: &[String], m: HashMap<String, String>, h: HashSet<String>, k: &String) -> {written} {{ {value} }}"
                 );
                 let program = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(
@@ -1695,11 +1718,13 @@ mod tests {
             "m.get(\n1);",
             "m.remove(\n&true);",
             "m.contains_key(\nv);",
+            "h.contains(\n&true);",
+            "h.contains(\n1);",
             "{ let mut a = HashMap::new(); a.get(\n&true); a.insert(1u8, 1u8); }",
         ];
         for body in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, t: String) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(v: Vec<u8>, m: HashMap<u8, u8>, h: HashSet<u8>, t: String) {{ {body} }}"
             );
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
@@ -1720,6 +1745,7 @@ mod tests {
             ("m.clone().insert(1, 1);", "insert"),
             ("m.clone().remove(&1);", "remove"),
             ("m.clone().clear();", "clear"),
+            ("h.clone().clear();", "clear"),
             ("t.clone().push_str(\"a\");", "push_str"),
             ("t.clone().push('a');", "push"),
             ("t.clone().clear();", "clear"),
@@ -1728,7 +1754,7 @@ mod tests {
         ];
         for (body, name) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, t: String, r: &String) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(v: Vec<u8>, m: HashMap<u8, u8>, h: HashSet<u8>, t: String, r: &String) {{ {body} }}"
             );
             let construct = "target of the method";
             let name = name.to_string();

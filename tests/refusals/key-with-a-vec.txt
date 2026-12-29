@@ -1,1 +1,1 @@
-line 9: unsupported: key of a HashMap `Word`
+line 9: unsupported: key of a HashMap or HashSet `Word`

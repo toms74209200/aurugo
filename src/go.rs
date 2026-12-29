@@ -697,7 +697,7 @@ pub(crate) enum Derivation {
     Slice(Type),
     Map(Type, Type),
     Parts(Whole),
-    Range(HelperName, Box<Derivation>),
+    Shown(HelperName, Box<Derivation>),
     Tuple(Box<AtLeastOne<Derivation>>),
     Function(LocalName),
     Plain {
@@ -3862,6 +3862,18 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 	}
 }"#,
             ),
+            HelperName::DebugSets => (
+                "returns a function that shows sets for debugging, and their members with debug.",
+                r#"[T comparable](debug func(member T, f debugFormat) string) func(members map[T]struct{}, f debugFormat) string {
+	return func(members map[T]struct{}, f debugFormat) string {
+		var parts []string
+		for _, member := range keysOf(members) {
+			parts = append(parts, debug(member, f))
+		}
+		return f.joined("{", parts, "}")
+	}
+}"#,
+            ),
             HelperName::DebugBoxes => (
                 "returns a function that shows what a pointer points to for debugging with debug.",
                 r#"[T any](debug func(value T, f debugFormat) string) func(pointer *T, f debugFormat) string {
@@ -5258,8 +5270,8 @@ impl Derivation {
                     functions.join(", ")
                 )
             }
-            (Derivation::Range(helper, end), _) => {
-                format!("{helper}({})", end.of_function(derived))
+            (Derivation::Shown(helper, inside), _) => {
+                format!("{helper}({})", inside.of_function(derived))
             }
             (Derivation::Function(name), _) => name.to_string(),
             (Derivation::Plain { helper, of: None }, _) => helper.to_string(),
@@ -8473,6 +8485,7 @@ func F() {
             (HelperName::DebugResults, "debugResults"),
             (HelperName::DebugSlices, "debugSlices"),
             (HelperName::DebugMaps, "debugMaps"),
+            (HelperName::DebugSets, "debugSets"),
             (HelperName::DebugBoxes, "debugBoxes"),
             (HelperName::DebugRanges, "debugRanges"),
             (HelperName::DebugInclusiveRanges, "debugInclusiveRanges"),

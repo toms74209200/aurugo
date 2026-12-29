@@ -1,5 +1,5 @@
 use crate::error::{Error, Reason};
-use crate::maps::{self, Called, Parameter, Returned};
+use crate::maps::{self, Called, Parameter, Receiver, Returned};
 use crate::program::{Access, Block, Closure, Expr, Kind, Lent, Place, Root, Step, Taking};
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::references::{Holding, last_values};
@@ -63,13 +63,19 @@ impl Inference<'_> {
     pub(super) fn method_of_map(
         &mut self,
         name: &syntax::Name,
-        (receiver, key, value): (OpenExpr, Slot, Slot),
+        (receiver, of, key): (OpenExpr, Receiver<Slot>, Slot),
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let line = name.line;
-        let called = maps::method(&name.text, value);
+        let called = maps::method(&name.text, of);
         let called = called.and_then(|called| called.given(arguments));
-        let called = called.ok_or_else(|| unsupported("method of a HashMap", name))?;
+        let called = called.ok_or_else(|| {
+            let construct = match of {
+                Receiver::MapTo(_) => "method of a HashMap",
+                Receiver::Set => "method of a HashSet",
+            };
+            unsupported(construct, name)
+        })?;
         let (kind, returned) = match called {
             Called::Reading(method, returned) => {
                 let receiver = Box::new(receiver);

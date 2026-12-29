@@ -64,6 +64,7 @@ fn in_rust(
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
+        | Type::HashSet(_)
         | Type::Function { .. }
         | Type::Iterator(..)
         | Type::Range(..) => InRust::Some,
@@ -109,6 +110,7 @@ fn in_go(definitions: &[Definition], of: &Type, parameters: &dyn Fn(ParameterId)
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
+        | Type::HashSet(_)
         | Type::Function { .. }
         | Type::Iterator(..)
         | Type::Range(..) => InGo::Some,

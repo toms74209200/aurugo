@@ -109,7 +109,7 @@ const LIBRARY: [(&str, &[&str]); 22] = [
     ("std::boxed", &["Box"]),
     ("std::clone", &["Clone"]),
     ("std::cmp", &["Eq", "Ord", "PartialEq", "PartialOrd"]),
-    ("std::collections", &["HashMap"]),
+    ("std::collections", &["HashMap", "HashSet"]),
     ("std::convert", &["From"]),
     ("std::default", &["Default"]),
     ("std::env", &[]),
@@ -906,7 +906,7 @@ mod tests {
         let cases = [
             "a::b",
             "a::A",
-            "std::collections::HashSet",
+            "std::collections::BTreeSet",
             "std::collections::*",
             "a::A::*",
             "a::A as _",

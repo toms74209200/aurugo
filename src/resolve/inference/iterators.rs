@@ -993,6 +993,7 @@ impl Inference<'_> {
                 });
             }
             (0 | 1, Value::HashMap(..)) => ("iterator over", "HashMap"),
+            (0 | 1, Value::HashSet(_)) => ("iterator over", "HashSet"),
             (0 | 1, Value::Result(..)) => ("iterator over", "Result"),
             _ => {
                 let reason = Reason::Types;
@@ -1324,6 +1325,7 @@ fn passed(count: &OpenExpr) -> Passed {
 fn not_into(line: usize, into: Inferred) -> Error {
     let name = match into {
         Inferred::Value(Value::HashMap(..)) => "HashMap",
+        Inferred::Value(Value::HashSet(_)) => "HashSet",
         Inferred::Value(Value::Box(_)) => "Box",
         Inferred::Value(Value::Unit) => "()",
         _ => {
@@ -1786,6 +1788,11 @@ mod tests {
                 "HashMap",
             ),
             (
+                "v.iter()\n.flat_map(|a| HashSet::new());",
+                "iterator over",
+                "HashSet",
+            ),
+            (
                 "v.iter()\n.flat_map(|a| w.first().ok_or(1));",
                 "iterator over",
                 "Result",
@@ -2007,6 +2014,11 @@ mod tests {
                 "HashMap",
             ),
             (
+                "let a: HashSet<_> = v.into_iter()\n.collect();",
+                "collect into",
+                "HashSet",
+            ),
+            (
                 "let a: Box<Vec<u8>> = v.into_iter()\n.collect();",
                 "collect into",
                 "Box",
@@ -2036,7 +2048,7 @@ mod tests {
         ];
         for (body, construct, name) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(mut v: Vec<u8>, mut w: Vec<u8>) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(mut v: Vec<u8>, mut w: Vec<u8>) {{ {body} }}"
             );
             let name = name.to_string();
             let reason = match construct {

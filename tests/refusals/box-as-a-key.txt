@@ -1,1 +1,1 @@
-line 3: unsupported: key of a HashMap `Box`
+line 3: unsupported: key of a HashMap or HashSet `Box`
