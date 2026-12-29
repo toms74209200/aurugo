@@ -37,6 +37,7 @@ pub(crate) mod reading {
         ConcatTexts,
         ConcatSlices,
         ConcatChars,
+        Members,
         OfText(texts::Alone),
     }
 

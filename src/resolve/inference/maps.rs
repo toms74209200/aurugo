@@ -6,12 +6,13 @@ use crate::program::{
     Access, Block, Change, Closure, Expr, Inserted, Kind, Lent, Place, Root, Statement, Step,
     Taking,
 };
+use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::references::{Holding, OpenPlace, last_values};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
+use crate::resolve::unknowns::{Asking, Inferred, Origin, Slot, Value, Way};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -147,6 +148,15 @@ impl Inference<'_> {
             Returned::Bool => Value::Bool,
             Returned::OptionOfValue(value) => option(self, Inferred::Value(Value::Open(value))),
             Returned::OptionOfReference(value) => option(self, Inferred::Reference(value)),
+            Returned::Members => {
+                let member = Inferred::Reference(key);
+                let asking = Asking {
+                    from_end: FromEnd::Never,
+                    ..Way::Stepped.into()
+                };
+                let each = self.each_part(line, (member, asking), kind);
+                return Ok(each.into());
+            }
         });
         Ok(Expr { ty, kind }.into())
     }
@@ -726,10 +736,36 @@ mod tests {
     }
 
     #[test]
+    fn when_method_of_map_with_iter_of_a_set_then_returns_references_to_its_members_from_its_start()
+    {
+        let cases = [
+            ("let c: Vec<&u8> = s.iter().collect();", true),
+            ("let c: Option<&u8> = r.iter().max();", true),
+            ("let c: Vec<&str> = t.iter().collect();", false),
+            ("let c: Vec<&str> = t.iter().copied().collect();", true),
+            (
+                "for (i, c) in s.iter().enumerate() { let d: (usize, &u8) = (i, c); }",
+                true,
+            ),
+            ("let c: Vec<u8> = s.iter().collect();", false),
+            ("s.iter().next_back();", false),
+            ("s.iter().rev();", false),
+            ("s.iter().enumerate().rev();", false),
+        ];
+        for (body, is_valid) in cases {
+            let source = format!(
+                "use std::collections::HashSet; fn f(s: HashSet<u8>, r: &HashSet<u8>, t: HashSet<&str>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_valid, "{body}: {program:?}");
+        }
+    }
+
+    #[test]
     fn when_method_of_map_with_unsupported_method_of_a_set_then_returns_its_name_with_its_line() {
         let cases = [
             ("extend", "s.clone()"),
-            ("iter", ""),
+            ("into_iter", ""),
             ("drain", ""),
             ("get", "&1"),
             ("take", "&1"),

@@ -163,6 +163,7 @@ impl Lowering<'_, '_> {
                 callee: go::Callee::ConcatChars,
                 arguments: vec![value],
             },
+            reading::Alone::Members => self.helped(HelperName::KeysOf, None, vec![value]),
             reading::Alone::OfText(method) => self.read_text_alone(method, value),
         }
     }

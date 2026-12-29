@@ -248,7 +248,7 @@ impl Lowering<'_, '_> {
             (Kind::Iterated(Walk::Elements, parts), _, Type::Vec(_))
                 if let Kind::Read {
                     method:
-                        Reading::Alone(reading::Alone::OfText(_))
+                        Reading::Alone(reading::Alone::Members | reading::Alone::OfText(_))
                         | Reading::With(reading::With::OfText(_), _),
                     ..
                 } = parts.kind =>
@@ -641,6 +641,57 @@ mod tests {
             let source = format!(
                 "enum E {{ A(u8), B }}
                 fn f(mut v: Vec<u8>, w: Vec<Vec<u8>>, s: String, mut n: u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_iter_of_a_set_then_returns_its_members_in_the_order_of_a_loop() {
+        let cases = [
+            (
+                "let b = s.iter().map(|a| a + n).max();",
+                "var b Option[uint8] = maxIter(mapIter(iterSlice(keysOf(s)), func(a uint8) uint8 { return add(a, n) }))
+                _ = b",
+            ),
+            (
+                "let b: Vec<&u8> = r.iter().collect();",
+                "var b []uint8 = keysOf(*r)
+                _ = b",
+            ),
+            (
+                "let b: String = t.iter().map(|a| a.clone()).collect(); let c: String = t.iter().cloned().collect();",
+                "var b string = collectText(mapIter(iterSlice(keysOf(t)), func(a string) string { return a }))
+                _ = b
+                var c string = collectText(iterSlice(keysOf(t)))
+                _ = c",
+            ),
+            (
+                "for a in s.iter() { n = *a; }",
+                "for _, a := range keysOf(s) {
+                n = a
+                }",
+            ),
+            (
+                "for (i, a) in s.iter().enumerate() { println!(\"{i}{a}\"); }",
+                "for index, a := range keysOf(s) {
+                var i uint = uint(index)
+                fmt.Printf(\"%d%d\\n\", i, a)
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashSet;
+                fn f(s: HashSet<u8>, r: &mut HashSet<u8>, t: HashSet<String>, mut n: u8) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
