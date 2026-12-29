@@ -1474,6 +1474,22 @@ mod tests {
                 }",
             ),
             (
+                "for (x, y) in v.iter_mut().zip(&w) { *x += y; }",
+                "for value := range valuesOf(zipIndexed(iterPointers(v), iterSlice(w))) {
+                var x *int32 = value.Field0
+                var y int32 = value.Field1
+                *x = add(*x, y)
+                }",
+            ),
+            (
+                "for (i, x) in v.iter_mut().rev().enumerate() { *x += i as i32; }",
+                "for value := range valuesOf(enumerateIter(revIter(iterPointers(v)))) {
+                var i uint = value.Field0
+                var x *int32 = value.Field1
+                *x = add(*x, int32(i))
+                }",
+            ),
+            (
                 "for x in ps.iter_mut().map(|p| &mut p.x) { *x += 1; }",
                 "for x := range valuesOf(mapIter(iterPointers(ps), func(p *P) *int32 { return &p.X })) {
                 *x = add(*x, 1)
@@ -1514,9 +1530,36 @@ mod tests {
                 _ = a",
             ),
             (
+                "v.iter_mut().enumerate().for_each(|(i, x)| *x += i as i32);",
+                "forEachIter(enumerateIter(iterPointers(v)), func(value Tuple2[uint, *int32]) {
+                var i uint = value.Field0
+                var x *int32 = value.Field1
+                *x = add(*x, int32(i))
+                })",
+            ),
+            (
+                "v.iter_mut().enumerate().for_each(|p| *p.1 += p.0 as i32);",
+                "forEachIter(enumerateIter(iterPointers(v)), func(p Tuple2[uint, *int32]) {
+                var value int32 = int32(p.Field0)
+                var value2 *int32 = p.Field1
+                *value2 = add(*value2, value)
+                })",
+            ),
+            (
                 "let a = h(v[0], v.iter_mut().map(|x| { *x += 1; *x }).sum());",
                 "var value int32 = v[0]
                 var value2 int32 = sumIter(mapIter(iterPointers(v), func(x *int32) int32 {
+                *x = add(*x, 1)
+                return *x
+                }))
+                var a int32 = H(value, value2)
+                _ = a",
+            ),
+            (
+                "let a = h(v[0], v.iter_mut().enumerate().map(|(i, x)| { *x += 1; *x }).sum());",
+                "var value int32 = v[0]
+                var value2 int32 = sumIter(mapIter(enumerateIter(iterPointers(v)), func(value2 Tuple2[uint, *int32]) int32 {
+                var x *int32 = value2.Field1
                 *x = add(*x, 1)
                 return *x
                 }))

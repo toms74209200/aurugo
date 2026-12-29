@@ -731,6 +731,22 @@ mod tests {
                 }",
             ),
             (
+                "for (i, x) in v.iter_mut().enumerate() { *x += i as i32; }",
+                "for index := range v {
+                var i uint = uint(index)
+                var x *int32 = &v[index]
+                *x = add(*x, int32(i))
+                }",
+            ),
+            (
+                "for (i, x) in v.iter_mut().enumerate().rev() { *x += i as i32; }",
+                "for index := range slices.Backward(v) {
+                var i uint = uint(index)
+                var x *int32 = &v[index]
+                *x = add(*x, int32(i))
+                }",
+            ),
+            (
                 "for x in v.iter_mut().rev() { *x += 1; }",
                 "for index := range slices.Backward(v) {
                 var x *int32 = &v[index]
@@ -747,6 +763,20 @@ mod tests {
                 "for x in &mut v { n += 1; }",
                 "for range v {
                 n = add(n, 1)
+                }",
+            ),
+            (
+                "for (i, _) in v.iter_mut().enumerate() { w[i] = 1; }",
+                "for index := range v {
+                var i uint = uint(index)
+                w[i] = 1
+                }",
+            ),
+            (
+                "for (_, x) in v.iter_mut().enumerate() { *x = 1; }",
+                "for index := range v {
+                var x *int32 = &v[index]
+                *x = 1
                 }",
             ),
             (
@@ -821,6 +851,19 @@ mod tests {
                 }",
             ),
             (
+                "for (i, x) in r.iter_mut().enumerate().rev() { *x = 0; if i == 1 { r = o; break; } }",
+                "var items []int32 = *r
+                for index := range slices.Backward(items) {
+                var i uint = uint(index)
+                var x *int32 = &items[index]
+                *x = 0
+                if i == 1 {
+                r = o
+                break
+                }
+                }",
+            ),
+            (
                 "r = o; for x in r.iter_mut() { *x = 0; }",
                 "r = o
                 for index := range *r {
@@ -870,6 +913,14 @@ mod tests {
                 }",
             ),
             (
+                "for (index, x) in index.iter_mut().enumerate() { *x += index as i32; }",
+                "for index3 := range index {
+                var index2 uint = uint(index3)
+                var x *int32 = &index[index3]
+                *x = add(*x, int32(index2))
+                }",
+            ),
+            (
                 "for items in &mut items[1..] { *items += 1; }",
                 "var items2 []int32 = items[1:]
                 for index2 := range items2 {
@@ -883,6 +934,15 @@ mod tests {
                 var x *int32 = &v[index2]
                 var index2 int32 = *x
                 *x = add(*x, index2)
+                }",
+            ),
+            (
+                "for (index, items) in v[1..].iter_mut().enumerate() { *items += index as i32; }",
+                "var items2 []int32 = v[1:]
+                for index3 := range items2 {
+                var index2 uint = uint(index3)
+                var items3 *int32 = &items2[index3]
+                *items3 = add(*items3, int32(index2))
                 }",
             ),
         ];

@@ -350,7 +350,9 @@ impl Inference<'_> {
 
     fn ordering(&mut self, line: usize, ty: Inferred) -> Result<(), Error> {
         let (_, compared) = self.unknowns.behind(ty);
+        let is_lent = |ty: &Inferred| self.is_mutable(*ty);
         let refused = match compared {
+            Value::Tuple(parts) if parts.types().iter().any(is_lent) => "&mut",
             Value::Parameter(id) if self.ability(id) < Ability::Ordered => {
                 self.parameters[id.0].name.written()
             }

@@ -41,6 +41,7 @@ impl Holding {
 #[derive(Clone, Copy)]
 pub(super) enum Source {
     Own,
+    BehindPart,
     Behind(LocalId),
     InBoxBehind(LocalId),
 }
@@ -49,14 +50,14 @@ impl Source {
     fn root(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) => Some(local),
-            Source::InBoxBehind(_) | Source::Own => None,
+            Source::InBoxBehind(_) | Source::BehindPart | Source::Own => None,
         }
     }
 
     fn reference(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) | Source::InBoxBehind(local) => Some(local),
-            Source::Own => None,
+            Source::BehindPart | Source::Own => None,
         }
     }
 }
@@ -70,6 +71,11 @@ pub(super) struct Provenance {
 impl Provenance {
     pub(super) const OWN: Self = Provenance {
         source: Source::Own,
+        holding: Holding::InPlace,
+    };
+
+    pub(super) const BEHIND_PART: Self = Provenance {
+        source: Source::BehindPart,
         holding: Holding::InPlace,
     };
 
@@ -501,7 +507,10 @@ impl Inference<'_> {
         value: OpenExpr,
         bound: &[LocalId],
     ) -> Result<OpenExpr, Error> {
-        let mut changeable = self.bound.iter();
+        let mut changeable = self.bound.iter().filter(|binding| {
+            let source = binding.provenance.source;
+            !matches!(source, Source::BehindPart)
+        });
         if !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
         }

@@ -203,6 +203,7 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
         }
         (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived.into()),
         (Type::Parameter(id), _) => context.parameters[id.0].is(derived.into()),
+        (Type::MutableReference(_), _) => return Some("&mut".to_string()),
         (Type::Function { .. } | Type::Object(_) | Type::Iterator(..), _) => false,
         _ => true,
     };

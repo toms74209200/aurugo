@@ -8,8 +8,8 @@ use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_va
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
-    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Fixed, Inside, Kind, LastArm,
-    LocalId, Number, Pattern, Root, StoredField, Tried, Type, Usage,
+    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Fixed, Inside, Inward, Kind,
+    LastArm, LocalId, Number, Pattern, Root, Tried, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -1300,14 +1300,17 @@ pub(super) fn discard(usage: Usage, name: &LocalName) -> Option<go::Statement> {
     }
 }
 
-pub(super) fn part(of: &go::Expr, path: &[StoredField]) -> go::Expr {
+pub(super) fn part(of: &go::Expr, path: &[Inward]) -> go::Expr {
     match (of, path) {
-        (go::Expr::Struct { fields, .. }, [field, path @ ..])
+        (go::Expr::Struct { fields, .. }, [Inward::Field(field), path @ ..])
             if let Some((_, value)) = fields.iter().find(|(name, _)| *name == field.name) =>
         {
             part(value, path)
         }
-        (of, path) => path.iter().fold(of.clone(), member),
+        (of, path) => path.iter().fold(of.clone(), |of, step| match step {
+            Inward::Field(field) => member(of, field),
+            Inward::Behind => go::Expr::Pointee(Box::new(of)),
+        }),
     }
 }
 
@@ -3604,6 +3607,165 @@ mod tests {
             let source = format!(
                 "enum X {{ A(Box<X>), B(u8, Box<u8>) }} fn e(a: &mut X) {{}} fn w(a: &mut u8) {{}}
                 fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_pointer_in_a_pair_then_returns_what_it_points_to() {
+        let cases = [
+            (
+                "for p in v.iter_mut().enumerate() { let (i, x) = p; *x = i as i32; }",
+                "for index := range v {
+                var value uint = uint(index)
+                var value2 *int32 = &v[index]
+                var p Tuple2[uint, *int32] = Tuple2[uint, *int32]{Field0: value, Field1: value2}
+                var i uint = p.Field0
+                var x *int32 = p.Field1
+                *x = int32(i)
+                }",
+            ),
+            (
+                "for p in v.iter_mut().enumerate() { add(p.1); }",
+                "for index := range v {
+                var value uint = uint(index)
+                var value2 *int32 = &v[index]
+                var p Tuple2[uint, *int32] = Tuple2[uint, *int32]{Field0: value, Field1: value2}
+                Add(p.Field1)
+                }",
+            ),
+            (
+                "for p in g.iter_mut().enumerate() { p.1.push(p.1[0]); p.1[0] = 1; }",
+                "for index := range g {
+                var value uint = uint(index)
+                var value2 *[]int32 = &g[index]
+                var p Tuple2[uint, *[]int32] = Tuple2[uint, *[]int32]{Field0: value, Field1: value2}
+                {
+                var value3 *[]int32 = p.Field1
+                *value3 = append(*value3, (*p.Field1)[0])
+                }
+                {
+                var value3 int32 = 1
+                var value4 *[]int32 = p.Field1
+                (*value4)[0] = value3
+                }
+                }",
+            ),
+            (
+                "for p in g.iter_mut().enumerate() { for x in p.1.iter_mut() { *x += 1; } }",
+                "for index := range g {
+                var value uint = uint(index)
+                var value2 *[]int32 = &g[index]
+                var p Tuple2[uint, *[]int32] = Tuple2[uint, *[]int32]{Field0: value, Field1: value2}
+                for index := range *p.Field1 {
+                var x *int32 = &(*p.Field1)[index]
+                *x = add(*x, 1)
+                }
+                }",
+            ),
+            (
+                r#"for (x, y) in v.iter_mut().zip(&w) { println!("{x}{y}"); }"#,
+                r#"for value := range valuesOf(zipIndexed(iterPointers(v), iterSlice(w))) {
+                var x *int32 = value.Field0
+                var y int32 = value.Field1
+                fmt.Printf("%d%d\n", *x, y)
+                }"#,
+            ),
+            (
+                "for p in v.iter_mut().enumerate() { match p { (0, x) => *x = 1, (_, 5) => {} (i, x) => *x = i as i32 } }",
+                "for index := range v {
+                var value uint = uint(index)
+                var value2 *int32 = &v[index]
+                var p Tuple2[uint, *int32] = Tuple2[uint, *int32]{Field0: value, Field1: value2}
+                switch {
+                case p.Field0 == 0:
+                var x *int32 = p.Field1
+                *x = 1
+                case *p.Field1 == 5:
+                default:
+                var i uint = p.Field0
+                var x *int32 = p.Field1
+                *x = int32(i)
+                }
+                }",
+            ),
+            (
+                "for p in v.iter_mut().enumerate() { match p { (i, x) if *x == 3 => *x = i as i32, _ => {} } }",
+                "for index := range v {
+                var value uint = uint(index)
+                var value2 *int32 = &v[index]
+                var p Tuple2[uint, *int32] = Tuple2[uint, *int32]{Field0: value, Field1: value2}
+                switch {
+                case *p.Field1 == 3:
+                var i uint = p.Field0
+                var x *int32 = p.Field1
+                *x = int32(i)
+                default:
+                }
+                }",
+            ),
+            (
+                "for p in o.iter_mut().enumerate() { if let (_, Some(x)) = p { *x += 1; } }",
+                "for index := range o {
+                var value uint = uint(index)
+                var value2 *Option[int32] = &o[index]
+                var p Tuple2[uint, *Option[int32]] = Tuple2[uint, *Option[int32]]{Field0: value, Field1: value2}
+                if p.Field1.some {
+                var x *int32 = &p.Field1.value
+                *x = add(*x, 1)
+                }
+                }",
+            ),
+            (
+                "for (i, o) in o.iter_mut().enumerate() { if let Some(x) = o { *x += 1; } }",
+                "for index := range o {
+                var o2 *Option[int32] = &o[index]
+                if o2.some {
+                var x *int32 = &o2.value
+                *x = add(*x, 1)
+                }
+                }",
+            ),
+            (
+                "for p in v.iter_mut().enumerate() { let mut k = p; let mut c = |q| { k = q; *k.1 += 1; *k.1 }; for q in w.iter_mut().enumerate() { let a = h(*q.1, c(q)); } }",
+                "for index := range v {
+                var value uint = uint(index)
+                var value2 *int32 = &v[index]
+                var p Tuple2[uint, *int32] = Tuple2[uint, *int32]{Field0: value, Field1: value2}
+                var k Tuple2[uint, *int32] = p
+                var c func(Tuple2[uint, *int32]) int32 = func(q Tuple2[uint, *int32]) int32 {
+                k = q
+                {
+                var value3 int32 = 1
+                var value4 *int32 = k.Field1
+                *value4 = add(*value4, value3)
+                }
+                return *k.Field1
+                }
+                for index := range w {
+                var value3 uint = uint(index)
+                var value4 *int32 = &w[index]
+                var q Tuple2[uint, *int32] = Tuple2[uint, *int32]{Field0: value3, Field1: value4}
+                var value6 int32 = *q.Field1
+                var value5 int32 = c(q)
+                var a int32 = H(value6, value5)
+                _ = a
+                }
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn f(mut v: Vec<i32>, mut w: Vec<i32>, mut o: Vec<Option<i32>>, mut g: Vec<Vec<i32>>) {{ {body} }} fn h(a: i32, b: i32) -> i32 {{ a + b }} fn add(x: &mut i32) {{ *x += 1; }} fn g(p: &mut i32) {{}}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

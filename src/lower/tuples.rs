@@ -7,7 +7,7 @@ use crate::lower::messages::without_references;
 use crate::lower::{Lifted, Lowering};
 use crate::names::ExportedName;
 use crate::primitive::{Equality, Logical, Operator, Ordering};
-use crate::program::{Expr, Kind, Storage, StoredField, Type};
+use crate::program::{Expr, Inward, Kind, Storage, StoredField, Type};
 
 pub(super) fn is_read_in_place(source: &Expr<Type>) -> bool {
     match &source.kind {
@@ -35,10 +35,10 @@ fn compared_parts(ty: &Type, sides: [go::Expr; 2]) -> AtLeastOne<[go::Expr; 2]> 
         };
     };
     let compared = |(position, ty): (usize, &Rc<Type>)| {
-        let field = [StoredField {
+        let field = [Inward::Field(StoredField {
             name: ExportedName::unnamed(position),
             storage: Storage::Direct,
-        }];
+        })];
         compared_parts(ty, sides.each_ref().map(|side| part(side, &field)))
     };
     let more = (1..).zip(&parts.more).map(compared);

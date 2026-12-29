@@ -2134,6 +2134,11 @@ mod tests {
                 "&",
             ),
             (
+                "v.iter_mut().enumerate()\n.filter(|p| true).count();",
+                "mutable reference inside",
+                "&",
+            ),
+            (
                 "v.iter_mut()\n.next();",
                 "mutable reference inside",
                 "Option",
@@ -2154,6 +2159,11 @@ mod tests {
                 "Option",
             ),
             (
+                "v.iter_mut().zip(1..)\n.next();",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
                 "v.iter_mut()\n.filter_map(|x| Some(x)).count();",
                 "mutable reference inside",
                 "filter_map",
@@ -2164,9 +2174,24 @@ mod tests {
                 "Vec",
             ),
             (
+                "let a:\nVec<(usize, &mut i32)> = v.iter_mut().enumerate().collect();",
+                "mutable reference inside",
+                "(_, _)",
+            ),
+            (
                 "let mut a =\nVec::new(); for x in &mut v { a.push(x); }",
                 "mutable reference inside",
                 "Vec",
+            ),
+            (
+                "for p in v.iter_mut().enumerate() {\nlet q = Some(p); }",
+                "mutable reference inside",
+                "Some",
+            ),
+            (
+                "for (i, x) in v.iter_mut().enumerate() {\nlet q = (i, x); }",
+                "mutable reference inside",
+                "(..)",
             ),
             ("g.iter_mut()\n.flatten().count();", "iterator over", "&mut"),
             (
@@ -2178,6 +2203,21 @@ mod tests {
             ("for (a, b) in\n&mut m {}", "loop over", "&mut HashMap"),
             ("for x in\n&mut o {}", "loop over", "Option"),
             ("for x in\n&mut e {}", "loop over", "Result"),
+            (
+                "for p in v.iter_mut().enumerate() {\nprintln!(\"{p:?}\"); }",
+                "Debug text of",
+                "&mut",
+            ),
+            (
+                "for p in v.iter_mut().zip(1..) { for q in g[0].iter_mut().zip(1..) {\np < q; } }",
+                "ordering of",
+                "&mut",
+            ),
+            (
+                "for p in v.iter_mut().enumerate() { for q in g[0].iter_mut().enumerate() {\np == q; } }",
+                "equality of",
+                "&mut",
+            ),
         ];
         for (body, construct, name) in cases {
             let source = format!(

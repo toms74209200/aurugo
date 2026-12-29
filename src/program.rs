@@ -388,7 +388,11 @@ impl<P> Type<P> {
     }
 
     pub(crate) fn lends_to_change(&self) -> bool {
-        matches!(self, Type::MutableReference(_))
+        match self {
+            Type::MutableReference(_) => true,
+            Type::Tuple(parts) => parts.iter().any(|part| part.lends_to_change()),
+            _ => false,
+        }
     }
 
     pub(crate) fn inside_of(&self) -> Vec<&Self> {
@@ -1556,14 +1560,20 @@ pub(crate) enum Case<T> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Inward {
+    Field(StoredField),
+    Behind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Binding {
-    pub(crate) path: Vec<StoredField>,
+    pub(crate) path: Vec<Inward>,
     pub(crate) local: LocalId,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Inside<T> {
-    pub(crate) path: Vec<StoredField>,
+    pub(crate) path: Vec<Inward>,
     pub(crate) cases: Box<AtLeastOne<Case<T>>>,
 }
 

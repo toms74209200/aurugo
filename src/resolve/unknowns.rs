@@ -130,7 +130,17 @@ pub(crate) struct Changes {
     pub(crate) captured: Vec<Inferred>,
 }
 
-const KEEPS_WHAT_IT_LENDS: [&str; 7] = ["let", "_", "|..|", "call", "Iterator", "for", "map"];
+const KEEPS_WHAT_IT_LENDS: [&str; 9] = [
+    "let",
+    "_",
+    "|..|",
+    "call",
+    "Iterator",
+    "for",
+    "map",
+    "enumerate",
+    "zip",
+];
 
 impl Changes {
     const NOTHING: Self = Changes {
