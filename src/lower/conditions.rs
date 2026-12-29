@@ -1,4 +1,5 @@
 use crate::at_least_one::AtLeastOne;
+use crate::collections::{self, taking};
 use crate::go;
 use crate::lower::matching::{Introduction, Reading, Test, conjuncts, joined, unread};
 use crate::lower::statements::Destination;
@@ -66,7 +67,10 @@ fn is_answer_of_a_set(condition: &Expr<Type>) -> bool {
     matches!(
         condition.kind,
         Kind::Taking {
-            taking: Taking::Library(_),
+            taking: Taking::Library(collections::Taking::With(
+                taking::With::Added | taking::With::Member,
+                _
+            )),
             ..
         }
     )
@@ -1246,7 +1250,8 @@ mod tests {
             ),
             (
                 "if w.remove(0) { a = 2; }",
-                "if removeElement(&w, 0) {
+                "var value bool = removeElement(&w, 0)
+                if value {
                 a = 2
                 }",
             ),
