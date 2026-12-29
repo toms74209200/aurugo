@@ -12,8 +12,8 @@ use crate::lower::{
 use crate::names::{HelperName, LocalName};
 use crate::primitive::{Arithmetic, Cut, Integer};
 use crate::program::{
-    Access, Change, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root, Step, Storage,
-    StoredField, Taking, Type,
+    Access, Change, ChangedBy, ChangingCall, Expr, Kind, Lent, LocalId, Place, Position, Root,
+    Step, Storage, StoredField, Taking, Type,
 };
 
 enum Evaluated<'a> {
@@ -538,6 +538,11 @@ impl Lowering<'_, '_> {
             arguments: vec![value],
         };
         Lifted { before, value }
+    }
+
+    pub(super) fn is_after_a_new_target(&self, bound: &[LocalId]) -> bool {
+        let mut bound = bound.iter();
+        bound.any(|local| self.locals[local.0].changed_by == ChangedBy::AfterANewTarget)
     }
 
     pub(super) fn with_after<T>(

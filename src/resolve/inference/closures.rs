@@ -247,14 +247,12 @@ impl Inference<'_> {
     }
 
     pub(super) fn opened_before_a_new_target(&self) -> HashSet<LocalId> {
+        let still_open = self.still_open.iter().filter(|opened| {
+            let changes = opened.changes_before..self.changes.len();
+            self.is_changed_in(changes, opened.local)
+        });
         let captured = self.captured.iter().filter(|captured| {
-            let changed = self.changes[captured.changes_inside.clone()].iter();
-            let changed = changed.filter_map(|root| match root {
-                Root::Behind(local) => Some(*local),
-                Root::Itself(_) => None,
-            });
-            let mut changed = changed.flat_map(|local| self.opened_through(local));
-            changed.any(|local| local == captured.copied.of)
+            self.is_changed_in(captured.changes_inside.clone(), captured.copied.of)
         });
         let opened = captured.flat_map(|captured| {
             let may_be_itself = |function: &Identity| {
@@ -262,14 +260,25 @@ impl Inference<'_> {
             };
             let opened = self.opened_through(captured.copied.of);
             opened.filter(move |local| {
-                let through = self.opened_through(*local).nth(1);
-                through.is_some_and(|through| {
-                    let mut replaced = self.replaced_while_used(captured, through, &may_be_itself);
-                    replaced.any(|replaced| replaced.root == Root::Itself(through))
+                self.opened_behind(*local).is_some_and(|reference| {
+                    let mut replaced =
+                        self.replaced_while_used(captured, reference, &may_be_itself);
+                    replaced.any(|replaced| replaced.root == Root::Itself(reference))
                 })
             })
         });
-        opened.collect()
+        let still_open = still_open.map(|opened| opened.local);
+        still_open.chain(opened).collect()
+    }
+
+    fn is_changed_in(&self, changes: Range<usize>, sought: LocalId) -> bool {
+        let changed = self.changes[changes].iter();
+        let changed = changed.filter_map(|root| match root {
+            Root::Behind(local) => Some(*local),
+            Root::Itself(_) => None,
+        });
+        let mut changed = changed.flat_map(|local| self.opened_through(local));
+        changed.any(|local| local == sought)
     }
 
     fn replaced_while_used<'r>(
@@ -829,6 +838,32 @@ mod tests {
             ),
             (
                 "let mut d = { let A(n) = &mut *p.b else { return }; move || *n += 1 }; p = q; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = &mut p.i.0 else { return }; move || *n += 1 }; p = q; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = &mut (*p.i).0 else { return }; move || *n += 1 }; p.i.1 = 1; d();",
+                vec![],
+            ),
+            (
+                "let mut d = { let N(a) = o else { return }; let L(l) = a else { return }; let P(n) = &mut **l else { return }; move || *n += 1 }; o = h; d();",
+                vec![],
+            ),
+            ("if let A(n) = &mut p.i.0 { p = q; *n += 1; }", vec!["n"]),
+            ("if let A(n) = &mut p.i.0 { *n += 1; p = q; }", vec![]),
+            (
+                "if let N(a) = &mut p.i.0 { let P(n) = a else { return }; p = q; *n += 1; }",
+                vec!["a"],
+            ),
+            (
+                "if let A(n) = &mut p.i.0 { loop { *n += 1; p = q; break; } }",
+                vec!["n"],
+            ),
+            (
+                "loop { if let A(n) = &mut p.i.0 { *n += 1; p = q; } break; }",
                 vec![],
             ),
             (
@@ -838,14 +873,13 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "enum I {{ P(u8), Q }} enum E {{ A(u8), N(I), B }} use E::*; use I::*; struct S {{ e: E, b: Box<E>, f: u8 }}
+                "enum I {{ P(u8), L(Box<I>), Q }} enum E {{ A(u8), N(I), B }} use E::*; use I::*; struct S {{ e: E, b: Box<E>, i: Box<(E, u8)>, f: u8 }}
                 fn same<F: FnMut()>(f: F) -> F {{ f }}
                 fn f<'a>(mut o: &'a mut E, h: &'a mut E, mut p: &'a mut S, q: &'a mut S, v: &'a [u8]) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let locals = program.functions[1].locals.iter();
-            let opened =
-                locals.filter(|local| local.changed_by == ChangedBy::ClosuresAfterANewTarget);
+            let opened = locals.filter(|local| local.changed_by == ChangedBy::AfterANewTarget);
             let opened: Vec<&str> = opened.map(|local| local.name.as_str()).collect();
             assert_eq!(opened, expected, "{body}");
         }

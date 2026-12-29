@@ -8,8 +8,8 @@ use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_va
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
-    Arm, Binding, Block, Case, ChangedBy, Constant, Constructed, Ends, Expr, Fixed, Inside, Kind,
-    LastArm, LocalId, Number, Pattern, Root, StoredField, Tried, Type, Usage,
+    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Fixed, Inside, Kind, LastArm,
+    LocalId, Number, Pattern, Root, StoredField, Tried, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -554,10 +554,10 @@ impl Lowering<'_, '_> {
             closing,
         };
         let has_index = |part: &go::Expr| matches!(part, go::Expr::Index { .. });
-        let is_apart = bound
-            .iter()
-            .any(|local| self.locals[local.0].changed_by == ChangedBy::ClosuresAfterANewTarget);
-        if !self.is_opened(bound) || !(is_apart || lifted.value.any(&has_index)) {
+        let locals = lifted.value.locals();
+        let is_of_program = self.names.iter().any(|(_, name)| locals.contains(&name));
+        let is_replaced = is_of_program && self.is_after_a_new_target(bound);
+        if !self.is_opened(bound) || !(is_replaced || lifted.value.any(&has_index)) {
             return (lifted, assertions);
         }
         let lifted = Lifted {
@@ -2507,6 +2507,53 @@ mod tests {
                 d()",
             ),
             (
+                "let mut d = { let E::A(n) = &mut p.i.0 else { return }; move || *n += 1 }; p = q; d();",
+                "var d func()
+                {
+                var value *E = &p.I.Field0
+                asEA, isEA := (*value).(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                *value = asEA
+                }
+                }
+                p = q
+                d()",
+            ),
+            (
+                "let mut d = { let E::A(n) = &mut *p.b else { return }; move || *n += 1 }; p = q; d();",
+                "var d func()
+                {
+                var value *E = p.B
+                asEA, isEA := (*value).(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                *value = asEA
+                }
+                }
+                p = q
+                d()",
+            ),
+            (
+                "if let E::A(n) = &mut p.i.0 { p = q; *n += 1; }",
+                "var value *E = &p.I.Field0
+                asEA, isEA := (*value).(EA)
+                if isEA {
+                var n *uint8 = &asEA.Field0
+                p = q
+                *n = add(*n, 1)
+                *value = asEA
+                }",
+            ),
+            (
                 "if let E::A(n) = o { let mut d = move || *n += 1; d(); } o = h;",
                 "asEA, isEA := (*o).(EA)
                 if isEA {
@@ -2522,8 +2569,8 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "enum E {{ A(u8), V(Vec<u8>), B }}
-                fn f<'a>(mut o: &'a mut E, h: &'a mut E) {{ {body} }} fn g() -> u8 {{ 1 }}"
+                "enum E {{ A(u8), V(Vec<u8>), B }} struct S {{ b: Box<E>, i: Box<(E, u8)> }}
+                fn f<'a>(mut o: &'a mut E, h: &'a mut E, mut p: &'a mut S, q: &'a mut S) {{ {body} }} fn g() -> u8 {{ 1 }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

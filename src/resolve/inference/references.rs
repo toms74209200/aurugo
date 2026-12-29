@@ -39,14 +39,37 @@ impl Holding {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Source {
+    Own,
+    Behind(LocalId),
+    InBoxBehind(LocalId),
+}
+
+impl Source {
+    fn root(self) -> Option<LocalId> {
+        match self {
+            Source::Behind(local) => Some(local),
+            Source::InBoxBehind(_) | Source::Own => None,
+        }
+    }
+
+    fn reference(self) -> Option<LocalId> {
+        match self {
+            Source::Behind(local) | Source::InBoxBehind(local) => Some(local),
+            Source::Own => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Provenance {
-    pub(super) root: Option<LocalId>,
+    source: Source,
     pub(super) holding: Holding,
 }
 
 impl Provenance {
     pub(super) const OWN: Self = Provenance {
-        root: None,
+        source: Source::Own,
         holding: Holding::InPlace,
     };
 
@@ -56,6 +79,14 @@ impl Provenance {
             ..self
         }
     }
+
+    fn in_box(self) -> Self {
+        let source = self.source.reference();
+        Provenance {
+            source: source.map_or(Source::Own, Source::InBoxBehind),
+            holding: Holding::InPlace,
+        }
+    }
 }
 
 pub(super) struct Bound {
@@ -63,6 +94,11 @@ pub(super) struct Bound {
     pub(super) local: LocalId,
     pub(super) reference: Slot,
     pub(super) provenance: Provenance,
+}
+
+pub(super) struct StillOpen {
+    pub(super) local: LocalId,
+    pub(super) changes_before: usize,
 }
 
 pub(super) fn dereference(to: Slot, operand: OpenExpr) -> OpenExpr {
@@ -118,7 +154,7 @@ impl Inference<'_> {
     fn provenance_of_local(&self, local: LocalId) -> Provenance {
         let copied = self.copied.get(&local);
         Provenance {
-            root: Some(local),
+            source: Source::Behind(local),
             holding: copied.map_or(Holding::InPlace, |copied| copied.holding),
         }
     }
@@ -129,12 +165,15 @@ impl Inference<'_> {
         let is_in_map = after_boxes.any(|step| matches!(step, Step::Value { .. }));
         match (place.root, is_in_map) {
             (Root::Behind(local), true) => Provenance {
-                root: Some(local),
+                source: Source::Behind(local),
                 holding: Holding::InMap,
             },
             (Root::Itself(_), true) => Provenance::OWN.held(Holding::InMap),
-            (Root::Behind(local), false) if !place.is_in_box() => self.provenance_of_local(local),
-            (Root::Behind(_) | Root::Itself(_), false) => Provenance::OWN,
+            (Root::Behind(local), false) if place.is_in_box() => {
+                self.provenance_of_local(local).in_box()
+            }
+            (Root::Behind(local), false) => self.provenance_of_local(local),
+            (Root::Itself(_), false) => Provenance::OWN,
         }
     }
 
@@ -148,6 +187,7 @@ impl Inference<'_> {
             Kind::Field { receiver, .. }
             | Kind::Lookup { receiver, .. }
             | Kind::Part { receiver, .. } => self.provenance(receiver),
+            Kind::Unboxed(operand) => self.provenance(operand).in_box(),
             _ => Provenance::OWN,
         }
     }
@@ -475,11 +515,15 @@ impl Inference<'_> {
     }
 
     pub(super) fn opened_through(&self, local: LocalId) -> impl Iterator<Item = LocalId> {
-        std::iter::successors(Some(local), |local| self.copied.get(local)?.root)
+        std::iter::successors(Some(local), |local| self.copied.get(local)?.source.root())
+    }
+
+    pub(super) fn opened_behind(&self, local: LocalId) -> Option<LocalId> {
+        self.copied.get(&local)?.source.reference()
     }
 
     pub(super) fn reassigned(
-        &self,
+        &mut self,
         line: usize,
         place: &OpenPlace,
         value: &OpenExpr,
@@ -498,7 +542,10 @@ impl Inference<'_> {
             opened.any(|through| through == local).then_some(holding)
         });
         let construct = match used {
-            None | Some(Holding::InPlace) => return Ok(()),
+            None | Some(Holding::InPlace) => {
+                self.stays_open(local);
+                return Ok(());
+            }
             Some(Holding::InMap) => {
                 "new reference while a value of a HashMap behind the old one is in use for"
             }
@@ -511,11 +558,30 @@ impl Inference<'_> {
         Err(Error { line, reason })
     }
 
+    fn stays_open(&mut self, reference: LocalId) {
+        let visible = self.visible.iter();
+        let opened = visible.flat_map(|local| self.opened_through(*local));
+        let opened = opened.filter(|local| self.opened_behind(*local) == Some(reference));
+        let opened = opened.map(|local| {
+            let mut loops = self.loops.iter();
+            let changes_before = match loops.any(|enclosing| local < enclosing.outside) {
+                true => 0,
+                false => self.changes.len(),
+            };
+            StillOpen {
+                local,
+                changes_before,
+            }
+        });
+        let opened: Vec<_> = opened.collect();
+        self.still_open.extend(opened);
+    }
+
     pub(super) fn only_read(&self) -> Result<HashSet<Slot>, Error> {
         let bound = self.bound.iter().rev();
         let changed = bound.fold(self.replaced_behind.clone(), |mut changed, bound| {
             if changed.contains(&bound.local) {
-                changed.extend(bound.provenance.root);
+                changed.extend(bound.provenance.source.root());
             }
             changed
         });

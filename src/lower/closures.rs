@@ -47,7 +47,7 @@ impl Lowering<'_, '_> {
         let is_shared = |name: &LocalName| {
             let mut named = self.names.iter().filter(|(_, of)| *of == name);
             named.any(|(local, _)| match self.locals[local.0].changed_by {
-                ChangedBy::Closures | ChangedBy::ClosuresAfterANewTarget => true,
+                ChangedBy::Closures | ChangedBy::AfterANewTarget => true,
                 ChangedBy::Nothing | ChangedBy::Statements => false,
             })
         };
