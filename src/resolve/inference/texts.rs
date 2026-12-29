@@ -2,7 +2,7 @@ use crate::at_least_one::AtLeastOne;
 use crate::collections::{Called, Reading, reading};
 use crate::error::{Error, Reason};
 use crate::primitive::Integer;
-use crate::program::{Change, Effect, Expr, Kind, Statement, Taking, Walk};
+use crate::program::{Change, Expr, Kind, Statement, Taking, Walk};
 use crate::resolve::from_end::FromEnd;
 use crate::resolve::inference::methods::shown;
 use crate::resolve::inference::references::OpenKind;
@@ -232,7 +232,7 @@ impl Inference<'_> {
         let character = Inferred::Value(Value::Char);
         let bool = Some(Inferred::Value(Value::Bool));
         let slots = self.unknowns.function(line, vec![character], bool);
-        let function = Inferred::Value(Value::Function(slots, Effect::Nothing));
+        let function = Inferred::Value(Value::Function(slots));
         let argument = self.value_or_function(source, slots)?;
         let is_mutable = self.is_mutable(argument.ty);
         let (sought, kind) = match self.unknowns.behind(argument.ty) {

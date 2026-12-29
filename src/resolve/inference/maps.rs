@@ -1,5 +1,5 @@
 use crate::error::{Error, Reason};
-use crate::program::{Access, Block, Closure, Effect, Expr, Kind, Lent, Place, Root, Step};
+use crate::program::{Access, Block, Closure, Expr, Kind, Lent, Place, Root, Step};
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::references::{Holding, last_values};
 use crate::resolve::inference::unsettled::Unsettled;
@@ -86,14 +86,14 @@ impl Inference<'_> {
                             inference
                                 .unknowns
                                 .function(function.line, Vec::new(), Some(ty));
-                        let expected = Inferred::Value(Value::Function(slots, Effect::Nothing));
+                        let expected = Inferred::Value(Value::Function(slots));
                         Access::OrInsertedBy(inference.typed(function, expected)?)
                     }
                     (Lending::Entry, [], "or_default", []) => {
                         let slots = inference.unknowns.function(line, Vec::new(), Some(ty));
                         let default = inference.default(line, ty);
                         Access::OrInsertedBy(Expr {
-                            ty: Inferred::Value(Value::Function(slots, Effect::Nothing)),
+                            ty: Inferred::Value(Value::Function(slots)),
                             kind: Kind::Closure(Closure {
                                 copies: Vec::new(),
                                 parameters: Vec::new(),

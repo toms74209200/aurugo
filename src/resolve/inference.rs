@@ -1349,10 +1349,9 @@ impl<'a> Inference<'a> {
             [(many, _), (few @ 1.., _)] if few < many => {
                 types.map(|ty| self.unknowns.sized_behind(ty)).into()
             }
-            [
-                (_, Value::Function(found, _)),
-                (_, Value::Function(expected, _)),
-            ] if found.result.is_some() != expected.result.is_some() => {
+            [(_, Value::Function(found)), (_, Value::Function(expected))]
+                if found.result.is_some() != expected.result.is_some() =>
+            {
                 let construct = "result other than expected of a referenced";
                 let name = "closure".to_string();
                 let reason = Reason::Meaning { construct, name };

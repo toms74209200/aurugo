@@ -1,7 +1,7 @@
 use crate::error::{Error, Reason};
 use crate::library::Constructor;
 use crate::primitive::Derived;
-use crate::program::{Effect, Extraction, ExtractionWith, Kind, Side};
+use crate::program::{Extraction, ExtractionWith, Kind, Side};
 use crate::resolve::inference::methods::Returned;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Origin, Slot, Unknown, Value};
@@ -17,7 +17,7 @@ impl<'a> Inference<'a> {
         let parameters = parameter.into_iter().collect();
         let result = Some(Inferred::Value(result));
         let slots = self.unknowns.function(function.line, parameters, result);
-        let expected = Inferred::Value(Value::Function(slots, Effect::Nothing));
+        let expected = Inferred::Value(Value::Function(slots));
         Ok(Kind::ExtractedWith {
             extraction,
             receiver,

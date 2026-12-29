@@ -14,7 +14,9 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::names::Namespace;
-use crate::resolve::unknowns::{FunctionSlots, Identity, Inferred, Origin, Unknown, Value};
+use crate::resolve::unknowns::{
+    Changes, FunctionSlots, Identity, Inferred, Origin, Unknown, Value,
+};
 use crate::syntax::{self, Capturing};
 
 #[derive(Clone, Copy)]
@@ -117,7 +119,10 @@ impl Inference<'_> {
     }
 
     fn with_its_own_state(&self, value: Value) -> Option<Identity> {
-        let Value::Function(slots, Effect::OnlyItself) = value else {
+        let Value::Function(slots) = value else {
+            return None;
+        };
+        let Effect::OnlyItself = self.unknowns.effect(slots.identity) else {
             return None;
         };
         let closure = self.unknowns.last_identity(slots.identity);
@@ -148,7 +153,7 @@ impl Inference<'_> {
         };
         let open = |slot| Inferred::Value(Value::Open(slot));
         let slots = match self.unknowns.behind(callee.ty).1 {
-            Value::Function(slots, _) => slots,
+            Value::Function(slots) => slots,
             Value::Open(_) => return unsupported("call of a value without a known type"),
             Value::Box(_) => return unsupported("call of a Box"),
             _ => {
@@ -232,7 +237,7 @@ impl Inference<'_> {
         let found = self.unknowns.found(self.locals[id.0].1);
         let called = self.unknowns.expected_function(expected);
         let called = called.filter(|expected| {
-            matches!(found, Inferred::Value(Value::Function(slots, _))
+            matches!(found, Inferred::Value(Value::Function(slots))
                 if slots.result.is_some() != expected.result.is_some())
         });
         let Some(called) = called else {
@@ -347,12 +352,8 @@ impl Inference<'_> {
             if !held.insert(function) {
                 return held;
             }
-            let captured = self.captured.iter();
-            let captured = captured
-                .filter(|captured| self.unknowns.last_identity(captured.closure) == function);
-            captured.fold(held, |held, captured| {
-                self.held_by(self.locals[captured.copied.of.0].1, held)
-            })
+            let captured = self.unknowns.captured_by(function).iter();
+            captured.fold(held, |held, ty| self.held_by(*ty, held))
         })
     }
 
@@ -491,15 +492,18 @@ impl Inference<'_> {
                 (changed, behind)
             }
         };
-        let inside = captured.iter();
-        let inside = inside.map(|local| self.unknowns.effect(self.locals[local.0].1));
-        let direct = match (others.is_empty(), itself.is_empty()) {
+        let types_of_captured = captured.iter().map(|local| self.locals[local.0].1);
+        let effect = match (others.is_empty(), itself.is_empty()) {
             (false, _) => Effect::Outside,
             (true, false) => Effect::OnlyItself,
             (true, true) => Effect::Nothing,
         };
-        let effect = inside.fold(direct, Effect::max);
+        let changes = Changes {
+            effect,
+            captured: types_of_captured.collect(),
+        };
         let slots = self.unknowns.function(line, types, due.value());
+        self.unknowns.changes(slots.identity, changes);
         let copies = captured.into_iter().map(|of| {
             let to = LocalId(self.locals.len());
             let (name, ty) = self.locals[of.0].clone();
@@ -536,7 +540,7 @@ impl Inference<'_> {
             }
             .into(),
         };
-        let ty = Inferred::Value(Value::Function(slots, effect));
+        let ty = Inferred::Value(Value::Function(slots));
         Ok((ty, closure))
     }
 }
@@ -545,7 +549,7 @@ impl Inference<'_> {
 mod tests {
     use crate::error::{Error, Reason};
     use crate::parse::parse;
-    use crate::program::{ChangedBy, Usage};
+    use crate::program::{ChangedBy, Effect, Type, Usage};
     use crate::resolve::resolve;
 
     #[test]
@@ -1113,5 +1117,63 @@ mod tests {
             ("h", ChangedBy::Nothing),
         ];
         assert_eq!(locals.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn when_resolve_with_closure_given_back_then_returns_what_it_changes() {
+        let cases = [
+            ("let d = same(|| 1);", Effect::Nothing),
+            ("let d = same(|| n);", Effect::Nothing),
+            ("let d = same(move || { n += 1; n });", Effect::OnlyItself),
+            ("let d = same(|| { n += 1; n });", Effect::Outside),
+            ("let d = same(same(|| { n += 1; n }));", Effect::Outside),
+            ("let d = lent(&|| { n += 1; n });", Effect::Outside),
+            ("let d = S.given(|| { n += 1; n });", Effect::Outside),
+            (
+                "let d; let e = || { n += 1; n }; d = same(e);",
+                Effect::Outside,
+            ),
+            (
+                "let mut e = same(|| { n += 1; n }); let d = || e();",
+                Effect::Outside,
+            ),
+            (
+                "let mut e = same(|| { n += 1; n }); let d = same(|| e());",
+                Effect::Outside,
+            ),
+            (
+                "let mut e = same(move || { n += 1; n }); let d = same(move || e());",
+                Effect::OnlyItself,
+            ),
+            (
+                "let e = with(|a| { n += a; n }); let d = v.iter().map(e);",
+                Effect::Outside,
+            ),
+            (
+                "let e = with(|a| a + 1); let d = v.iter().map(e);",
+                Effect::Nothing,
+            ),
+            (
+                "let mut e = v.iter().map(with(|a| { n += a; n })); let d = same(|| e.next().unwrap());",
+                Effect::Outside,
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct S; impl S {{ fn given<F: FnMut() -> u8>(&self, f: F) -> F {{ f }} }}
+                fn same<F: FnMut() -> u8>(f: F) -> F {{ f }} fn lent<F: FnMut() -> u8>(f: &F) -> &F {{ f }}
+                fn with<F: FnMut(&u8) -> u8>(f: F) -> F {{ f }}
+                fn f(mut n: u8, v: &[u8]) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let mut locals = program.functions.last().unwrap().locals.iter();
+            let found = locals.rfind(|local| local.name == "d").unwrap();
+            let behind = match &found.ty {
+                Type::Reference(behind) => behind,
+                ty => ty,
+            };
+            let is_expected = matches!(behind, Type::Function { effect, .. } | Type::Iterator(_, effect) if *effect == expected);
+            assert!(is_expected, "{body} {behind:?}");
+        }
     }
 }

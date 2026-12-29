@@ -7,7 +7,7 @@ use crate::method::Method;
 use crate::primitive::{Derived, Extreme, Limit, RangeKind};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, ConsumerAlone, ConsumerWith, ConsumerWithTwo, Counted,
-    Effect, Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
+    Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
 use crate::resolve::at_end::{Asks, AtEnd, Passed};
 use crate::resolve::from_end::{Follows, FromEnd, Order};
@@ -764,7 +764,7 @@ impl Inference<'_> {
         (parameters, result): (Vec<Inferred>, Option<Inferred>),
     ) -> Result<OpenExpr, Error> {
         let slots = self.unknowns.function(line, parameters, result);
-        let expected = Value::Function(slots, Effect::Nothing);
+        let expected = Value::Function(slots);
         self.typed(source, Inferred::Value(expected))
     }
 
