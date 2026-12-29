@@ -730,6 +730,7 @@ mod tests {
         let found = resolve(&parse(0, source).unwrap().items.into());
         assert_eq!(found.err(), None);
     }
+
     #[test]
     fn when_resolve_with_locals_and_closures_then_returns_what_changes_each() {
         let source = "fn f(a: u8, mut b: u8, mut c: u8, mut d: u8, e: &mut u8) {
