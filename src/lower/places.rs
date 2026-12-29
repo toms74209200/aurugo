@@ -819,7 +819,7 @@ impl Lowering<'_, '_> {
         };
         reached.before.extend(key.before);
         let key = key.value;
-        let modified = self.modified(&reached.read(), (of, &key), modified_by);
+        let modified = self.modified(&reached.read(), &key, modified_by);
         reached.before.extend(modified);
         reached.before.extend(before_origin);
         if let Some(unread) = unread {
@@ -849,11 +849,11 @@ impl Lowering<'_, '_> {
     fn modified(
         &mut self,
         map: &go::Expr,
-        (of, key): (&Type, &go::Expr),
+        key: &go::Expr,
         by: impl IntoIterator<Item = Lifted>,
     ) -> Vec<go::Statement> {
         let by = by.into_iter().flat_map(|Lifted { before, value }| {
-            let arguments = vec![map.clone(), self.generic(of, key.clone()), value];
+            let arguments = vec![map.clone(), key.clone(), value];
             let callee = self.helper(HelperName::ModifyValue, None);
             let modified = go::Statement::Call { callee, arguments };
             before.into_iter().chain([modified])
@@ -885,7 +885,7 @@ impl Lowering<'_, '_> {
         };
         let more = more.into_iter().map(|read| read.lifted);
         let by = [first].into_iter().chain(more);
-        let modified = self.modified(&go::Expr::from(&opened.target), (of, &key), by);
+        let modified = self.modified(&go::Expr::from(&opened.target), &key, by);
         (reached.before, opened, modified)
     }
 
