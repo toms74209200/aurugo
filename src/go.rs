@@ -592,6 +592,7 @@ pub(crate) enum Callee {
     Backward,
     Contains,
     ConcatSlices,
+    ConcatChars,
     Strings(StringsFunction),
     Math(MathFunction),
     Unicode(UnicodeFunction),
@@ -1860,8 +1861,19 @@ impl Display for UnicodeFunction {
     }
 }
 
+#[derive(PartialEq)]
+enum Reading {
+    InFunction,
+    BehindPointer,
+    OfArguments,
+}
+
 impl Callee {
     fn is_function(&self) -> bool {
+        self.reading() == Reading::InFunction
+    }
+
+    fn reading(&self) -> Reading {
         match self {
             Callee::Main
             | Callee::Item(_)
@@ -1882,9 +1894,14 @@ impl Callee {
                 | StringsFunction::TrimRightFunc,
             )
             | Callee::Sprint
-            | Callee::Derived { .. } => true,
+            | Callee::Derived { .. } => Reading::InFunction,
+            Callee::LenOfMap
+            | Callee::Backward
+            | Callee::Contains
+            | Callee::ConcatSlices
+            | Callee::ConcatChars
+            | Callee::Strings(StringsFunction::Join) => Reading::BehindPointer,
             Callee::Len
-            | Callee::LenOfMap
             | Callee::Extreme(_)
             | Callee::Compare
             | Callee::Bits(..)
@@ -1895,12 +1912,8 @@ impl Callee {
             | Callee::NewBox
             | Callee::New
             | Callee::Make(_)
-            | Callee::Backward
-            | Callee::Contains
-            | Callee::ConcatSlices
             | Callee::Strings(
-                StringsFunction::Join
-                | StringsFunction::TrimSpace
+                StringsFunction::TrimSpace
                 | StringsFunction::Map
                 | StringsFunction::Contains
                 | StringsFunction::ContainsAny
@@ -1918,7 +1931,7 @@ impl Callee {
                 | StringsFunction::ReplaceAll
                 | StringsFunction::Fields
                 | StringsFunction::Split,
-            ) => false,
+            ) => Reading::OfArguments,
         }
     }
 }
@@ -1963,6 +1976,7 @@ impl Callee {
             Callee::Backward => write!(f, "{}.Backward", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
             Callee::ConcatSlices => write!(f, "{}.Concat", Package::Slices),
+            Callee::ConcatChars => write!(f, "{}", Type::String),
             Callee::Strings(function) => {
                 let name = match function {
                     StringsFunction::Join => "Join",
@@ -6008,11 +6022,15 @@ impl Expr {
     }
 
     pub(crate) fn calls(&self) -> bool {
-        self.any(&|part| match part {
+        self.any(&Expr::is_call)
+    }
+
+    fn is_call(&self) -> bool {
+        match self {
             Expr::Call { callee, .. } => callee.is_function(),
             Expr::Formatted(_) => true,
             _ => false,
-        })
+        }
     }
 
     pub(crate) fn runs_before_indexes(&self) -> bool {
@@ -6265,9 +6283,46 @@ impl Expr {
     pub(crate) fn stays_same(&self, may_change: &impl Fn(&LocalName) -> bool) -> bool {
         !self.any(&|part| match part {
             Expr::Local(name) => may_change(name),
-            Expr::Field { .. } => false,
-            part => !part.is_of_constants(),
+            part => part.reads_behind_a_pointer(),
         })
+    }
+
+    fn reads_behind_a_pointer(&self) -> bool {
+        match self {
+            Expr::Pointee(_) | Expr::Unboxed(_) | Expr::Index { .. } | Expr::Rest { .. } => true,
+            Expr::Call { callee, .. } => callee.reading() == Reading::BehindPointer,
+            Expr::Bool(_)
+            | Expr::Integer { .. }
+            | Expr::Named(_)
+            | Expr::Float(_)
+            | Expr::Character(_)
+            | Expr::Byte(_)
+            | Expr::Text(_)
+            | Expr::Local(_)
+            | Expr::Constant(_)
+            | Expr::Not(_)
+            | Expr::Binary { .. }
+            | Expr::Joined { .. }
+            | Expr::Concatenated { .. }
+            | Expr::OfFloats { .. }
+            | Expr::Division { .. }
+            | Expr::Bitwise { .. }
+            | Expr::Shifted { .. }
+            | Expr::Position(_)
+            | Expr::Complement(_)
+            | Expr::Negative(_)
+            | Expr::Struct { .. }
+            | Expr::Field { .. }
+            | Expr::Pointer(_)
+            | Expr::Literal { .. }
+            | Expr::Function { .. }
+            | Expr::Formatted(_)
+            | Expr::DebugFormat(_)
+            | Expr::Item(_)
+            | Expr::Unicode(_)
+            | Expr::Helper(_)
+            | Expr::Closure(_) => false,
+        }
     }
 
     fn is_of_constants(&self) -> bool {
@@ -9248,6 +9303,83 @@ func F() {
                 precision: None,
             }));
             assert_eq!(format.locals(), expected);
+        }
+    }
+
+    #[test]
+    fn when_reads_behind_a_pointer_with_expressions_then_returns_whether_a_pointer_may_lead_to_it()
+    {
+        let read = || Box::new(Expr::Local(Scope::default().introduce("a")));
+        let call = |callee| Expr::Call {
+            callee,
+            arguments: vec![*read()],
+        };
+        let conversion = |ty| call(Callee::Conversion(ty));
+        let cases = [
+            (Expr::Pointee(read()), true),
+            (Expr::Unboxed(read()), true),
+            (
+                Expr::Index {
+                    receiver: read(),
+                    index: read(),
+                },
+                true,
+            ),
+            (
+                Expr::Rest {
+                    receiver: read(),
+                    start: read(),
+                },
+                true,
+            ),
+            (call(Callee::LenOfMap), true),
+            (call(Callee::Backward), true),
+            (call(Callee::Contains), true),
+            (call(Callee::ConcatSlices), true),
+            (call(Callee::ConcatChars), true),
+            (call(Callee::Strings(StringsFunction::Join)), true),
+            (*read(), false),
+            (Expr::Not(Expr::Pointee(read()).into()), false),
+            (Expr::Pointer(read()), false),
+            (call(Callee::Len), false),
+            (call(Callee::Strings(StringsFunction::TrimSpace)), false),
+            (conversion(Type::String), false),
+            (call(Callee::Item(ExportedName::from("F").into())), false),
+            (
+                Expr::Field {
+                    receiver: read(),
+                    field: Member::Exported(ExportedName::from("b")),
+                },
+                false,
+            ),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(expr.reads_behind_a_pointer(), expected, "{expr:?}");
+        }
+    }
+
+    #[test]
+    fn when_stays_same_with_reads_then_returns_false_for_what_may_change() {
+        let mut scope = Scope::default();
+        let [stays, changes] = ["a", "b"].map(|name| scope.introduce(name));
+        let field = |receiver| Expr::Field {
+            receiver: Box::new(receiver),
+            field: Member::Exported(ExportedName::from("c")),
+        };
+        let cases = [
+            (Expr::Bool(true), true),
+            (Expr::Local(stays.clone()), true),
+            (Expr::Local(changes.clone()), false),
+            (field(Expr::Local(stays.clone())), true),
+            (field(Expr::Local(changes.clone())), false),
+            (
+                field(Expr::Pointee(Box::new(Expr::Local(stays.clone())))),
+                false,
+            ),
+        ];
+        for (expr, expected) in cases {
+            let found = expr.stays_same(&|name| *name == changes);
+            assert_eq!(found, expected, "{expr}");
         }
     }
 
