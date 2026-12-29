@@ -168,7 +168,7 @@ impl Inference<'_> {
         }
     }
 
-    fn each_part(
+    pub(super) fn each_part(
         &mut self,
         line: usize,
         (item, asking): (Inferred, Asking),

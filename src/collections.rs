@@ -37,6 +37,7 @@ pub(crate) mod reading {
         ConcatTexts,
         ConcatSlices,
         ConcatChars,
+        Members,
         OfText(texts::Alone),
     }
 
@@ -81,6 +82,9 @@ pub(crate) mod changing {
         Append,
         Retain,
         RetainEntries,
+        CopyEntries,
+        InsertEntries,
+        InsertMembers,
         RetainMembers,
     }
 

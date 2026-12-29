@@ -587,6 +587,7 @@ pub(crate) enum Callee {
     Append,
     AppendAll,
     Delete,
+    CopyEntries,
     Repeat,
     Reverse,
     Backward,
@@ -1883,6 +1884,7 @@ impl Callee {
             | Callee::Append
             | Callee::AppendAll
             | Callee::Delete
+            | Callee::CopyEntries
             | Callee::Repeat
             | Callee::Reverse
             | Callee::Strings(
@@ -1971,6 +1973,7 @@ impl Callee {
             }
             Callee::Append | Callee::AppendAll => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
+            Callee::CopyEntries => write!(f, "{}.Copy", Package::Maps),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
             Callee::Backward => write!(f, "{}.Backward", Package::Slices),
@@ -3468,6 +3471,22 @@ func (it *splitIter) Next() Option[string] {
 	_, found := members[member]
 	members[member] = struct{}{}
 	return !found
+}"#,
+            ),
+            HelperName::InsertEntries => (
+                "adds each pair of a key with its value. The last value of a key stays.",
+                r#"[K comparable, V any](values map[K]V, it Iterator[Tuple2[K, V]]) {
+	for next := it.Next(); next.some; next = it.Next() {
+		values[next.value.Field0] = next.value.Field1
+	}
+}"#,
+            ),
+            HelperName::InsertMembers => (
+                "adds each member to a set.",
+                r#"[T comparable](members map[T]struct{}, it Iterator[T]) {
+	for next := it.Next(); next.some; next = it.Next() {
+		members[next.value] = struct{}{}
+	}
 }"#,
             ),
             HelperName::RemoveMember => (
@@ -4987,6 +5006,22 @@ func (it reversedIter[T]) NextBack() Option[T] {
 		text.WriteString(string(next.value))
 	}
 	return text.String()
+}"#,
+            ),
+            HelperName::CollectMap => (
+                "returns a map of the pairs that are left. The last value of a key stays.",
+                r#"[K comparable, V any](it Iterator[Tuple2[K, V]]) map[K]V {
+	values := map[K]V{}
+	insertEntries(values, it)
+	return values
+}"#,
+            ),
+            HelperName::CollectSet => (
+                "returns a set of the values that are left.",
+                r#"[T comparable](it Iterator[T]) map[T]struct{} {
+	members := map[T]struct{}{}
+	insertMembers(members, it)
+	return members
 }"#,
             ),
             HelperName::ExhaustIter => (
@@ -8495,6 +8530,8 @@ func F() {
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
             (HelperName::InsertMember, "insertMember"),
+            (HelperName::InsertEntries, "insertEntries"),
+            (HelperName::InsertMembers, "insertMembers"),
             (HelperName::RemoveMember, "removeMember"),
             (HelperName::UnwrapOption, "unwrapOption"),
             (HelperName::UnwrapResult, "unwrapResult"),
@@ -8623,6 +8660,8 @@ func F() {
             (HelperName::ProductFloats, "productFloats"),
             (HelperName::CollectIter, "collectIter"),
             (HelperName::CollectText, "collectText"),
+            (HelperName::CollectMap, "collectMap"),
+            (HelperName::CollectSet, "collectSet"),
             (HelperName::ExhaustIter, "exhaustIter"),
             (HelperName::UntilNone, "untilNone"),
             (HelperName::UntilErr, "untilErr"),
@@ -9760,6 +9799,7 @@ func F() {
             (Expr::Bool(true), "true"),
             (called(Callee::Len), "len(elementAt(a, b))"),
             (called(Callee::NewBox), "NewBox(elementAt(a, b))"),
+            (called(Callee::CopyEntries), "maps.Copy(a[b])"),
             (
                 called(Callee::Item(ExportedName::from("f").into())),
                 "F(a[b])",

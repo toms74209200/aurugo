@@ -177,7 +177,14 @@ mod tests {
                 "R.zip(v).filter(|x| true)\n.map(|x| 'a').collect::<String>();",
                 Some("collect"),
             ),
+            ("R.zip(v)\n.collect::<HashMap<_, _>>();", Some("collect")),
+            ("R.zip(v)\n.collect::<HashSet<_>>();", Some("collect")),
+            (
+                "R.zip(v).map(|x| Some(x)).collect::<Option<HashSet<_>>>();",
+                None,
+            ),
             ("w.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
+            ("s.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
             ("t.extend(\nR.zip(v).map(|x| 'a'));", Some("extend")),
             (
                 "t.extend(\nR.zip(v).filter(|x| true).map(|x| 'a'));",
@@ -206,8 +213,9 @@ mod tests {
             ("R.zip(v).position(|x| true);", None),
         ] {
             let chain = chain.replace('R', "(a..)");
-            let source =
-                format!("fn f(a: u8, v: &[u8], w: &mut Vec<u8>, t: &mut String) {{ {chain} }}");
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; fn f(a: u8, v: &[u8], w: &mut Vec<u8>, t: &mut String, s: &mut HashSet<u8>) {{ {chain} }}"
+            );
             let expected = name.map(|name| {
                 let (construct, name) = (asked_less, name.to_string());
                 let reason = Reason::Meaning { construct, name };

@@ -636,7 +636,11 @@ impl Inference<'_> {
         Ok(())
     }
 
-    fn kept_in_text(&mut self, (line, name): (usize, &str), asking: &Asking) -> Result<(), Error> {
+    pub(super) fn kept_at_once(
+        &mut self,
+        (line, name): (usize, &str),
+        asking: &Asking,
+    ) -> Result<(), Error> {
         ending((line, name), asking)?;
         self.asked_less((line, name), &asking.unending);
         Ok(())
@@ -1122,7 +1126,7 @@ impl Inference<'_> {
         self.without(right.for_skipped, on_the_right)
     }
 
-    fn pair(&mut self, line: usize, [first, second]: [Inferred; 2]) -> Inferred {
+    pub(super) fn pair(&mut self, line: usize, [first, second]: [Inferred; 2]) -> Inferred {
         let parts = AtLeastOne {
             first: Some(first),
             more: vec![Some(second)],
@@ -1131,12 +1135,20 @@ impl Inference<'_> {
     }
 
     fn iterated(&mut self, by: &syntax::Name, source: &syntax::Expr) -> Result<Asked, Error> {
-        let line = source.line;
         let items = self.source(source)?;
+        self.each_of((source.line, &by.text), items, Asks::InSteps)
+    }
+
+    pub(super) fn each_of(
+        &mut self,
+        (line, by): (usize, &str),
+        items: OpenExpr,
+        asks: Asks,
+    ) -> Result<Asked, Error> {
         if let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) {
             let layers = self.unknowns.steps(items.ty).layers;
             let unasked = self.unasked(&layers, running);
-            let asking = unasked.by((line, &by.text), Asks::InSteps)?;
+            let asking = unasked.by((line, by), asks)?;
             return Ok(Asked {
                 iterator: self.behind(items.into()),
                 item,
@@ -1147,7 +1159,7 @@ impl Inference<'_> {
             in_turn,
             item,
             asking,
-        } = self.given_in_turn((line, &by.text), items.ty)?;
+        } = self.given_in_turn((line, by), items.ty)?;
         if let InTurn::Option = in_turn {
             let construct = "iterator over";
             let name = "Option".to_string();
@@ -1179,7 +1191,7 @@ impl Inference<'_> {
             asking,
         } = self.iterated(by, source)?;
         let asking = asked_by(asking, (line, &by.text), Asks::AtOnce)?;
-        self.kept_in_text((line, &by.text), &asking)?;
+        self.kept_at_once((line, &by.text), &asking)?;
         let item = Inferred::Value(Value::Open(item));
         self.asked(Postponed::PartOfText { line, item })?;
         let kind = Kind::Consumed {
@@ -1301,14 +1313,34 @@ impl Inference<'_> {
                 let asks = self.asks_for_text(line, item)?;
                 if let Gathering::Chain(unasked) = by {
                     let asking = unasked.by((line, name), asks)?;
-                    self.kept_in_text((line, name), &asking)?;
+                    self.kept_at_once((line, name), &asking)?;
                 }
                 Ok(())
+            }
+            (Inferred::Value(Value::HashMap(key, value)), by) => {
+                self.gathered_at_once((line, name), by)?;
+                let entry = [key, value].map(|slot| Inferred::Value(Value::Open(slot)));
+                let entry = self.pair(line, entry);
+                self.same(line, item, entry)
+            }
+            (Inferred::Value(Value::HashSet(member)), by) => {
+                self.gathered_at_once((line, name), by)?;
+                self.same(line, item, Inferred::Value(Value::Open(member)))
             }
             (unit @ Inferred::Value(Value::Unit), Gathering::UntilStopped) => {
                 self.same(line, item, unit)
             }
             (into, _) => Err(not_into(line, into)),
+        }
+    }
+
+    fn gathered_at_once(&mut self, by: (usize, &str), gathering: Gathering) -> Result<(), Error> {
+        match gathering {
+            Gathering::Chain(unasked) => {
+                let asking = unasked.by(by, Asks::AtOnce)?;
+                self.kept_at_once(by, &asking)
+            }
+            Gathering::UntilStopped => Ok(()),
         }
     }
 }
@@ -1324,8 +1356,6 @@ fn passed(count: &OpenExpr) -> Passed {
 
 fn not_into(line: usize, into: Inferred) -> Error {
     let name = match into {
-        Inferred::Value(Value::HashMap(..)) => "HashMap",
-        Inferred::Value(Value::HashSet(_)) => "HashSet",
         Inferred::Value(Value::Box(_)) => "Box",
         Inferred::Value(Value::Unit) => "()",
         _ => {
@@ -2004,21 +2034,6 @@ mod tests {
             ("let a: u8 = v.iter().map(|a| 1.0)\n.product();", "", ""),
             ("let a: f64 = v.iter().map(|a| 1.0)\n.collect();", "", ""),
             (
-                "let a: Option<HashMap<u8, u8>> = v.iter().map(|a| Some((1, 2)))\n.collect();",
-                "collect into",
-                "HashMap",
-            ),
-            (
-                "let a: HashMap<_, _> = v.iter().map(|a| (1, 2))\n.collect();",
-                "collect into",
-                "HashMap",
-            ),
-            (
-                "let a: HashSet<_> = v.into_iter()\n.collect();",
-                "collect into",
-                "HashSet",
-            ),
-            (
                 "let a: Box<Vec<u8>> = v.into_iter()\n.collect();",
                 "collect into",
                 "Box",
@@ -2057,6 +2072,133 @@ mod tests {
             };
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_collect_into_a_map_or_set_then_returns_the_type_of_its_entries() {
+        let cases = [
+            ("v.iter().copied().collect::<HashSet<_>>()", "HashSet<u8>"),
+            ("v.iter().collect()", "HashSet<&'a u8>"),
+            ("t.iter().copied().collect()", "HashSet<&'a str>"),
+            (
+                "t.iter().map(|x| *x).collect::<HashSet<_>>()",
+                "HashSet<&'a str>",
+            ),
+            ("vec![1, 2].into_iter().collect()", "HashSet<u64>"),
+            ("v.iter().map(|x| (x, 1)).collect()", "HashMap<&'a u8, u64>"),
+            (
+                "v.iter().map(|x| (*x, Vec::new())).collect::<HashMap<_, _>>()",
+                "HashMap<u8, Vec<char>>",
+            ),
+            (
+                "v.iter().copied().zip(t.iter().copied()).collect()",
+                "HashMap<u8, &'a str>",
+            ),
+            (
+                "v.iter().map(|x| Some((*x, true))).collect()",
+                "Option<HashMap<u8, bool>>",
+            ),
+            (
+                "v.iter().map(|x| if *x > 1 { Ok(*x) } else { Err(\"a\") }).collect::<Result<HashSet<_>, _>>()",
+                "Result<HashSet<u8>, &'a str>",
+            ),
+            (
+                "{ let c = v.iter().map(|x| (1, *x)).collect(); r(&c); c }",
+                "HashMap<u64, u8>",
+            ),
+        ];
+        for (value, ty) in cases {
+            for (written, is_resolved) in [(ty, true), ("Vec<HashSet<i8>>", false)] {
+                let source = format!(
+                    "use std::collections::{{HashMap, HashSet}}; fn r(m: &HashMap<u64, u8>) {{}}
+                    fn f<'a>(v: &'a [u8], t: &'a [&'a str]) -> {written} {{ {value} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(
+                    program.is_ok(),
+                    is_resolved,
+                    "{value} as {written}: {program:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_collect_into_a_map_or_set_then_returns_its_line_for_what_rust_refuses() {
+        let key = "key of a HashMap or HashSet";
+        let cases = [
+            ("v.iter()\n.collect::<HashMap<_, _>>().len();", "", ""),
+            (
+                "v.iter().map(|x| (x, 1, 2))\n.collect::<HashMap<_, _>>().len();",
+                "",
+                "",
+            ),
+            ("let a: HashSet<u8> = v.iter()\n.collect();", "", ""),
+            (
+                "let a: HashMap<u8, u8> = v.iter().map(|x| (*x, true))\n.collect();",
+                "",
+                "",
+            ),
+            (
+                "v.iter().map(|x| vec![x])\n.collect::<HashSet<_>>().len();",
+                key,
+                "Vec",
+            ),
+            (
+                "v.iter().map(|x| (vec![x], 1))\n.collect::<HashMap<_, _>>().len();",
+                key,
+                "Vec",
+            ),
+        ];
+        for (body, construct, name) in cases {
+            let source =
+                format!("use std::collections::{{HashMap, HashSet}}; fn f(v: &[u8]) {{ {body} }}");
+            let name = name.to_string();
+            let reason = match construct {
+                "" => Reason::Types,
+                construct => Reason::Meaning { construct, name },
+            };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_collect_into_a_map_or_set_then_returns_error_if_rust_asks_a_chain_at_once_otherwise()
+     {
+        let twice = "zip or map_while that is asked at its end twice by";
+        let zipped = "v.iter().filter_map(o).zip(v).flat_map(p).skip(1)";
+        let paired = "v.iter().filter_map(o).zip(v).flat_map(p).skip(1).map(|x| (x, 1))";
+        let owned = "w.into_iter().map(|x| (x, 1)).skip(1)";
+        let endless = "(1u8..).map(|x| (x, 1))";
+        let unending = "range without an end before";
+        let cases = [
+            (zipped, "HashSet<_>", Some(twice)),
+            (paired, "HashMap<_, _>", Some(twice)),
+            (zipped, "Vec<_>", None),
+            (owned, "HashSet<_>", None),
+            (owned, "HashMap<_, _>", None),
+            (endless, "HashSet<_>", Some(unending)),
+            (endless, "HashMap<_, _>", Some(unending)),
+            (
+                "v.iter().map(|x| Some((x, 1)))",
+                "Option<HashMap<_, _>>",
+                None,
+            ),
+        ];
+        for (chain, into, refused) in cases {
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; fn o(x: &u8) -> Option<u8> {{ None }} fn p(x: (u8, &u8)) -> Vec<u8> {{ vec![] }}
+                fn f(v: &[u8], w: Vec<u8>) {{ let a = {chain}.collect::<{into}>(); }}"
+            );
+            let expected = refused.map(|construct| {
+                let name = "collect".to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 2, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{chain} into {into}");
         }
     }
 
