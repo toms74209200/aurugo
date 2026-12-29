@@ -1065,6 +1065,13 @@ struct Introduced {
     name: String,
     base: String,
     numbered_before: Option<usize>,
+    content: Content,
+}
+
+#[derive(PartialEq)]
+enum Content {
+    MayChange,
+    Stays,
 }
 
 pub(crate) struct Outside(usize);
@@ -1093,6 +1100,7 @@ impl Scope {
             name: name.clone(),
             base,
             numbered_before,
+            content: Content::MayChange,
         });
         LocalName(name)
     }
@@ -1110,6 +1118,25 @@ impl Scope {
 
     pub(crate) fn enter(&self) -> Outside {
         Outside(self.introduced.len())
+    }
+
+    pub(crate) fn never_changes(&mut self, name: &LocalName) {
+        let introduced = self.introduced.iter_mut();
+        for introduced in introduced.filter(|introduced| introduced.name == name.0) {
+            introduced.content = Content::Stays;
+        }
+    }
+
+    pub(crate) fn none_changes_since(&mut self, outside: &Outside) {
+        for introduced in &mut self.introduced[outside.0..] {
+            introduced.content = Content::Stays;
+        }
+    }
+
+    pub(crate) fn may_change(&self, name: &LocalName) -> bool {
+        let mut introduced = self.introduced.iter();
+        let introduced = introduced.find(|introduced| introduced.name == name.0);
+        introduced.is_none_or(|introduced| introduced.content == Content::MayChange)
     }
 
     pub(crate) fn leave(&mut self, outside: Outside) {
@@ -1246,6 +1273,31 @@ mod tests {
             }
             assert_eq!(scope.introduce(rust).to_string(), go);
         }
+    }
+
+    #[test]
+    fn when_may_change_with_names_then_returns_false_only_for_what_is_said_to_stay() {
+        let mut scope = Scope::default();
+        let [stays, other] = ["x", "y"].map(|name| scope.introduce(name));
+        scope.never_changes(&stays);
+        let outside = scope.enter();
+        let inside = scope.introduce("z");
+        scope.none_changes_since(&outside);
+        let found = [&stays, &other, &inside].map(|name| scope.may_change(name));
+        assert_eq!(found, [false, true, false]);
+    }
+
+    #[test]
+    fn when_may_change_with_name_of_a_scope_that_ended_then_returns_true() {
+        let mut scope = Scope::default();
+        let outside = scope.enter();
+        let ended = scope.introduce("x");
+        scope.never_changes(&ended);
+        scope.leave(outside);
+        assert!(scope.may_change(&ended));
+        let next = scope.introduce("x");
+        assert_eq!(next, ended);
+        assert!(scope.may_change(&next));
     }
 
     #[test]

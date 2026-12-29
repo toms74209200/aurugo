@@ -170,7 +170,7 @@ impl Lowering<'_, '_> {
                         (name, vec![declare], Closing::After(Vec::new()))
                     }
                 };
-                self.names.insert(*local, name.clone());
+                self.named(*local, name.clone());
                 self.closing.insert(*local, closing);
                 if self.is_pointer(*local) {
                     self.changes.pointing(name.clone());

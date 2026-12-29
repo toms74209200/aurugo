@@ -42,10 +42,11 @@ use crate::primitive::{
     Operator, Sign, Units,
 };
 use crate::program::{
-    Access, Base, Call, Callee, Closure, Constant, Content, DefaultId, Definition, Effect, Expr,
-    Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held, Holder, Interface,
-    Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId, Passing, Place,
-    Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId, Walk,
+    Access, Base, Call, Callee, ChangedBy, Closure, Constant, Content, DefaultId, Definition,
+    Effect, Expr, Extraction, ExtractionWith, Failure, FieldPath, Function, FunctionId, Held,
+    Holder, Interface, Kind, Lent, Local, LocalId, Lookup, NamedConstant, ParameterId, ParsedId,
+    Passing, Place, Position, Program, Receiver, Side, Step, Storage, StoredField, Type, TypeId,
+    Walk,
 };
 use crate::sizes::{self, Element};
 
@@ -581,7 +582,7 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         locals: &source.locals,
         defaults: &source.defaults,
         parsed: &source.parsed,
-        names,
+        names: HashMap::new(),
         matched: HashMap::new(),
         read: HashSet::new(),
         values: HashSet::new(),
@@ -593,6 +594,9 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         innermost: Innermost::Loop,
         labels: Scope::default(),
     };
+    for (local, name) in names {
+        lowering.named(local, name);
+    }
     let body = lowering.whole_body(&source.body, result.as_ref());
     go::Function {
         name: source.name.clone(),
@@ -926,6 +930,13 @@ fn set(field: &StoredField, value: go::Expr) -> (ExportedName, go::Expr) {
 }
 
 impl Lowering<'_, '_> {
+    fn named(&mut self, local: LocalId, name: LocalName) {
+        if self.locals[local.0].changed_by == ChangedBy::Nothing {
+            self.scope.never_changes(&name);
+        }
+        self.names.insert(local, name);
+    }
+
     fn variable(
         &mut self,
         rust_name: &str,

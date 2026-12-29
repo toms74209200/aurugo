@@ -1260,7 +1260,7 @@ impl Lowering<'_, '_> {
     pub(super) fn introduced(&mut self, local: LocalId) -> (LocalName, go::Type) {
         let source = &self.locals[local.0];
         let name = self.scope.introduce(&source.name);
-        self.names.insert(local, name.clone());
+        self.named(local, name.clone());
         let held = match (self.closing.get_mut(&local), pointee(&source.ty)) {
             (Some(Closing::Stored { value, .. }), Some(copied)) => {
                 *value = go::Expr::Local(name.clone());
