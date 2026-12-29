@@ -1212,4 +1212,103 @@ mod tests {
             assert_eq!(found, expected, "{body}");
         }
     }
+
+    #[test]
+    fn when_closure_with_references_known_later_then_returns_the_go_of_written_types() {
+        let values = [
+            "x == y",
+            "x != y",
+            "x < y",
+            "(x >= y, 1)",
+            "{ let c = x == y; v(x); v(y); c }",
+            "if x == y { x } else { y }",
+            "{ let g = || x == y; g() }",
+            "{ let g = |z| x == z; g(y) }",
+            "{ let g = |z| x < z; g(y) }",
+            "{ let g = |z| z > x; g(y) }",
+            "{ let z; z = x; z == y }",
+            "format!(\"{x} {y:?} {:>3} {0:.1}\", x)",
+            "x == &1.5",
+            "&1.5 != y",
+            "x < &mut 1.5",
+            "&mut 1.5 < y",
+            "{ let c = x == &1.5; v(x); c }",
+            "{ let c = x < &mut 1.5; v(x); c }",
+            "{ let c = &mut 1.5 < x; v(x); c }",
+        ];
+        for value in values {
+            let parameters = ["|x: &mut f64, y: &mut f64|", "|x, y|", "|x: &mut f64, y|"];
+            let [written, both, second] = parameters.map(|parameters| {
+                let source = format!(
+                    "fn v(a: &mut f64) {{}} fn f(mut a: f64, mut b: f64) {{ let c = {parameters} {value}; c(&mut a, &mut b); }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+                let package = PackageName::Library("p".parse().unwrap());
+                lower(&package, &program).files[&ModuleId::ROOT].to_string()
+            });
+            assert_eq!(both, written, "{value}");
+            assert_eq!(second, written, "{value}");
+        }
+    }
+
+    #[test]
+    fn when_closure_with_references_known_later_then_returns_what_reads_the_values() {
+        let cases = [
+            (
+                "let c = |x, y| x == y; c(&mut a, &mut b);",
+                "var c func(*uint8, *uint8) bool = func(x *uint8, y *uint8) bool { return *x == *y }
+                _ = c(&a, &b)",
+            ),
+            (
+                "let c = |x, y| y != x; c(&mut a, &b);",
+                "var c func(*uint8, uint8) bool = func(x *uint8, y uint8) bool { return y != *x }
+                _ = c(&a, b)",
+            ),
+            (
+                "let c = |x| println!(\"{x}\"); c(&mut a);",
+                "var c func(*uint8) = func(x *uint8) {
+                    fmt.Println(*x)
+                }
+                c(&a)",
+            ),
+            (
+                "let x; x = &mut a; let c = x < &mut b;",
+                "var x *uint8
+                x = &a
+                var c bool = *x < b
+                _ = c",
+            ),
+            (
+                "let c = |(n, x)| x == &n; w.iter_mut().enumerate().all(c);",
+                "var c func(Tuple2[uint, *uint]) bool = func(value Tuple2[uint, *uint]) bool {
+                    var n uint = value.Field0
+                    var x *uint = value.Field1
+                    return *x == n
+                }
+                allIter(enumerateIter(iterPointers(w)), c)",
+            ),
+            (
+                "let c = |p| { let (n, (x, m)) = p; x == &(n + m) }; w.iter_mut().zip(0..).enumerate().map(c).count();",
+                "var c func(Tuple2[uint, Tuple2[*uint, uint]]) bool = func(p Tuple2[uint, Tuple2[*uint, uint]]) bool {
+                    var n uint = p.Field0
+                    var x *uint = p.Field1.Field0
+                    var m uint = p.Field1.Field1
+                    return *x == add(n, m)
+                }
+                countIter(mapIter(enumerateIter(zipIter(iterPointers(w), iterFrom(uint(0)))), c))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!("fn f(mut a: u8, mut b: u8, mut w: Vec<usize>) {{ {body} }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
 }

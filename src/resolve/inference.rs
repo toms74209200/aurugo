@@ -63,8 +63,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, SlotOf, Slots,
-    TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
+    AtBothEnds, Demand, FunctionSlots, Inferred, Lending, Mismatch, Origin, RangeEnds, Slot,
+    SlotOf, Slots, TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -383,6 +383,7 @@ pub(super) enum Body<'a> {
 #[derive(Default)]
 struct Foreseen {
     at_both_ends: Vec<AtBothEnds>,
+    lending: Vec<Option<Lending>>,
     first: Vec<First>,
 }
 
@@ -411,7 +412,8 @@ fn inferred<'a>(
         name: written,
         body,
     } = source;
-    let mut unknowns = Unknowns::foreseeing(foreseen.at_both_ends.clone());
+    let mut unknowns =
+        Unknowns::foreseeing(foreseen.at_both_ends.clone(), foreseen.lending.clone());
     let owner = itself.owner();
     let received = itself.received().map(|(receiver, ty)| {
         let line = written.line;
@@ -531,10 +533,12 @@ fn inferred<'a>(
     }
     inference.settled()?;
     let joined = inference.unknowns.joined_after_reads();
+    let lending = inference.unknowns.lending_known_later();
     let first = inference.first_known_later();
-    if joined.is_some() || first.is_some() {
+    if joined.is_some() || lending.is_some() || first.is_some() {
         let foreseen = Foreseen {
             at_both_ends: joined.unwrap_or(foreseen.at_both_ends),
+            lending: lending.unwrap_or(foreseen.lending),
             first: first.unwrap_or(foreseen.first),
         };
         return inferred(items, itself, header, source, foreseen);
@@ -1325,6 +1329,7 @@ impl<'a> Inference<'a> {
     ) -> Result<(OpenExpr, OpenExpr), Error> {
         let line_of_right = right.line;
         let left = self.unsettled(left, None)?;
+        let type_of_left = left.expr().ty;
         let left = self.as_shared(line, left);
         let expected = match (self.unknowns.behind(left.ty).1, &right.kind) {
             (Value::Str | Value::String, _)
@@ -1340,7 +1345,7 @@ impl<'a> Inference<'a> {
             line,
             line_of_right,
             by,
-            left: left.ty,
+            left: type_of_left,
             right: right.ty,
         }))?;
         Ok((left, right))
@@ -2117,10 +2122,11 @@ impl<'a> Inference<'a> {
             None => self.expr(source, None),
         });
         let parts = parts.transposed()?;
-        let slots = expected.unwrap_or_else(|| {
-            let types = parts.borrowed().map(|part| Some(part.ty));
-            self.unknowns.tuple(line, types)
-        });
+        let types = match expected {
+            Some(slots) => slots.types(),
+            None => parts.borrowed().map(|part| part.ty),
+        };
+        let slots = self.unknowns.tuple(line, types.map(Some));
         let kind = Kind::Tuple(Box::new(parts));
         let ty = Inferred::Value(Value::Tuple(slots));
         Ok(Expr { ty, kind })

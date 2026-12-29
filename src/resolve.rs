@@ -5471,6 +5471,7 @@ mod tests {
             ),
             ("fn f(a: &mut u8) {\nlet b = Some(a); }", inside, "Some"),
             ("fn f(a: &mut u8) {\nlet b = (a, 1); }", inside, "(..)"),
+            ("fn f(a: &mut u8) { let b;\nb = (a, 1); }", inside, "(..)"),
             ("fn f(a: &mut u8) {\nlet b = vec![a]; }", inside, "Vec"),
             ("fn f(a: &mut u8) {\ng(a); }", inside, "X"),
             (

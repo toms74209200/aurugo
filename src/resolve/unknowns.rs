@@ -410,6 +410,8 @@ pub(crate) struct Unknowns<'a> {
     functions_if_any: HashMap<Slot, FunctionSlots>,
     askings: Vec<Asked>,
     foreseen: Vec<AtBothEnds>,
+    without_type: Vec<Slot>,
+    foreseen_lending: Vec<Option<Lending>>,
     reads: Vec<(AskingId, AtBothEnds)>,
     pub(crate) demands: Vec<Demand>,
     pub(crate) mentions: Vec<Mention>,
@@ -551,6 +553,27 @@ impl<'a> SlotOf<'a> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Lending {
+    Itself,
+    Parts(Box<AtLeastOne<Option<Lending>>>),
+}
+
+impl Lending {
+    fn by(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::MutableReference(_) => Some(Lending::Itself),
+            Type::Tuple(parts) if ty.lends_to_change() => {
+                let parts = parts.borrowed();
+                Some(Lending::Parts(Box::new(
+                    parts.map(|part| Lending::by(part)),
+                )))
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Steps {
     pub(crate) layers: Vec<Inferred>,
     pub(crate) value: Value,
@@ -599,9 +622,13 @@ struct Known {
 }
 
 impl<'a> Unknowns<'a> {
-    pub(crate) fn foreseeing(foreseen: Vec<AtBothEnds>) -> Self {
+    pub(crate) fn foreseeing(
+        foreseen: Vec<AtBothEnds>,
+        foreseen_lending: Vec<Option<Lending>>,
+    ) -> Self {
         Unknowns {
             foreseen,
+            foreseen_lending,
             ..Self::default()
         }
     }
@@ -615,8 +642,49 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn slot(&mut self, origin: Origin<'a>, ty: Option<Inferred>) -> Slot {
-        self.slots.push(Argument { origin, ty });
+        if ty.is_some() || !origin.of.keeps(Kept::Lent) {
+            return self.added_slot(Argument { origin, ty });
+        }
+        let foreseen = self.foreseen_lending.get(self.without_type.len());
+        let foreseen = foreseen.cloned().flatten();
+        let ty = foreseen.map(|lending| self.lending(origin, lending));
+        let slot = self.added_slot(Argument { origin, ty });
+        self.without_type.push(slot);
+        slot
+    }
+
+    fn added_slot(&mut self, argument: Argument<'a>) -> Slot {
+        self.slots.push(argument);
         Slot(self.slots.len() - 1)
+    }
+
+    fn lending(&mut self, origin: Origin<'a>, lending: Lending) -> Inferred {
+        match lending {
+            Lending::Itself => {
+                let of = SlotOf::MutableReference;
+                let line = origin.line;
+                Inferred::MutableReference(self.slot(Origin { line, of }, None))
+            }
+            Lending::Parts(parts) => {
+                let parts = parts.map(|part| part.map(|part| self.lending(origin, part)));
+                Inferred::Value(Value::Tuple(self.parts(origin, parts)))
+            }
+        }
+    }
+
+    pub(crate) fn lending_known_later(&self) -> Option<Vec<Option<Lending>>> {
+        let known = self.known(None);
+        let closed = &mut HashMap::new();
+        let lending = self.without_type.iter().map(|slot| {
+            let ty = self.closed(&known, closed, *slot, Type::MOST_PARTS);
+            ty.ok().and_then(|ty| Lending::by(&ty))
+        });
+        let lending: Vec<Option<Lending>> = lending.collect();
+        let foreseen = self.foreseen_lending.iter();
+        let foreseen = foreseen.map(Option::as_ref).chain(std::iter::repeat(None));
+        let mut both = lending.iter().map(Option::as_ref).zip(foreseen);
+        let is_foreseen = both.all(|(lending, foreseen)| lending == foreseen);
+        (!is_foreseen).then_some(lending)
     }
 
     pub(crate) fn open(&mut self, line: usize) -> Inferred {
@@ -756,7 +824,7 @@ impl<'a> Unknowns<'a> {
     fn parts(&mut self, origin: Origin<'a>, parts: AtLeastOne<Option<Inferred>>) -> TupleSlots {
         let AtLeastOne { first, more } = parts.map(|ty| Argument { origin, ty });
         TupleSlots {
-            first: self.slot(first.origin, first.ty),
+            first: self.added_slot(first),
             more: self.added(more),
         }
     }
@@ -1182,6 +1250,13 @@ impl<'a> Unknowns<'a> {
                 (references + 1, value)
             }
             Inferred::Value(value) => (0, value),
+        }
+    }
+
+    pub(crate) fn read(&self, ty: Inferred) -> Inferred {
+        match self.found(ty) {
+            Inferred::MutableReference(to) => Inferred::Reference(to),
+            ty => ty,
         }
     }
 
