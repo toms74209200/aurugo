@@ -535,11 +535,8 @@ impl Inference<'_> {
             ("for_each", [], [function]) => {
                 self.at_once((line, name), unasked, Asks::AtOnce)?;
                 let function = self.function(line, function, (vec![open(item)], None))?;
-                self.uses.push(itself);
-                let consumer = Method::With(ConsumerWith::ForEach, Box::new(function));
-                let kind = Kind::Consumed { iterator, consumer };
-                let ty = Inferred::UNIT;
-                return Ok(Statement::Evaluate(Expr { ty, kind }).into());
+                let with = ConsumerWith::ForEach;
+                (Inferred::UNIT, Method::With(with, Box::new(function)))
             }
             (_, [], [function]) if let Some(seeking) = Seeking::named(name) => {
                 let unasked = self.left_by(unasked, &iterator, Order::FromStart);
@@ -580,8 +577,13 @@ impl Inference<'_> {
             }
         };
         self.uses.push(itself);
+        let is_statement = matches!(consumer, Method::With(ConsumerWith::ForEach, _));
         let kind = Kind::Consumed { iterator, consumer };
-        Ok(Expr { ty, kind }.into())
+        let consumed = Expr { ty, kind };
+        Ok(match is_statement {
+            true => Statement::Evaluate(consumed).into(),
+            false => consumed.into(),
+        })
     }
 
     pub(super) fn asking(&mut self, running: Running) -> Asking {
