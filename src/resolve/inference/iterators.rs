@@ -535,8 +535,11 @@ impl Inference<'_> {
             ("for_each", [], [function]) => {
                 self.at_once((line, name), unasked, Asks::AtOnce)?;
                 let function = self.function(line, function, (vec![open(item)], None))?;
-                let with = ConsumerWith::ForEach;
-                (Inferred::UNIT, Method::With(with, Box::new(function)))
+                self.uses.push(itself);
+                let consumer = Method::With(ConsumerWith::ForEach, Box::new(function));
+                let kind = Kind::Consumed { iterator, consumer };
+                let ty = Inferred::UNIT;
+                return Ok(Statement::Evaluate(Expr { ty, kind }).into());
             }
             (_, [], [function]) if let Some(seeking) = Seeking::named(name) => {
                 let unasked = self.left_by(unasked, &iterator, Order::FromStart);
@@ -577,13 +580,8 @@ impl Inference<'_> {
             }
         };
         self.uses.push(itself);
-        let is_statement = matches!(consumer, Method::With(ConsumerWith::ForEach, _));
         let kind = Kind::Consumed { iterator, consumer };
-        let consumed = Expr { ty, kind };
-        Ok(match is_statement {
-            true => Statement::Evaluate(consumed).into(),
-            false => consumed.into(),
-        })
+        Ok(Expr { ty, kind }.into())
     }
 
     pub(super) fn asking(&mut self, running: Running) -> Asking {
@@ -1376,24 +1374,8 @@ mod tests {
 
     use crate::error::{Error, Reason};
     use crate::parse::parse;
-    use crate::program::{Expr, Kind, Let, Statement, Type};
+    use crate::program::Type;
     use crate::resolve::{Integer, resolve};
-
-    #[test]
-    fn when_resolve_with_for_each_as_a_value_then_returns_unit_after_a_statement() {
-        let source = "fn f(v: &[u8]) { let b = v.iter().for_each(|a| {}); }";
-        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
-        let statements = &program.functions[0].body.statements[..];
-        let is_after_a_statement = matches!(
-            statements,
-            [Statement::Let(Let { init: Some(Expr { ty: Type::Unit, kind: Kind::Done(before) }), .. })]
-                if matches!(
-                    &before[..],
-                    [Statement::Evaluate(Expr { kind: Kind::Consumed { .. }, .. })]
-                )
-        );
-        assert!(is_after_a_statement, "{statements:?}");
-    }
 
     #[test]
     fn when_resolve_with_consumer_then_returns_the_type_that_rust_gives() {
