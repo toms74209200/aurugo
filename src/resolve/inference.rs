@@ -2499,6 +2499,7 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Try { operand, line } => {
                 let operand = Box::new(self.expr(operand, None)?);
+                self.flow.may_return();
                 let found = self.unknowns.found(operand.ty);
                 if let Due::Undecided = self.due {
                     let line = *line;

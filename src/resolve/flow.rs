@@ -86,6 +86,10 @@ impl Flow {
         self.leaves_to(self.end);
     }
 
+    pub(crate) fn may_return(&mut self) {
+        self.may_go_to(self.end);
+    }
+
     pub(crate) fn enters_closure(&mut self) -> AroundClosure {
         let [start, after, end] = [(); 3].map(|()| self.point());
         self.may_go_to(after);
@@ -260,6 +264,22 @@ mod tests {
             ("let a = || { if c { return; }\nt(own); };", Some("own")),
             ("let a = move || own(); t(a);", None),
             ("let a = move || own(); a();\nown();", Some("own")),
+            (
+                "let mut a = |o: Option<u8>| -> Option<u8> {\nlet b = own; o?; own = b; o };",
+                Some("own"),
+            ),
+            (
+                "let mut a = |o: Result<u8, u8>| -> Result<u8, u8> {\nlet b = own; w[o? as usize] = 1; own = b; o };",
+                Some("own"),
+            ),
+            (
+                "let mut a = |o: Option<u8>| -> Option<u8> { o?; let b = own; own = b; o };",
+                None,
+            ),
+            (
+                "let mut a = || { let b = own; let d = |o: Option<u8>| -> Option<u8> { o?; o }; own = b; };",
+                None,
+            ),
             ("let a = own; own(); own = a; own();", Some("own")),
             ("let a = own; a(); own = a; own();", None),
             ("let a = &own; let mut b = *a; b(); b();", None),

@@ -140,8 +140,27 @@ fn in_the_index_after_the_added_value() -> Vec<usize> {
     values[taken(next)] += next();
     values
 }
+fn given_back_after_an_early_end(values: &[usize]) -> usize {
+    let mut count = 0;
+    let mut next = move || {
+        count += 1;
+        count
+    };
+    let mut added = |value: Option<&usize>| -> Option<usize> {
+        let value = value?;
+        let mut other = next;
+        let sum = other() + value;
+        next = other;
+        Some(sum)
+    };
+    let first = added(values.first()).unwrap_or(0);
+    let missing = added(values.get(9)).unwrap_or(0);
+    let last = added(values.last()).unwrap_or(0);
+    (first * 100 + missing) * 10 + last
+}
 
 pub fn run() {
+    println!("{}", given_back_after_an_early_end(&vec![4, 5]));
     println!(
         "{} {}",
         in_one_branch_of_two(true),
