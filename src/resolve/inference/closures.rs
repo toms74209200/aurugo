@@ -1013,6 +1013,14 @@ mod tests {
             ("let c = || *o; S(&c).with(|c| c(), { o = h; 1 });", 1),
             ("\"a\".replace(test(|c| *o == 1), { o = h; \"b\" });", 1),
             ("let d = first(|| *o, || *p); o = h; p = h; d();", 1),
+            (
+                "let c = || *o; let e = vec![&c]; let mut i = e.iter(); let mut d = || i.next().unwrap()(); o = h; d();",
+                1,
+            ),
+            (
+                "let c = || *o; let e = vec![&c]; let mut i = v.iter().zip(&e); let mut d = || { let (_, c) = i.next().unwrap(); c() }; o = h; d();",
+                1,
+            ),
             ("let d = same(|| *o); d(); o = h;", 0),
             ("let d = same(|| *o); o = h; let e = || 1; same(e)();", 0),
             ("let d = same(|| *o); o = h; g();", 0),

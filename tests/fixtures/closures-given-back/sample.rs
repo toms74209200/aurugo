@@ -124,6 +124,13 @@ fn inside_other_values<'a>(mut a: &'a u8, b: &'a u8) -> Vec<u8> {
     let of_box = || called_behind(*boxed);
     let of_map = || map[&1]();
     let of_all = list.iter().map(|read| read());
+    let mut left = list.iter();
+    let mut of_next = || left.next().unwrap()();
+    let mut pairs = list.iter().zip(&list);
+    let mut of_pair = || {
+        let (_, read) = pairs.next().unwrap();
+        read()
+    };
     a = b;
     let sum: u8 = of_all.sum();
     let read_all = vec![
@@ -133,6 +140,8 @@ fn inside_other_values<'a>(mut a: &'a u8, b: &'a u8) -> Vec<u8> {
         of_struct(),
         of_box(),
         of_map(),
+        of_next(),
+        of_pair(),
     ];
     read_all.into_iter().chain(vec![sum, *a]).collect()
 }
