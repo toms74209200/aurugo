@@ -904,6 +904,7 @@ pub(crate) enum Kind<T, I = Integer> {
     Dereference(Box<Expr<T, I>>),
     Boxed(Box<Expr<T, I>>),
     Unboxed(Box<Expr<T, I>>),
+    ReadOut(Box<Expr<T, I>>),
     Not(Box<Expr<T, I>>),
     Negative(Box<Expr<T, I>>),
     Cast(Box<Expr<T, I>>),
@@ -2172,7 +2173,8 @@ impl<T, I> Expr<T, I> {
             Kind::Local(local) => Reached::Local(*local),
             Kind::Field { receiver, .. }
             | Kind::Dereference(receiver)
-            | Kind::Unboxed(receiver) => Reached::Within(receiver),
+            | Kind::Unboxed(receiver)
+            | Kind::ReadOut(receiver) => Reached::Within(receiver),
             Kind::Lookup { receiver, .. } => Reached::InElement(receiver),
             Kind::Part { receiver, .. } => Reached::InPart(receiver),
             Kind::Bool(..)
@@ -2332,6 +2334,7 @@ impl<T, I> Expr<T, I> {
             | Kind::Dereference(operand)
             | Kind::Boxed(operand)
             | Kind::Unboxed(operand)
+            | Kind::ReadOut(operand)
             | Kind::Not(operand)
             | Kind::Negative(operand)
             | Kind::Cast(operand)
@@ -2495,6 +2498,7 @@ impl<T, I> Expr<T, I> {
             }
             Kind::Boxed(operand) => Kind::Boxed(Box::new(operand.map(ty, integer, read))),
             Kind::Unboxed(operand) => Kind::Unboxed(Box::new(operand.map(ty, integer, read))),
+            Kind::ReadOut(operand) => Kind::ReadOut(Box::new(operand.map(ty, integer, read))),
             Kind::Not(operand) => Kind::Not(Box::new(operand.map(ty, integer, read))),
             Kind::Negative(operand) => Kind::Negative(Box::new(operand.map(ty, integer, read))),
             Kind::Cast(operand) => Kind::Cast(Box::new(operand.map(ty, integer, read))),

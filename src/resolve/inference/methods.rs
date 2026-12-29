@@ -1534,6 +1534,7 @@ mod tests {
             ("r.g();", false),
             ("r.v[0].g();", false),
             ("(*r).g();", false),
+            ("{ s }.g();", false),
             ("match v.pop() { Some(a) => a.g(), None => {} }", true),
             ("for a in r.v { a.g(); }", true),
         ];

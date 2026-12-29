@@ -775,6 +775,7 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Dereference(operand)
         | Kind::Boxed(operand)
         | Kind::Unboxed(operand)
+        | Kind::ReadOut(operand)
         | Kind::Not(operand)
         | Kind::Negative(operand)
         | Kind::Cast(operand)
@@ -1021,7 +1022,8 @@ impl Lowering<'_, '_> {
 
     fn may_change_while_lent(&self, place: &Expr<Type>, value: &go::Expr) -> Option<go::Expr> {
         let is_reference = matches!(place.ty, Type::Reference(_) | Type::MutableReference(_));
-        match (place.reached(), is_reference) {
+        let is_copied = is_reference || matches!(place.kind, Kind::ReadOut(_));
+        match (place.reached(), is_copied) {
             (Reached::Local(_), false) => None,
             (Reached::Local(local), true) => self.names.get(&local).cloned().map(go::Expr::Local),
             (
@@ -1549,7 +1551,9 @@ impl Lowering<'_, '_> {
                 Some(_) => go::Expr::Constant(name.clone()),
                 None => go::Expr::Item(name.clone()),
             }),
-            Kind::Borrow(operand) | Kind::ExitCode(operand) => self.value(operand),
+            Kind::Borrow(operand) | Kind::ReadOut(operand) | Kind::ExitCode(operand) => {
+                self.value(operand)
+            }
             Kind::Dereference(operand) if let Some(place) = operand.lent_by_map() => {
                 match makes_entry(place) {
                     true => self.held(source),
@@ -6539,6 +6543,28 @@ mod tests {
             ),
             (
                 "mut i: u8",
+                "r(&{ i }, { i = 5; 3 });",
+                "var value2 uint8 = i
+                var value uint8
+                {
+                    i = 5
+                    value = 3
+                }
+                R(value2, value)",
+            ),
+            (
+                "mut s: S",
+                "r(&{ s }.n, { s.n = 5; 3 });",
+                "var value2 uint8 = s.N
+                var value uint8
+                {
+                    s.N = 5
+                    value = 3
+                }
+                R(value2, value)",
+            ),
+            (
+                "mut i: u8",
                 "o(&Some(i), { i = 5; 3 });",
                 "var option Option[uint8] = Some(i)
                 var value uint8
@@ -6563,6 +6589,11 @@ mod tests {
                 "b: Box<S>",
                 "t(&(b.n, 1), take(b));",
                 "T(itself(Tuple2[uint8, uint8]{Field0: b.N, Field1: 1}), Take(b))",
+            ),
+            (
+                "b: Box<S>",
+                "r(&{ b.n }, take(b));",
+                "R(itself(b.N), Take(b))",
             ),
             (
                 "b: Box<S>",
