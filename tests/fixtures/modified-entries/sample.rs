@@ -67,6 +67,7 @@ pub fn numbers() {
     map.entry(1).and_modify(|value| *value = 0);
     map.entry(20).and_modify(|value| *value = 0);
     map.entry(2).and_modify(double).and_modify(|value| *value += 1);
+    map.entry(3).and_modify(|value| *value += 4).and_modify(double).and_modify(|value| *value -= 3);
     map.entry(4).and_modify(double).and_modify(|value| *value += 1).or_insert(7);
     map.entry(4).and_modify(double).and_modify(|value| *value += 1).or_insert(7);
     println!("{}", shown(&map));
@@ -173,6 +174,7 @@ pub fn values_of_every_kind() {
 
 pub fn order_of_calls() {
     let mut map: HashMap<u8, u32> = HashMap::new();
+    let mut maps = vec![HashMap::new()];
     let mut trace = Vec::new();
     for _ in 0..2 {
         map.entry(traced(&mut trace, 1, 1))
@@ -201,6 +203,8 @@ pub fn order_of_calls() {
         map.entry(traced(&mut trace, 12, 3))
             .and_modify(|value| trace.push(*value))
             .and_modify(double);
+        let read = *maps[traced(&mut trace, 14, 0)].entry(1).and_modify(double).or_insert(2);
+        trace.push(read);
         println!("{trace:?} {}", shown(&map));
         trace.clear();
     }

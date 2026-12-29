@@ -871,11 +871,7 @@ impl Lowering<'_, '_> {
         let steps = self.evaluated(place);
         let key = self.evaluated_before_next(source);
         let AtLeastOne { first, more } = by.borrowed().map(|by| self.evaluated_before_next(by));
-        let next = match more.iter().chain([&first]).any(Read::calls) {
-            true => Next::Calls,
-            false => Next::Reads,
-        };
-        let key = self.before_next(("key", of), key, next);
+        let key = self.before_next(("key", of), key, Next::Reads);
         let Lifted { before, value: key } = self.once((of, key), Again::InTheStatement);
         let first = first.lifted;
         let before = before.into_iter().chain(first.before).collect();
@@ -2898,9 +2894,10 @@ mod tests {
             ),
             ("m.entry(1).and_modify(g)", "modifyValue(m, 1, G)"),
             (
-                "m.entry(c(1)).and_modify(g).and_modify(h)",
+                "m.entry(c(1)).and_modify(g).and_modify(h).and_modify(h)",
                 "var key uint8 = C(1)
                 modifyValue(m, key, G)
+                modifyValue(m, key, H)
                 modifyValue(m, key, H)",
             ),
             (
@@ -2968,6 +2965,30 @@ mod tests {
                 } else {
                 x = false
                 }
+                _ = x",
+            ),
+            (
+                "m.entry(1).and_modify(g).or_insert({ i = 2; 3 })",
+                "modifyValue(m, 1, G)
+                var value uint8
+                {
+                i = 2
+                value = 3
+                }
+                orInsert(m, 1, value)",
+            ),
+            (
+                "let x = *m.entry(k + 1).and_modify(g).or_insert(2)",
+                "var key uint8 = add(k, 1)
+                modifyValue(m, key, G)
+                var x uint8 = orInsert(m, key, 2)
+                _ = x",
+            ),
+            (
+                "let x = *a[c(1) as usize].entry(1).and_modify(g).or_insert(2)",
+                "var index uint = uint(C(1))
+                modifyValue(a[index], 1, G)
+                var x uint8 = orInsert(a[index], 1, 2)
                 _ = x",
             ),
             (
