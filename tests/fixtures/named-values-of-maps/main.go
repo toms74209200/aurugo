@@ -9,6 +9,8 @@ import (
 func main() {
 	sample.Words("a b a c b b a")
 	sample.Keys()
+	sample.KeysBehindBoxes()
+	sample.KeysInSharedStorage()
 	sample.MadeAndRemoved()
 	sample.Parts()
 	sample.SharedStorage()

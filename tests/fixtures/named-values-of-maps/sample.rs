@@ -99,6 +99,75 @@ pub fn keys() {
     println!("{index} {maps:?}");
 }
 
+struct Held {
+    key: u8,
+    index: usize,
+    boxed: Box<u8>,
+    text: String,
+}
+
+pub fn keys_behind_boxes() {
+    let mut map: HashMap<u8, u8> = HashMap::new();
+    map.insert(1, 1);
+    let text = "a".to_string();
+    let mut held = Box::new(Held { key: 1, index: 0, boxed: Box::new(1), text });
+    let read = &held;
+    let value = map.entry(read.key).or_insert(0);
+    held.key = 7;
+    *value += 1;
+    println!("{map:?}");
+    let read = &held.boxed;
+    if let Some(value) = map.get_mut(&**read) {
+        *held.boxed = 7;
+        *value += 1;
+    }
+    println!("{map:?}");
+    let mut maybe = Some(Box::new(1));
+    if let Some(read) = &maybe {
+        let value = map.entry(**read).or_insert(0);
+        if let Some(boxed) = &mut maybe {
+            **boxed = 7;
+        }
+        *value += 1;
+    }
+    println!("{map:?}");
+    let mut maps: Vec<HashMap<u8, u8>> = vec![HashMap::new(), HashMap::new(), HashMap::new()];
+    let read = &held;
+    let value = maps[read.index].entry(1).or_insert(0);
+    held.index = 1;
+    *value += 1;
+    let read = &held;
+    let value = maps[read.index..3][read.index].entry(2).or_insert(0);
+    held.index = 0;
+    *value += 1;
+    println!("{maps:?}");
+    let mut sizes: HashMap<String, usize> = HashMap::new();
+    let read = &held;
+    let size = sizes.entry(read.text.clone()).or_default();
+    held.text.push('b');
+    *size += held.text.len();
+    println!("{sizes:?}");
+}
+
+pub fn keys_in_shared_storage() {
+    let mut map: HashMap<u8, u8> = HashMap::new();
+    let mut keys = vec![1, 2];
+    let read = &keys[..];
+    let value = map.entry(read[0]).or_insert(0);
+    keys[0] = 7;
+    *value += 1;
+    let value = map.entry(keys.len() as u8 - 1).or_insert(0);
+    keys.push(3);
+    *value += 1;
+    println!("{map:?}");
+    let mut others: HashMap<u8, u8> = HashMap::new();
+    others.insert(1, 1);
+    let value = map.entry(others[&1]).or_insert(0);
+    others.insert(1, 7);
+    *value += 1;
+    println!("{map:?} {others:?}");
+}
+
 pub fn made_and_removed() {
     let mut map: HashMap<u8, u8> = HashMap::new();
     let value = map.entry(1).or_insert(3);

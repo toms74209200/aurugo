@@ -5,6 +5,8 @@ use std::collections::HashMap;
 fn main() {
     sample::words("a b a c b b a");
     sample::keys();
+    sample::keys_behind_boxes();
+    sample::keys_in_shared_storage();
     sample::made_and_removed();
     sample::parts();
     sample::shared_storage();
