@@ -542,6 +542,12 @@ impl<T> Held<T> {
         self.value = value;
         size(1)
     }
+    fn beside<U>(&self, _other: U) -> T
+    where
+        T: Clone,
+    {
+        self.value.clone()
+    }
 }
 impl Held<&'static str> {
     fn size_before(&mut self, value: &'static str) -> usize {
@@ -560,6 +566,9 @@ fn paired<T: Clone, U>(first: T, second: U) -> (T, U) {
     let pair = (first, second);
     let (first, second) = pair;
     (first.clone(), second)
+}
+fn text_of_lent<T: Debug, U>(first: &T, _second: U) -> String {
+    format!(\"{first:?}\")
 }
 fn choose<T>(which: bool, first: T, second: T) -> T {
     if which { first } else { second }
@@ -7167,6 +7176,18 @@ impl Generator {
         )
     }
 
+    fn built_around(&mut self, values: [&str; 2]) -> [String; 2] {
+        let (before, after) = self.one_of(&[
+            ("{ ", " }"),
+            ("(", ", 1u8)"),
+            ("Some(", ")"),
+            ("Box::new(", ")"),
+            ("vec![", "]"),
+            ("Held { value: ", ", items: vec![] }"),
+        ]);
+        values.map(|value| format!("{before}{value}{after}"))
+    }
+
     fn read_before_a_change(&mut self, scope: &Scope) -> String {
         let typed = Literals::TypedByContext;
         let ty = self.one_of(&[
@@ -7238,7 +7259,8 @@ impl Generator {
         let name = ty.in_names();
         self.calls += 1;
         let call = self.calls;
-        let seen = match self.below(8) {
+        let [built, other] = self.built_around([&first, &later]);
+        let seen = match self.below(12) {
             0 => format!("trace_{name}({call}, choose(true, {first}, {later}));"),
             1 => format!("trace_{name}({call}, ({first}, {later}).0);"),
             2 => {
@@ -7253,6 +7275,11 @@ impl Generator {
             6 => {
                 format!("trace_{name}({call}, match ({first}, {later}) {{ (first, _) => first }});")
             }
+            7 | 8 => format!("trace_owned({call}, text_of_lent(&{built}, {later}));"),
+            9 => format!("trace_bool({call}, &{built} == &{other});"),
+            10 => format!(
+                "trace_{name}({call}, Held {{ value: {first}, items: vec![] }}.beside({later}));"
+            ),
             _ => match ty {
                 Type::U8 | Type::I64 | Type::String | Type::Tuple(_) => {
                     let stored = self.one_of(&["insert", "entry"]);
