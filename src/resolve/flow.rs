@@ -285,8 +285,8 @@ mod tests {
                 None,
             ),
             (
-                "let mut a = |o: Option<u8>| -> Option<u8> { o?; let b = own;\nown(); own = b; o };",
-                Some("own"),
+                "let mut a = |o: Option<u8>| -> Option<u8> { let mut d = move || { n += 1; n }; let b = d; o?;\nd(); o };",
+                Some("d"),
             ),
             (
                 "let mut a = |o: Option<u8>| -> Option<u8> {\nlet b = own; if c { return o; } own = b; o };",
