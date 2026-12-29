@@ -1281,13 +1281,18 @@ mod tests {
             ("v.remove(next())", "removeElement(&v, next())", "value"),
             ("next() == 1", "next() == 1", "value"),
             ("next() == 1 && b", "next() == 1 && b", "value"),
+            (
+                "s.insert(next()) && let None = o",
+                "insertMember(s, next()) && !o.some",
+                "value",
+            ),
             ("s.contains(&1)", "", "hasKey(s, 1)"),
             ("b", "", "b"),
         ];
         for (condition, answer, tested) in cases {
             let source = format!(
                 "enum E {{ V(u8), W }}
-                fn f(mut s: std::collections::HashSet<usize>, mut v: Vec<bool>, b: bool, mut e: E) -> u8 {{
+                fn f(mut s: std::collections::HashSet<usize>, mut v: Vec<bool>, b: bool, o: Option<u8>, mut e: E) -> u8 {{
                     let mut next = || {{ e = E::V(9); 1usize }};
                     if {condition} && let E::V(x) = e {{ x }} else {{ 0 }}
                 }}"
