@@ -358,6 +358,8 @@ names_of_go!(
         RetainElements "retainElements",
         InsertValue "insertValue",
         RemoveKey "removeKey",
+        InsertMember "insertMember",
+        RemoveMember "removeMember",
         UnwrapOption "unwrapOption",
         UnwrapResult "unwrapResult",
         ExpectOption "expectOption",
@@ -640,6 +642,8 @@ impl HelperName {
             | HelperName::RetainElements
             | HelperName::InsertValue
             | HelperName::RemoveKey
+            | HelperName::InsertMember
+            | HelperName::RemoveMember
             | HelperName::UnwrapOption
             | HelperName::UnwrapResult
             | HelperName::ExpectOption
@@ -955,6 +959,8 @@ impl HelperName {
             | HelperName::RetainElements
             | HelperName::InsertValue
             | HelperName::RemoveKey
+            | HelperName::InsertMember
+            | HelperName::RemoveMember
             | HelperName::UnwrapOption
             | HelperName::ExpectOption
             | HelperName::UnwrapOptionOr

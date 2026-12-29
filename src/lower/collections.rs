@@ -24,7 +24,7 @@ pub(super) fn used_by<A>(method: &Changing<A>) -> Used<'static> {
             _,
         ) => Used::Calculated,
         Changing::Alone(changing::Alone::Reverse)
-        | Changing::With(changing::With::DeleteKey, _)
+        | Changing::With(changing::With::AddMember | changing::With::DeleteKey, _)
         | Changing::WithTwo(changing::WithTwo::SetValue | changing::WithTwo::Swap, _) => {
             Used::InPlace
         }
@@ -266,6 +266,16 @@ impl Lowering<'_, '_> {
             Changing::With(changing::With::Retain, (_, keep)) => {
                 self.called(HelperName::RetainElements, vec![read.address(), keep])
             }
+            Changing::With(changing::With::AddMember, (_, index)) => {
+                let of = Box::new(place);
+                go::Statement::Assign {
+                    place: go::Target::Element { of, index },
+                    value: go::Expr::Literal {
+                        ty: go::Type::Empty,
+                        values: Vec::new(),
+                    },
+                }
+            }
             Changing::With(changing::With::DeleteKey, (_, key)) => go::Statement::Call {
                 callee: go::Callee::Delete,
                 arguments: vec![read, key],
@@ -293,6 +303,14 @@ impl Lowering<'_, '_> {
             Taking::With(taking::With::Entry, (ty, key)) => {
                 (HelperName::RemoveKey, vec![read, self.generic(ty, key)])
             }
+            Taking::With(taking::With::Added, (ty, member)) => (
+                HelperName::InsertMember,
+                vec![read, self.generic(ty, member)],
+            ),
+            Taking::With(taking::With::Member, (ty, member)) => (
+                HelperName::RemoveMember,
+                vec![read, self.generic(ty, member)],
+            ),
             Taking::With(taking::With::Element, (_, index)) => {
                 (HelperName::RemoveElement, vec![read.address(), index])
             }
@@ -500,6 +518,74 @@ mod tests {
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let found: Vec<&str> = lines.skip(1).take_while(|line| *line != "}").collect();
             assert_eq!(found, [format!("\t{expected}")], "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changed_with_member_of_a_set_then_returns_a_helper_only_for_a_used_answer() {
+        let cases = [
+            ("s.insert(a);", "s[a] = struct{}{}"),
+            ("let _ = s.insert(a);", "s[a] = struct{}{}"),
+            ("r.insert(1);", "(*r)[1] = struct{}{}"),
+            ("e.insert(E::B(a));", "e[EB{Field0: a}] = struct{}{}"),
+            ("s.remove(&a);", "delete(s, a)"),
+            ("e.remove(&E::A);", "delete(e, EA{})"),
+            ("b = s.insert(a);", "b = insertMember(s, a)"),
+            ("b = r.remove(&a);", "b = removeMember(*r, a)"),
+            (
+                "b = e.insert(E::B(a));",
+                "b = insertMember(e, E(EB{Field0: a}))",
+            ),
+            ("b = e.remove(&E::A);", "b = removeMember(e, E(EA{}))"),
+            (
+                "s.insert({ r.remove(&1); a });",
+                "var value uint8
+                {
+                delete(*r, 1)
+                value = a
+                }
+                s[value] = struct{}{}",
+            ),
+            (
+                "m.entry(a).or_default().insert(1);",
+                "var value map[uint8]struct{} = orInsert(m, a, map[uint8]struct{}{})
+                value[1] = struct{}{}",
+            ),
+            (
+                "b = m.entry(a).or_default().insert(1);",
+                "var value map[uint8]struct{} = orInsert(m, a, map[uint8]struct{}{})
+                b = insertMember(value, 1)",
+            ),
+            (
+                "b = s.len() == 1 && s.insert(1);",
+                "if uint(len(s)) == 1 {
+                b = insertMember(s, 1)
+                } else {
+                b = false
+                }",
+            ),
+            (
+                "g(s.len(), s.insert(1), s.contains(&1));",
+                "var value uint = uint(len(s))
+                var value2 bool = insertMember(s, 1)
+                G(value, value2, hasKey(s, 1))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }}
+                fn g(a: usize, b: bool, c: bool) {{}}
+                fn f(mut s: HashSet<u8>, r: &mut HashSet<u8>, mut e: HashSet<E>, mut m: HashMap<u8, HashSet<u8>>, a: u8, mut b: bool) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 }

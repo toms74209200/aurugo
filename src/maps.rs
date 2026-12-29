@@ -61,6 +61,14 @@ pub(crate) fn method<V: Copy>(
             let method = Taking::WithTwo(taking::WithTwo::Replaced, parameters);
             Called::Taking(method, Returned::OptionOfValue(value))
         }
+        ("insert", Receiver::Set) => {
+            let method = Taking::With(taking::With::Added, Parameter::Key);
+            Called::Taking(method, Returned::Bool)
+        }
+        ("remove", Receiver::Set) => {
+            let method = Taking::With(taking::With::Member, Parameter::Sought);
+            Called::Taking(method, Returned::Bool)
+        }
         ("remove", Receiver::MapTo(value)) => {
             let method = Taking::With(taking::With::Entry, Parameter::Sought);
             Called::Taking(method, Returned::OptionOfValue(value))

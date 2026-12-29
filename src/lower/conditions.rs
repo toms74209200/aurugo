@@ -6,7 +6,7 @@ use crate::lower::{Form, Lifted, Lowering, form};
 use crate::primitive::Logical;
 use crate::program::{
     Block, Case, Checked, Condition, Expr, Kind, Lent, LocalId, MatchedValue, Place, Statement,
-    Step, Type, Usage,
+    Step, Taking, Type, Usage,
 };
 
 type Statements = Vec<go::Statement>;
@@ -58,6 +58,16 @@ pub(super) fn is_place(source: &Expr<Type>) -> bool {
         Kind::Tuple(parts) => parts.iter().all(is_place),
         _ => false,
     }
+}
+
+fn is_answer_of_a_set(condition: &Expr<Type>) -> bool {
+    matches!(
+        condition.kind,
+        Kind::Taking {
+            taking: Taking::Library(_),
+            ..
+        }
+    )
 }
 
 fn is_bound_apart(cases: &AtLeastOne<Case<Type>>) -> bool {
@@ -128,7 +138,15 @@ impl<'a, 'd> Lowering<'a, 'd> {
     }
 
     fn holding(&mut self, source: &Expr<Type>) -> Check {
-        let Lifted { before, value } = self.value(source);
+        let Lifted { before, value } = match &source.kind {
+            Kind::Not(operand) if is_answer_of_a_set(operand) => {
+                let Lifted { before, value } = self.immediate(operand);
+                let value = go::Expr::Not(Box::new(value));
+                Lifted { before, value }
+            }
+            _ if is_answer_of_a_set(source) => self.immediate(source),
+            _ => self.value(source),
+        };
         Check {
             before,
             conditions: AtLeastOne {
@@ -1136,6 +1154,73 @@ mod tests {
             let source = format!(
                 "struct S {{ o: Option<u8> }}
                 fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_holding_with_answer_of_a_set_then_returns_it_as_the_condition() {
+        let cases = [
+            (
+                "if s.insert(1) { a = 2; }",
+                "if insertMember(s, 1) {
+                a = 2
+                }",
+            ),
+            (
+                "if !s.remove(&a) { a = 2; }",
+                "if !removeMember(s, a) {
+                a = 2
+                }",
+            ),
+            (
+                "while s.insert(a) { a += 1; }",
+                "for insertMember(s, a) {
+                a = add(a, 1)
+                }",
+            ),
+            (
+                "if let Some(b) = o && s.insert(b) { a = b; }",
+                "if o.some {
+                var b uint8 = o.value
+                if insertMember(s, b) {
+                a = b
+                }
+                }",
+            ),
+            (
+                "if let E::V(b) = e { if b.insert(1) { a = 2; } }",
+                "asEV, isEV := (*e).(EV)
+                if isEV {
+                var b *map[uint8]struct{} = &asEV.Field0
+                var value bool = insertMember(*b, 1)
+                *e = asEV
+                if value {
+                a = 2
+                }
+                }",
+            ),
+            (
+                "if !v.pop().is_some() { a = 2; }",
+                "var option Option[uint8] = popLast(&v)
+                if !option.some {
+                a = 2
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashSet; enum E {{ V(HashSet<u8>), W }}
+                fn f(mut s: HashSet<u8>, mut a: u8, o: Option<u8>, e: &mut E, mut v: Vec<u8>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

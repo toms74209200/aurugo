@@ -878,6 +878,9 @@ mod tests {
             ("h.contains(\"a\")", "bool"),
             ("h.contains(&k)", "bool"),
             ("h.contains(k)", "bool"),
+            ("h.insert(\"a\".to_string())", "bool"),
+            ("h.remove(\"a\")", "bool"),
+            ("h.remove(k)", "bool"),
             ("h.clone()", "HashSet<String>"),
             ("HashSet::new()", "HashSet<String>"),
             ("HashSet::default()", "HashSet<String>"),
@@ -1720,6 +1723,9 @@ mod tests {
             "m.contains_key(\nv);",
             "h.contains(\n&true);",
             "h.contains(\n1);",
+            "h.insert(\ntrue);",
+            "h.insert(\n&1);",
+            "h.remove(\n1);",
             "{ let mut a = HashMap::new(); a.get(\n&true); a.insert(1u8, 1u8); }",
         ];
         for body in cases {
@@ -1745,6 +1751,8 @@ mod tests {
             ("m.clone().insert(1, 1);", "insert"),
             ("m.clone().remove(&1);", "remove"),
             ("m.clone().clear();", "clear"),
+            ("h.clone().insert(1);", "insert"),
+            ("h.clone().remove(&1);", "remove"),
             ("h.clone().clear();", "clear"),
             ("t.clone().push_str(\"a\");", "push_str"),
             ("t.clone().push('a');", "push"),

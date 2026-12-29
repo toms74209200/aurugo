@@ -473,4 +473,37 @@ mod tests {
             assert_eq!(program, expected, "{body}");
         }
     }
+
+    #[test]
+    fn when_method_of_map_with_unsupported_method_of_a_set_then_returns_its_name_with_its_line() {
+        let cases = [
+            ("retain", "|b| *b > 1"),
+            ("extend", "s.clone()"),
+            ("iter", ""),
+            ("drain", ""),
+            ("get", "&1"),
+            ("take", "&1"),
+            ("replace", "1"),
+            ("union", "&s"),
+            ("intersection", "&s"),
+            ("difference", "&s"),
+            ("symmetric_difference", "&s"),
+            ("is_subset", "&s"),
+            ("is_superset", "&s"),
+            ("is_disjoint", "&s"),
+            ("reserve", "1"),
+            ("capacity", ""),
+        ];
+        for (name, arguments) in cases {
+            let source = format!(
+                "use std::collections::HashSet; fn f(s: HashSet<u8>, mut t: HashSet<u8>) {{ t\n.{name}({arguments}); }}"
+            );
+            let construct = "method of a HashSet";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{source}");
+        }
+    }
 }

@@ -3431,6 +3431,22 @@ func (it *splitIter) Next() Option[string] {
 	return None[V]()
 }"#,
             ),
+            HelperName::InsertMember => (
+                "adds a member to a set and returns whether it is new.",
+                r#"[T comparable](members map[T]struct{}, member T) bool {
+	_, found := members[member]
+	members[member] = struct{}{}
+	return !found
+}"#,
+            ),
+            HelperName::RemoveMember => (
+                "removes a member from a set and returns whether it was there.",
+                r#"[T comparable](members map[T]struct{}, member T) bool {
+	_, found := members[member]
+	delete(members, member)
+	return found
+}"#,
+            ),
             HelperName::UnwrapOption => (
                 "returns the value, or panics if there is none.",
                 r#"[T any](o Option[T]) T {
@@ -8444,6 +8460,8 @@ func F() {
             (HelperName::RetainElements, "retainElements"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
+            (HelperName::InsertMember, "insertMember"),
+            (HelperName::RemoveMember, "removeMember"),
             (HelperName::UnwrapOption, "unwrapOption"),
             (HelperName::UnwrapResult, "unwrapResult"),
             (HelperName::ExpectOption, "expectOption"),

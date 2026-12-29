@@ -72,6 +72,7 @@ pub(crate) mod changing {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Push,
+        AddMember,
         DeleteKey,
         Truncate,
         TruncateText,
@@ -100,6 +101,8 @@ pub(crate) mod taking {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum With {
         Entry,
+        Added,
+        Member,
         Element,
         Char,
         ElementBySwap,

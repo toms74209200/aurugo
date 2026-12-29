@@ -61,7 +61,14 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
         }
         Kind::Taking {
             place,
-            taking: Taking::Library(Method::With(taking::With::Entry, key)),
+            taking: Taking::Library(Method::With(taking::With::Added, member)),
+        } => {
+            let change = Change::Library(Method::With(changing::With::AddMember, member));
+            Statement::Change { place, change }
+        }
+        Kind::Taking {
+            place,
+            taking: Taking::Library(Method::With(taking::With::Entry | taking::With::Member, key)),
         } => {
             let change = Change::Library(Method::With(changing::With::DeleteKey, key));
             Statement::Change { place, change }
