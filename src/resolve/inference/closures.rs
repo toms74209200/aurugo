@@ -235,8 +235,11 @@ impl Inference<'_> {
                 }
             };
             let mut changed = self.changes[changes.clone()].iter();
-            let is_shared =
-                captured.capturing == Capturing::AsUsed && changed.any(|root| root.local() == of);
+            let is_shared = captured.capturing == Capturing::AsUsed
+                && changed.any(|root| match root {
+                    Root::Itself(local) => *local == of,
+                    Root::Behind(local) => self.bound_through(*local).any(|local| local == of),
+                });
             if is_copied && is_shared {
                 let construct = "replacement before the last use of a closure that changes";
                 return Err(unsupported(construct));
@@ -882,6 +885,41 @@ mod tests {
             let opened = locals.filter(|local| local.changed_by == ChangedBy::AfterANewTarget);
             let opened: Vec<&str> = opened.map(|local| local.name.as_str()).collect();
             assert_eq!(opened, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_closure_that_matches_an_old_target_then_returns_error_if_it_changes_it() {
+        let cases = [
+            ("if let Some(n) = m { *n += 1; }", Some("m")),
+            ("if let Some(n) = m { let i = n; *i += 1; }", Some("m")),
+            (
+                "if let Some(n) = m { let i = &mut *n; *i += 1; }",
+                Some("m"),
+            ),
+            ("if let E::A(n) = e { *n += 1; }", Some("e")),
+            ("if let E::A(n) = &mut *e { *n += 1; }", Some("e")),
+            ("let (n, _) = p; *n += 1;", Some("p")),
+            ("if let Some(n) = m { i = *n; }", None),
+            (
+                "if let Some(n) = m { let mut j = *n; j += 1; i = j; }",
+                None,
+            ),
+            ("let (n, _) = p; i += *n;", None),
+        ];
+        for (body, name) in cases {
+            let source = format!(
+                "enum E {{ A(u8), B }} fn f<'a>(mut m: &'a mut Option<u8>, k: &'a mut Option<u8>, mut e: &'a mut E, g: &'a mut E, mut p: &'a mut (u8, u8), q: &'a mut (u8, u8)) {{
+                    let mut i = 0; let mut d =\n|| {{ {body} }}; m = k; e = g; p = q; d(); }}"
+            );
+            let construct = "replacement before the last use of a closure that changes";
+            let expected = name.map(|name| {
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                Error { line: 3, reason }
+            });
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), expected, "{body}");
         }
     }
 

@@ -509,6 +509,13 @@ impl Inference<'_> {
         Ok(Expr { ty, kind })
     }
 
+    pub(super) fn bound_through(&self, local: LocalId) -> impl Iterator<Item = LocalId> {
+        std::iter::successors(Some(local), |local| {
+            let bound = self.bound.iter().find(|bound| bound.local == *local)?;
+            bound.provenance.source.reference()
+        })
+    }
+
     pub(super) fn opened_through(&self, local: LocalId) -> impl Iterator<Item = LocalId> {
         std::iter::successors(Some(local), |local| self.copied.get(local)?.source.root())
     }
