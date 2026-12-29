@@ -10,6 +10,7 @@ enum Shape {
     Circle(u8),
     Nested(Inner),
     Boxed(Box<Inner>),
+    Path(Vec<u8>),
     Empty,
 }
 use Shape::Circle;
@@ -33,6 +34,9 @@ struct Holder {
 
 fn run_once(mut step: impl FnMut()) {
     step();
+}
+fn bump(count: &mut u8, by: u8) {
+    *count += by;
 }
 fn given_back<F: FnMut()>(step: F) -> F {
     step
@@ -263,15 +267,30 @@ fn in_maps<'a>(mut a: &'a mut HashMap<u8, Holder>, b: &'a mut HashMap<u8, Holder
         holder.shape = Shape::Empty;
     }
 }
-fn still_open<'a>(mut a: &'a mut Holder, b: &'a mut Holder) {
+fn still_open<'a>(mut a: &'a mut Holder, b: &'a mut Holder, c: &'a mut Holder, d: &'a mut Holder) {
     if let Circle(n) = &mut a.inside.shape {
         *n += 1;
         a = b;
         *n += 1;
     }
+    if let Circle(n) = &mut a.inside.deeper.0 {
+        bump(n, {
+            a = c;
+            4
+        });
+    }
+    if let Shape::Path(list) = &mut a.boxed_pair.0 {
+        list.push({
+            a = d;
+            list_length(&a.list)
+        });
+    }
     if let Circle(n) = &mut a.inside.shape {
         *n += 10;
     }
+}
+fn list_length(list: &[Shape]) -> u8 {
+    list.iter().map(|_| 1).sum()
 }
 fn gone_before<'a>(mut a: &'a mut Shape, b: &'a mut Shape) {
     if let Circle(n) = a {
@@ -331,8 +350,10 @@ pub fn run() {
     println!("{a:?} {b:?}");
     in_fields_behind_a_box(&mut a, &mut b);
     println!("{a:?} {b:?}");
-    still_open(&mut a, &mut b);
-    println!("{a:?} {b:?}");
+    let (mut c, mut d) = (holder_of(1), holder_of(1));
+    c.boxed_pair.0 = Shape::Path(vec![1]);
+    still_open(&mut a, &mut b, &mut c, &mut d);
+    println!("{a:?} {b:?} {c:?} {d:?}");
     let (mut one, mut two) = (HashMap::new(), HashMap::new());
     one.insert(1, holder_of(1));
     two.insert(1, holder_of(1));
