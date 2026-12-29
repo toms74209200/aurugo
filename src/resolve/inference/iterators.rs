@@ -1170,6 +1170,7 @@ impl Inference<'_> {
         items: OpenExpr,
         asks: Asks,
     ) -> Result<Asked, Error> {
+        let items = self.iterable(line, items)?;
         if let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) {
             let layers = self.unknowns.steps(items.ty).layers;
             let unasked = self.unasked(&layers, running);
@@ -2031,8 +2032,6 @@ mod tests {
             ("v.iter().filter(|a| true).step_by(1)\n.rev();", "", ""),
             ("v.iter()\n.chain::<u8>(1);", of_iterator, "chain"),
             ("v.iter()\n.zip();", of_iterator, "zip"),
-            ("v.iter().zip(\n&mut w);", "iterator over", "&mut"),
-            ("v.iter().chain(\n&mut w);", "iterator over", "&mut"),
             (
                 "v.iter().chain(\nHashMap::new());",
                 "iterator over",

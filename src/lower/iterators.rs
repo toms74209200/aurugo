@@ -1468,6 +1468,12 @@ mod tests {
                 }",
             ),
             (
+                "for x in v.iter_mut().chain(&mut w) { *x += 1; }",
+                "for x := range valuesOf(chainIter(iterPointers(v), iterPointers(w))) {
+                *x = add(*x, 1)
+                }",
+            ),
+            (
                 "for x in v.iter_mut().chain(w.iter_mut()) { *x += 1; }",
                 "for x := range valuesOf(chainIter(iterPointers(v), iterPointers(w))) {
                 *x = add(*x, 1)
@@ -1479,6 +1485,23 @@ mod tests {
                 var x *int32 = value.Field0
                 var y int32 = value.Field1
                 *x = add(*x, y)
+                }",
+            ),
+            (
+                "for (x, y) in v.iter_mut().zip(&mut w) { *x += 1; *y += 1; }",
+                "for value := range valuesOf(zipIndexed(iterPointers(v), iterPointers(w))) {
+                var x *int32 = value.Field0
+                var y *int32 = value.Field1
+                *x = add(*x, 1)
+                *y = add(*y, 1)
+                }",
+            ),
+            (
+                "for (x, y) in v.iter().zip(l) { *y += x; }",
+                "for value := range valuesOf(zipIndexed(iterSlice(v), iterPointers(l))) {
+                var x int32 = value.Field0
+                var y *int32 = value.Field1
+                *y = add(*y, x)
                 }",
             ),
             (
