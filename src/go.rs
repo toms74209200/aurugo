@@ -4142,11 +4142,8 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 }"#,
             ),
             HelperName::IntersectionOf => (
-                "returns the members that both sets have, in the order of the smaller one.",
+                "returns the members that both sets have.",
                 r#"[T comparable](a, b map[T]struct{}) []T {
-	if len(a) > len(b) {
-		a, b = b, a
-	}
 	return slices.DeleteFunc(keysOf(a), func(member T) bool { return !hasKey(b, member) })
 }"#,
             ),

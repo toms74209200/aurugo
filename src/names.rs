@@ -839,11 +839,10 @@ impl HelperName {
             HelperName::CollectSet => &[HelperName::InsertMembers],
             HelperName::InOrder => &[HelperName::KeysOf],
             HelperName::KeysOf => &[HelperName::CompareKeys],
-            HelperName::UnionOf => &[HelperName::KeysOf, HelperName::DifferenceOf],
             HelperName::IntersectionOf | HelperName::DifferenceOf => {
                 &[HelperName::KeysOf, HelperName::HasKey]
             }
-            HelperName::SymmetricDifferenceOf => &[HelperName::DifferenceOf],
+            HelperName::UnionOf | HelperName::SymmetricDifferenceOf => &[HelperName::DifferenceOf],
             HelperName::IsSubset | HelperName::IsDisjoint => &[HelperName::HasKey],
             HelperName::IsSuperset => &[HelperName::IsSubset],
             HelperName::CompareKeys => &[HelperName::FromBool],
