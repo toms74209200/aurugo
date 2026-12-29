@@ -11,7 +11,7 @@ use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, Consumer, ConsumerAlone, ConsumerWith, ConsumerWithTwo,
-    Counted, Effect, Expr, Given, InTurn, Kind, LentRange, Seeking, Total, Type, Walk,
+    Counted, Effect, Expr, InTurn, Kind, LentRange, Seeking, Total, Type, Walk,
 };
 use crate::texts;
 
@@ -245,7 +245,7 @@ impl Lowering<'_, '_> {
                 let value = self.read_text_alone(texts::Alone::Chars, value);
                 Some(Lifted { before, value })
             }
-            (Kind::Iterated(Walk::Elements(Given::ByValue), parts), _, Type::Vec(_))
+            (Kind::Iterated(Walk::Elements(_), parts), _, Type::Vec(_))
                 if let Kind::Read {
                     method:
                         Reading::Alone(
@@ -261,11 +261,7 @@ impl Lowering<'_, '_> {
                 Some(self.value(parts))
             }
             (Kind::Iterated(Walk::Chars, text), _, Type::String) => Some(self.value(text)),
-            (
-                Kind::Iterated(Walk::Elements(Given::ByValue), parts),
-                Type::Iterator(item, _),
-                Type::String,
-            ) => {
+            (Kind::Iterated(Walk::Elements(_), parts), Type::Iterator(item, _), Type::String) => {
                 let Lifted { before, value } = self.value(parts);
                 let concat = match ty(self.support.named, item) {
                     go::Type::Rune => reading::Alone::ConcatChars,
@@ -1587,6 +1583,18 @@ mod tests {
                 return *x
                 }))
                 var a int32 = H(value, value2)
+                _ = a",
+            ),
+            (
+                "let mut c = || r.iter_mut().map(|x| { *x += 1; *x }).sum::<i32>(); let a = h(c(), c());",
+                "var c func() int32 = func() int32 {
+                return sumIter(mapIter(iterPointers(*r), func(x *int32) int32 {
+                *x = add(*x, 1)
+                return *x
+                }))
+                }
+                var value int32 = c()
+                var a int32 = H(value, c())
                 _ = a",
             ),
             (

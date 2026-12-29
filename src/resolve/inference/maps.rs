@@ -534,6 +534,8 @@ mod tests {
             "s.entry(1).or_insert(S { n: 1 }).n = 1;",
             "s.entry(1).or_insert(S { n: 1 }).q();",
             "let mut c = HashMap::new(); *c.entry(1).or_insert(2u8) += 1;",
+            "for c in v.get_mut(&1).unwrap() { *c += 1; }",
+            "for c in v.entry(1).or_default().iter_mut() { *c += 1; }",
             "let mut c = HashMap::new(); c.entry(\"a\").or_insert_with(Vec::new).push(1);",
             "o = h; *o.entry(1).or_insert(2) += 1;",
             "*o.entry(1).or_insert(2) += { o = h; 1 };",

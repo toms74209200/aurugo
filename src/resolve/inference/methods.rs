@@ -202,13 +202,12 @@ impl<'a> Inference<'a> {
                 Ok(borrowed.into())
             });
         }
-        let written = self.method_by_name(line, &steps, name)?;
         let is_lent = self.element_lent(receiver.expr().ty).is_some();
         let mut layers = steps.layers.iter();
         let is_shared = layers.any(|layer| matches!(layer, Inferred::Reference(_)));
-        let lends = match (&written, name, steps.value, arguments) {
-            (None, "iter_mut", Value::Vec(_) | Value::Slice(_), []) => !is_shared,
-            (None, "into_iter", _, []) => is_lent,
+        let lends = match (name, steps.value, arguments) {
+            ("iter_mut", Value::Vec(_) | Value::Slice(_), []) => !is_shared,
+            ("into_iter", _, []) => is_lent,
             _ => false,
         };
         let is_place = matches!(receiver.expr().kind, Kind::Local(_)) || !is_lent;
@@ -223,6 +222,7 @@ impl<'a> Inference<'a> {
             }
             (false, _) => {}
         }
+        let written = self.method_by_name(line, &steps, name)?;
         let character = match self.unknowns.found(Inferred::Value(steps.value)) {
             Inferred::Value(Value::Char) => Some(CharOrByte::Char),
             Inferred::Value(Value::Integer(Integer::U8)) => Some(CharOrByte::Byte),

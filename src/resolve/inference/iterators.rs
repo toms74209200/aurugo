@@ -2198,6 +2198,16 @@ mod tests {
                 "iterator over",
                 "&mut",
             ),
+            (
+                "let mut c = HashMap::new(); c.insert(1, vec![1]); for x in\nif v.is_empty() { c.get_mut(&1).unwrap() } else { &mut v } {}",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
+            (
+                "let mut c = HashMap::new(); c.insert(1, 0..5); for x in\nc.get_mut(&1).unwrap() {}",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
             ("for x in\n&mut m {}", "loop over", "&mut HashMap"),
             ("for (a, b) in\n&mut m {}", "loop over", "&mut HashMap"),
             ("for x in\n&mut o {}", "loop over", "Option"),

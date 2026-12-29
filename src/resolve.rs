@@ -4002,6 +4002,7 @@ mod tests {
             "for i in if Ok(1u8) == Err(true) { 1 } else { 0 }..2u8 { i; }",
             "for i in 0..id(if Ok(1u8) == Err(true) { 1 } else { 0 }) { i; }",
             "for b in &vec![Ok(1u8) == Err(true)] { b; }",
+            "for b in &mut vec![Ok(1u8) == Err(true)] { *b = a; }",
             "{ let b = Ok(1u8) == Err(true); b; }",
             r#"println!("{}", Ok(1u8) == Err(true));"#,
             r#"panic!("{}", Ok(1u8) == Err(true));"#,
