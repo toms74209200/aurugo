@@ -25,9 +25,9 @@ use crate::parsed::{IntErrorKind, ParseError};
 use crate::primitive::{Ability, Derived, Float, Integer, RangeKind, Units};
 use crate::program::{
     ByHand, Constant, Content, Debugged, Definition, DerivedMethod, Function, FunctionId, Held,
-    Holder, Interface, InterfaceMethod, NamedConstant, NamedFunction, Need, Needed, ParameterId,
-    ParameterName, PassedFunctions, Passing, Position, Program, Storage, StoredField, TooManyParts,
-    TraitId, Type, TypeId, TypeParameter, Written, WrittenFields,
+    Holder, Interface, InterfaceMethod, NamedConstant, Need, Needed, ParameterId, ParameterName,
+    PassedFunctions, Passing, Position, Program, Storage, StoredField, TooManyParts, TraitId, Type,
+    TypeId, TypeParameter, Written, WrittenFields,
 };
 use crate::resolve::capacities::{AllUses, Uses};
 use crate::resolve::constants::values::{Initializer, Values};
@@ -39,6 +39,7 @@ use crate::resolve::generics::{
 };
 use crate::resolve::inference::{Body, Itself, Resolved, TypedMethod, Written as WrittenItem};
 use crate::resolve::names::{FreeFunction, NamedItem, Names, Namespace, Scope};
+use crate::resolve::unknowns::{Inferred, Origin, Unknowns, Value, Within};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -48,7 +49,7 @@ struct Types<'a> {
     definitions: &'a [(ModuleId, &'a syntax::Definition)],
     written_traits: &'a [WrittenTrait<'a>],
     parameters: &'a [BoundedParameter],
-    functions: &'a [(&'a str, Type)],
+    functions: &'a [(&'a str, Rc<Type>)],
     own: Option<Own<'a>>,
 }
 
@@ -58,8 +59,7 @@ struct Own<'a> {
     arguments: &'a [Rc<Type>],
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum WrittenParameter {
+enum WrittenParameter {
     Named(ParameterId),
     Omitted,
 }
@@ -70,12 +70,49 @@ impl From<ParameterId> for WrittenParameter {
     }
 }
 
-trait Omittable: From<ParameterId> {
-    fn omitted(line: usize) -> Result<Self, Error>;
-    fn named(&self) -> Option<ParameterId>;
+#[derive(Debug, Clone, PartialEq)]
+enum SignatureParameter {
+    Named(ParameterId),
+    Function(NamedFunction, Rc<Type>),
 }
 
-impl Omittable for ParameterId {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct NamedFunction(usize);
+
+impl From<ParameterId> for SignatureParameter {
+    fn from(id: ParameterId) -> Self {
+        SignatureParameter::Named(id)
+    }
+}
+
+impl Type<SignatureParameter> {
+    fn without_names(&self) -> Type {
+        self.given(&|parameter| match parameter {
+            SignatureParameter::Named(id) => Type::Parameter(*id),
+            SignatureParameter::Function(_, function) => function.as_ref().clone(),
+        })
+    }
+}
+
+trait Parameter: From<ParameterId> {
+    fn omitted(line: usize) -> Result<Self, Error>;
+
+    fn is_omitted(&self) -> bool {
+        false
+    }
+
+    fn function(_types: Types<'_>, _name: &syntax::QualifiedName) -> Option<Self> {
+        None
+    }
+
+    fn inside(ty: Type<Self>) -> Result<Rc<Type<Self>>, TooManyParts> {
+        ty.inside()
+    }
+
+    fn declared(&self, unknowns: &mut Unknowns<'_>, line: usize, within: Within) -> Inferred;
+}
+
+impl Parameter for ParameterId {
     fn omitted(line: usize) -> Result<Self, Error> {
         let construct = "type in a declaration";
         let name = "_".to_string();
@@ -83,20 +120,53 @@ impl Omittable for ParameterId {
         Err(Error { line, reason })
     }
 
-    fn named(&self) -> Option<ParameterId> {
-        Some(*self)
+    fn declared(&self, _unknowns: &mut Unknowns<'_>, _line: usize, within: Within) -> Inferred {
+        within.argument(*self)
     }
 }
 
-impl Omittable for WrittenParameter {
+impl Parameter for SignatureParameter {
+    fn omitted(line: usize) -> Result<Self, Error> {
+        ParameterId::omitted(line).map(SignatureParameter::Named)
+    }
+
+    fn function(types: Types<'_>, name: &syntax::QualifiedName) -> Option<Self> {
+        let mut functions = types.functions.iter().zip((0..).map(NamedFunction));
+        let ((_, function), id) = functions.find(|((of, _), _)| name.segments() == [*of])?;
+        Some(SignatureParameter::Function(id, Rc::clone(function)))
+    }
+
+    fn inside(ty: Type<Self>) -> Result<Rc<Type<Self>>, TooManyParts> {
+        ty.without_names().inside()?;
+        Ok(Rc::new(ty))
+    }
+
+    fn declared(&self, unknowns: &mut Unknowns<'_>, line: usize, within: Within) -> Inferred {
+        match self {
+            SignatureParameter::Named(id) => within.argument(*id),
+            SignatureParameter::Function(named, function) => {
+                unknowns.named_function(line, (*named, function), within)
+            }
+        }
+    }
+}
+
+impl Parameter for WrittenParameter {
     fn omitted(_line: usize) -> Result<Self, Error> {
         Ok(WrittenParameter::Omitted)
     }
 
-    fn named(&self) -> Option<ParameterId> {
+    fn is_omitted(&self) -> bool {
+        matches!(self, WrittenParameter::Omitted)
+    }
+
+    fn declared(&self, unknowns: &mut Unknowns<'_>, line: usize, within: Within) -> Inferred {
         match self {
-            WrittenParameter::Named(id) => Some(*id),
-            WrittenParameter::Omitted => None,
+            WrittenParameter::Named(id) => within.argument(*id),
+            WrittenParameter::Omitted => {
+                let origin = Origin { line, of: "_" };
+                Inferred::Value(Value::Open(unknowns.slot(origin, None)))
+            }
         }
     }
 }
@@ -167,8 +237,12 @@ impl<'a> Types<'a> {
         found.map(ParameterId)
     }
 
-    fn implementor(&self, of: &syntax::Pattern, bounds: &[syntax::Bound]) -> Result<Type, Error> {
-        if let Some(function) = generics::function(*self, &bounds.iter().collect(), None)? {
+    fn implementor(
+        &self,
+        of: &syntax::Pattern,
+        bounds: &[syntax::Bound],
+    ) -> Result<Type<SignatureParameter>, Error> {
+        if let Some(function) = generics::function(*self, &bounds.iter().collect())? {
             return Ok(function);
         }
         let line = of.line;
@@ -184,7 +258,7 @@ impl<'a> Types<'a> {
             matches!(&declared.name, ParameterName::Implementor { parameter, .. } if parameter == name)
         });
         let found = found.ok_or_else(|| unsupported("`impl` parameter of a trait function", name));
-        Ok(Type::Parameter(ParameterId(found?)))
+        Ok(Type::Parameter(ParameterId(found?).into()))
     }
 }
 
@@ -284,8 +358,8 @@ enum Variant<'a> {
 }
 
 struct Signature {
-    parameters: Vec<Type>,
-    result: Option<Type>,
+    parameters: Vec<Type<SignatureParameter>>,
+    result: Option<Type<SignatureParameter>>,
 }
 
 struct DeclaredFunction {
@@ -352,10 +426,9 @@ impl Signature {
             parameters: &parameters,
             ..types.at(source.module)
         };
-        let functions = (0..).map(NamedFunction).zip(functions);
-        let functions = functions.filter_map(|(id, (name, bounds))| {
-            let function = generics::function(types, &bounds, Some(id)).transpose()?;
-            Some(function.map(|ty| (name, ty)))
+        let functions = functions.into_iter().filter_map(|(name, bounds)| {
+            let function = generics::function(types, &bounds).transpose()?;
+            Some(function.map(|ty| (name, Rc::new(ty))))
         });
         let functions: Vec<_> = functions.collect::<Result<_, _>>()?;
         let types = Types {
@@ -367,8 +440,8 @@ impl Signature {
             .own
             .map(|Own { ty, arguments }| Type::Defined(ty, arguments.to_vec()));
         let written = signature.parameters.iter().chain(&signature.result);
-        let compared = written.chain(&own);
-        let compared = compared.flat_map(|ty| compared_in(declarations, ty));
+        let compared = written.map(Type::without_names).chain(own);
+        let compared = compared.flat_map(|ty| compared_in(declarations, &ty));
         let compared: HashSet<ParameterId> = compared.collect();
         Ok((raised(parameters, compared), signature))
     }
@@ -487,8 +560,8 @@ impl From<DeclaredTrait<'_>> for Interface {
             let Signature { parameters, result } = signature;
             InterfaceMethod {
                 name,
-                parameters,
-                result,
+                parameters: parameters.iter().map(Type::without_names).collect(),
+                result: result.as_ref().map(Type::without_names),
             }
         });
         Self {
@@ -1716,7 +1789,7 @@ fn contained(ty: &Type) -> Vec<TypeId> {
     }
 }
 
-fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>, Error> {
+fn ty<P: Parameter>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>, Error> {
     let unsupported = |construct, name: &syntax::QualifiedName| {
         let line = name.line;
         let name = name.to_string();
@@ -1744,7 +1817,7 @@ fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>,
     let too_large = "size of the type inside";
     let inside = |(line, name): (usize, String), inside: Type<P>| {
         let inside = without_mutable((line, &name), inside)?;
-        inside.inside().map_err(|TooManyParts| {
+        P::inside(inside).map_err(|TooManyParts| {
             let construct = too_large;
             let reason = Reason::Meaning { construct, name };
             Error { line, reason }
@@ -1768,7 +1841,7 @@ fn ty<P: Omittable>(types: Types<'_>, written: &syntax::Type) -> Result<Type<P>,
             }
             None => Err(unsupported("reference to", &named.name)),
             Some(to) => {
-                let to = to.inside();
+                let to = P::inside(to);
                 let to = to.map_err(|TooManyParts| unsupported(too_large, &named.name));
                 Ok(Type::Reference(to?))
             }
@@ -1836,17 +1909,16 @@ fn written_tuple(parts: usize) -> String {
     }
 }
 
-fn value_type<P: Omittable>(
+fn value_type<P: Parameter>(
     types: Types<'_>,
     name: &syntax::QualifiedName,
     arguments: &[syntax::Type],
 ) -> Result<Option<Type<P>>, Error> {
     let named = |id: &ParameterId| Type::Parameter(P::from(*id));
-    let mut functions = types.functions.iter();
-    if let Some((_, function)) = functions.find(|(named, _)| name.segments() == [*named])
+    if let Some(function) = P::function(types, name)
         && arguments.is_empty()
     {
-        return Ok(Some(function.given(&named)));
+        return Ok(Some(Type::Parameter(function)));
     }
     match (types.parameter(name), types.own, arguments) {
         (Some(id), _, []) => Ok(Some(named(&id))),
@@ -1855,7 +1927,7 @@ fn value_type<P: Omittable>(
     }
 }
 
-fn type_of_item<P: Omittable>(
+fn type_of_item<P: Parameter>(
     types: Types<'_>,
     item: &NamedItem,
     name: &syntax::QualifiedName,
@@ -1868,7 +1940,7 @@ fn type_of_item<P: Omittable>(
         Error { line, reason }
     };
     let inside = |ty: Type<P>| {
-        let inside = without_mutable((name.line, &name.to_string()), ty)?.inside();
+        let inside = P::inside(without_mutable((name.line, &name.to_string()), ty)?);
         inside.map_err(|TooManyParts| unsupported("size of the type inside"))
     };
     let argument = |written| inside(ty(types, written)?);
@@ -1930,10 +2002,10 @@ fn type_of_item<P: Omittable>(
     Ok(Some(found))
 }
 
-fn range_to<P: Omittable>(kind: RangeKind, end: Rc<Type<P>>) -> Option<Type<P>> {
+fn range_to<P: Parameter>(kind: RangeKind, end: Rc<Type<P>>) -> Option<Type<P>> {
     match &*end {
         Type::Integer(_) | Type::Float(_) | Type::Char => {}
-        Type::Parameter(parameter) if parameter.named().is_none() => {}
+        Type::Parameter(parameter) if parameter.is_omitted() => {}
         _ => return None,
     }
     Some(Type::Range(kind, end))
@@ -2787,6 +2859,23 @@ mod tests {
                 let error = resolve(&parse(0, &source).unwrap().items.into()).err();
                 assert_eq!(error, (!is_resolved).then_some(expected), "{name} {layers}");
             }
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_reference_to_a_large_named_closure_then_returns_error_with_its_name() {
+        for (parts, is_resolved) in [(126, true), (127, false)] {
+            let taken = format!("({})", "u8, ".repeat(parts));
+            let source = format!("fn f<F: Fn({taken})>(\na: &F) {{}}");
+            let expected = Error {
+                line: 2,
+                reason: Reason::Meaning {
+                    construct: "size of the type inside",
+                    name: "F".to_string(),
+                },
+            };
+            let error = resolve(&parse(0, &source).unwrap().items.into()).err();
+            assert_eq!(error, (!is_resolved).then_some(expected), "{parts}");
         }
     }
 
@@ -4993,7 +5082,6 @@ mod tests {
             (
                 "let c = |b: _| -> _ { b }; c(a);",
                 Type::Function {
-                    named: None,
                     parameters: vec![Rc::clone(&number)],
                     result: Some(Rc::clone(&number)),
                     effect: Effect::Nothing,

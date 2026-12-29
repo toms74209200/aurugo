@@ -817,7 +817,7 @@ pub(super) fn function<'a>(
         defaults,
         parsed: solution.parsed,
         locals,
-        result: signature.result.clone(),
+        result: signature.result.as_ref().map(Type::without_names),
         body,
     };
     Ok(Resolved {

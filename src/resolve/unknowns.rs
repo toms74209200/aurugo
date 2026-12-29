@@ -8,13 +8,13 @@ use crate::library::LastBy;
 use crate::parsed::{ParseError, Parsed};
 use crate::primitive::{Ability, Float, Integer, RangeKind};
 use crate::program::{
-    Constraint, Effect, NamedFunction, ParameterId, ParsedId, TooManyParts, TraitId, Type, TypeId,
+    Constraint, Effect, ParameterId, ParsedId, TooManyParts, TraitId, Type, TypeId,
 };
-use crate::resolve::WrittenParameter;
 use crate::resolve::at_end::{AtEnd, AtEndOfAny};
 use crate::resolve::from_end::{Follows, FromBothEnds, FromEnd, Order};
 use crate::resolve::generics::{BoundedParameter, Of};
 use crate::resolve::unending::Unending;
+use crate::resolve::{NamedFunction, Parameter};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Inferred {
@@ -378,6 +378,15 @@ pub(crate) enum Within {
     Call(Slots, CallId),
 }
 
+impl Within {
+    pub(crate) fn argument(self, id: ParameterId) -> Inferred {
+        match self {
+            Within::Function => Inferred::Value(Value::Parameter(id)),
+            Within::Instance(arguments) | Within::Call(arguments, _) => arguments.at(id),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Unknowns<'a> {
     integers: Vec<Finding<Integer>>,
@@ -644,18 +653,6 @@ impl<'a> Unknowns<'a> {
         parameters: Vec<Inferred>,
         result: Option<Inferred>,
     ) -> FunctionSlots {
-        self.functions += 1;
-        let identity = Identity::Itself(self.functions);
-        self.function_of(identity, line, parameters, result)
-    }
-
-    fn function_of(
-        &mut self,
-        identity: Identity,
-        line: usize,
-        parameters: Vec<Inferred>,
-        result: Option<Inferred>,
-    ) -> FunctionSlots {
         let origin = Origin { line, of: "|..|" };
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|ty| Argument {
@@ -663,8 +660,9 @@ impl<'a> Unknowns<'a> {
             ty: Some(ty),
         });
         let parameters: Vec<_> = parameters.collect();
+        self.functions += 1;
         FunctionSlots {
-            identity,
+            identity: Identity::Itself(self.functions),
             parameters: self.added(parameters),
             result: result.map(|ty| self.slot(origin, Some(ty))),
         }
@@ -855,7 +853,7 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn declared<P: Copy + Into<WrittenParameter>>(
+    pub(crate) fn declared<P: Parameter>(
         &mut self,
         line: usize,
         ty: &Type<P>,
@@ -882,19 +880,7 @@ impl<'a> Unknowns<'a> {
                 Inferred::Value(Value::Defined(*id, arguments))
             }
             Type::Object(id) => Inferred::Value(Value::Object(*id)),
-            Type::Parameter(parameter) => match ((*parameter).into(), within) {
-                (WrittenParameter::Omitted, _) => {
-                    let origin = Origin { line, of: "_" };
-                    Inferred::Value(Value::Open(self.slot(origin, None)))
-                }
-                (WrittenParameter::Named(id), Within::Function) => {
-                    Inferred::Value(Value::Parameter(id))
-                }
-                (
-                    WrittenParameter::Named(id),
-                    Within::Instance(arguments) | Within::Call(arguments, _),
-                ) => arguments.at(id),
-            },
+            Type::Parameter(parameter) => parameter.declared(self, line, within),
             Type::Reference(to) => {
                 let to = self.declared(line, to, within);
                 self.reference(line, to)
@@ -947,7 +933,6 @@ impl<'a> Unknowns<'a> {
                 Inferred::Value(Value::Tuple(self.tuple(line, parts)))
             }
             Type::Function {
-                named,
                 parameters,
                 result,
                 effect,
@@ -957,15 +942,7 @@ impl<'a> Unknowns<'a> {
                 let parameters = parameters.collect();
                 let result = result.as_ref();
                 let result = result.map(|ty| self.declared(line, ty, within));
-                let slots = match (named, within) {
-                    (Some(named), Within::Call(_, call)) => {
-                        let identity = Identity::Given(call, *named);
-                        self.function_of(identity, line, parameters, result)
-                    }
-                    (None, _) | (Some(_), Within::Function | Within::Instance(_)) => {
-                        self.function(line, parameters, result)
-                    }
-                };
+                let slots = self.function(line, parameters, result);
                 Inferred::Value(Value::Function(slots, *effect))
             }
             Type::Iterator(item, effect) => {
@@ -989,6 +966,21 @@ impl<'a> Unknowns<'a> {
                 self.range(line, *kind, end)
             }
         }
+    }
+
+    pub(super) fn named_function(
+        &mut self,
+        line: usize,
+        (named, function): (NamedFunction, &Type),
+        within: Within,
+    ) -> Inferred {
+        let declared = self.declared(line, function, within);
+        if let (Within::Call(_, call), Inferred::Value(Value::Function(slots, _))) =
+            (within, declared)
+        {
+            self.same_function(slots.identity, Identity::Given(call, named));
+        }
+        declared
     }
 
     pub(crate) fn found(&self, ty: Inferred) -> Inferred {
@@ -1454,7 +1446,6 @@ impl Inferred {
                 Type::Tuple(slots.slots().map(slot).transposed()?)
             }
             Inferred::Value(Value::Function(slots, effect)) => Type::Function {
-                named: None,
                 parameters: slots
                     .parameters
                     .slots()
@@ -1716,13 +1707,11 @@ mod tests {
             AtLeastOne::new(parts.iter().copied().cloned()).map_or(Type::Unit, Type::Tuple)
         };
         let function = |parameters: &[&Rc<Type>], result: Option<&Rc<Type>>| Type::Function {
-            named: None,
             parameters: parameters.iter().copied().cloned().collect(),
             result: result.cloned(),
             effect: Effect::Nothing,
         };
         let changing = Type::Function {
-            named: None,
             parameters: vec![],
             result: None,
             effect: Effect::Outside,

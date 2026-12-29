@@ -5,12 +5,12 @@ use crate::error::{Error, Reason};
 use crate::parsed::IntErrorKind;
 use crate::primitive::{Ability, Derived};
 use crate::program::{
-    Constraint, Effect, FunctionId, Held, NamedFunction, ParameterId, ParameterName, TooManyParts,
-    TraitId, Type, TypeId,
+    Constraint, Effect, FunctionId, Held, ParameterId, ParameterName, TooManyParts, TraitId, Type,
+    TypeId,
 };
 use crate::resolve::names::NamedItem;
 use crate::resolve::{
-    Declaration, Inside, Sharing, Types, WrittenMethod, repeated, ty, written_tuple,
+    Declaration, Inside, Parameter, Sharing, Types, WrittenMethod, repeated, ty, written_tuple,
 };
 use crate::syntax;
 
@@ -248,11 +248,10 @@ fn known(library: &str) -> Option<Known> {
     }
 }
 
-pub(super) fn function(
+pub(super) fn function<P: Parameter>(
     types: Types<'_>,
     bounds: &Bounds<'_>,
-    named: Option<NamedFunction>,
-) -> Result<Option<Type>, Error> {
+) -> Result<Option<Type<P>>, Error> {
     let Some((called, syntax::FunctionType { parameters, result })) = function_type(bounds) else {
         return Ok(None);
     };
@@ -262,17 +261,17 @@ pub(super) fn function(
         let reason = Reason::Meaning { construct, name };
         Error { line, reason }
     };
-    let library = |bound: &syntax::Bound| match types.item(&bound.name) {
+    let named = |bound: &syntax::Bound| match types.item(&bound.name) {
         NamedItem::Library(library) => known(&library),
         _ => None,
     };
-    let has_fixed_captures = match library(called) {
+    let has_fixed_captures = match named(called) {
         Some(Known::Fn) => true,
         Some(Known::OtherFunction) => false,
         _ => return Err(unsupported("bound", called)),
     };
     let mut others = bounds.iter().filter(|bound| !std::ptr::eq(**bound, called));
-    let other = others.find(|bound| match library(bound) {
+    let other = others.find(|bound| match named(bound) {
         Some(Known::WithoutMethods) => false,
         Some(Known::Duplicate) => !has_fixed_captures,
         Some(Known::Fn | Known::OtherFunction) | None => true,
@@ -280,18 +279,17 @@ pub(super) fn function(
     if let Some(other) = other {
         return Err(unsupported("bound", other));
     }
-    let inside = |ty: Type| {
-        let inside = ty.inside();
+    let inside = |ty: Type<P>| {
+        let inside = P::inside(ty);
         inside.map_err(|TooManyParts| unsupported("size of the type inside", called))
     };
     let parameters = parameters.iter().map(|written| inside(ty(types, written)?));
     let parameters = parameters.collect::<Result<_, _>>()?;
     let result = result.as_ref().map(|written| ty(types, written));
-    let result = result.transpose()?.filter(|ty| *ty != Type::Unit);
+    let result = result.transpose()?.filter(|ty| !matches!(ty, Type::Unit));
     let result = result.map(inside).transpose()?;
     let effect = Effect::Nothing;
     Ok(Some(Type::Function {
-        named,
         parameters,
         result,
         effect,

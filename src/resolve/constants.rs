@@ -168,7 +168,7 @@ impl DeclaredConstant {
             parameters: Vec::new(),
             signature: Signature {
                 parameters: Vec::new(),
-                result: Some(self.ty.clone()),
+                result: Some(self.ty.given(&|id| Type::Parameter((*id).into()))),
             },
         };
         let Resolved {

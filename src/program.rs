@@ -350,7 +350,6 @@ pub(crate) enum Type<P = ParameterId> {
     Unit,
     Tuple(AtLeastOne<Rc<Type<P>>>),
     Function {
-        named: Option<NamedFunction>,
         parameters: Vec<Rc<Type<P>>>,
         result: Option<Rc<Type<P>>>,
         effect: Effect,
@@ -358,9 +357,6 @@ pub(crate) enum Type<P = ParameterId> {
     Iterator(Rc<Type<P>>, Effect),
     Range(RangeKind, Rc<Type<P>>),
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct NamedFunction(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Effect {
@@ -439,12 +435,10 @@ impl<P> Type<P> {
             Type::Defined(id, inside) => Type::Defined(*id, inside.iter().map(given).collect()),
             Type::Tuple(parts) => Type::Tuple(parts.borrowed().map(given)),
             Type::Function {
-                named,
                 parameters,
                 result,
                 effect,
             } => Type::Function {
-                named: *named,
                 parameters: parameters.iter().map(given).collect(),
                 result: result.as_ref().map(given),
                 effect: *effect,
@@ -2734,7 +2728,6 @@ mod tests {
         let bool = || Rc::new(Type::Bool);
         let char = || Rc::new(Type::Char);
         let function = |parameter, result| Type::Function {
-            named: Some(NamedFunction(2)),
             parameters: vec![parameter],
             result: Some(result),
             effect: Effect::Nothing,
