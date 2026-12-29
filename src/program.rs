@@ -387,6 +387,14 @@ impl<P> Type<P> {
         }
     }
 
+    pub(crate) fn lends_to_change(&self) -> bool {
+        match self {
+            Type::MutableReference(_) => true,
+            Type::Tuple(parts) => parts.iter().any(|part| part.lends_to_change()),
+            _ => false,
+        }
+    }
+
     pub(crate) fn inside_of(&self) -> Vec<&Self> {
         match self {
             Type::Bool
@@ -1095,10 +1103,16 @@ pub(crate) enum Kind<T, I = Integer> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Walk {
-    Elements,
-    Enumerated,
+    Elements(Given),
+    Enumerated(Given),
     Chars,
     CharIndices,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Given {
+    ByValue,
+    ByPointer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1299,6 +1313,11 @@ pub(crate) enum LoopForm<T, I = Integer> {
         items: Box<Expr<T, I>>,
     },
     Backward {
+        parts: Listed,
+        items: Box<Expr<T, I>>,
+    },
+    Lent {
+        counting: Counting,
         parts: Listed,
         items: Box<Expr<T, I>>,
     },
@@ -1541,14 +1560,20 @@ pub(crate) enum Case<T> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Inward {
+    Field(StoredField),
+    Behind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Binding {
-    pub(crate) path: Vec<StoredField>,
+    pub(crate) path: Vec<Inward>,
     pub(crate) local: LocalId,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Inside<T> {
-    pub(crate) path: Vec<StoredField>,
+    pub(crate) path: Vec<Inward>,
     pub(crate) cases: Box<AtLeastOne<Case<T>>>,
 }
 
@@ -2175,9 +2200,9 @@ impl<T, I> LoopForm<T, I> {
             LoopForm::For {
                 start: first, end, ..
             } => end.fold(first.fold(start, add), add),
-            LoopForm::Each { items, .. } | LoopForm::Backward { items, .. } => {
-                items.fold(start, add)
-            }
+            LoopForm::Each { items, .. }
+            | LoopForm::Backward { items, .. }
+            | LoopForm::Lent { items, .. } => items.fold(start, add),
             LoopForm::Values { iterator, .. } => iterator.fold(start, add),
         }
     }
@@ -2212,6 +2237,15 @@ impl<T, I> LoopForm<T, I> {
                 items: Box::new(items.map(ty, integer, read)),
             },
             LoopForm::Backward { parts, items } => LoopForm::Backward {
+                parts,
+                items: Box::new(items.map(ty, integer, read)),
+            },
+            LoopForm::Lent {
+                counting,
+                parts,
+                items,
+            } => LoopForm::Lent {
+                counting,
                 parts,
                 items: Box::new(items.map(ty, integer, read)),
             },

@@ -2,7 +2,7 @@ use crate::error::{Error, Reason};
 use crate::program::{Expr, Kind, Type};
 use crate::resolve::generics::Context;
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Value};
+use crate::resolve::unknowns::{Inferred, Mismatch, Origin, SlotOf, Value};
 use crate::syntax;
 
 impl Inference<'_> {
@@ -22,7 +22,10 @@ impl Inference<'_> {
         let [] = arguments else {
             return Err(unsupported("number of arguments for"));
         };
-        let origin = Origin { line, of: "parse" };
+        let origin = Origin {
+            line,
+            of: SlotOf::BuiltIn("parse"),
+        };
         let slots @ (into, error) = self.unknowns.result(origin, expected);
         match method.arguments.as_slice() {
             [] => {}

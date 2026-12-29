@@ -390,7 +390,7 @@ impl Inference<'_> {
 
     pub(super) fn source_of_adapter(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
         let line = source.line;
-        let value = self.expr(source, None)?;
+        let value = self.as_written(source, None)?;
         match self.unknowns.behind(value.ty) {
             (0, Value::Range(kind, end)) => self.numbers_of(line, value, (kind, end)),
             (1, Value::Range(kind, end)) if self.is_mutable(value.ty) => {

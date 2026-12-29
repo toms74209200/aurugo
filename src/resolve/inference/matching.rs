@@ -8,8 +8,8 @@ use crate::library::Constructor;
 use crate::names::ExportedName;
 use crate::primitive::{Float, Integer, Limit, Range, Sign};
 use crate::program::{
-    Arm, Binding, Case, Constant, Constructed, Control, Ends, Fixed, Inside, Kind, LastArm, Let,
-    LocalId, Number, Pattern, Statement, Storage, Tried, Type,
+    Arm, Binding, Case, Constant, Constructed, Control, Ends, Fixed, Inside, Inward, Kind, LastArm,
+    Let, LocalId, Number, Pattern, Statement, Storage, Tried, Type,
 };
 use crate::resolve::flow::{Event, Point};
 use crate::resolve::inference::alternatives::leaves;
@@ -1301,11 +1301,25 @@ impl Inference<'_> {
         let tests_before = self.float_tests.len();
         let patterns = written.into_iter().map(|(field, alternatives)| {
             let tests_before = self.float_tests.len();
-            let pattern = self.pattern(alternatives, behind.field(field), outside)?;
+            let pointee = match self.unknowns.found(field.ty) {
+                Inferred::MutableReference(to) => self.unknowns.sized(to),
+                Inferred::Reference(_) | Inferred::Value(_) => None,
+            };
+            let part = behind.field(field);
+            let part = match pointee {
+                Some(_) => part.from(Provenance::BEHIND_PART),
+                None => part,
+            };
+            let pattern = self.pattern(alternatives, part, outside)?;
             for test in &mut self.float_tests[tests_before..] {
                 test.place.push(field.stored.name.clone());
             }
-            Ok((vec![field.stored.clone()], pattern))
+            if let (Some(_), Whole::Named(local)) = (pointee, pattern.whole()) {
+                self.replaced_behind.insert(local);
+            }
+            let field = Inward::Field(field.stored.clone());
+            let path = [field].into_iter().chain(pointee.map(|_| Inward::Behind));
+            Ok((path.collect::<Vec<_>>(), pattern))
         });
         let patterns: Vec<_> = patterns.collect::<Result<_, _>>()?;
         let start = (Vec::new(), Vec::new());
@@ -1458,10 +1472,10 @@ mod tests {
         let one = || integer(Sign::Positive, 1);
         let two = || integer(Sign::Positive, 2);
         let at_field = |text: &str| {
-            vec![StoredField {
+            vec![Inward::Field(StoredField {
                 name: name(text),
                 storage: Storage::Direct,
-            }]
+            })]
         };
         let field = |text, case| Inside {
             path: at_field(text),
@@ -1757,10 +1771,10 @@ mod tests {
             name: ExportedName::from(name),
             bindings: fields
                 .map(|(name, local)| Binding {
-                    path: vec![StoredField {
+                    path: vec![Inward::Field(StoredField {
                         name: ExportedName::from(name),
                         storage: Storage::Direct,
-                    }],
+                    })],
                     local: LocalId(local),
                 })
                 .into(),
@@ -1796,10 +1810,10 @@ mod tests {
             }";
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let at_field = |field| {
-            vec![StoredField {
+            vec![Inward::Field(StoredField {
                 name: ExportedName::from(field),
                 storage: Storage::Direct,
-            }]
+            })]
         };
         let variant = |name, field, local, inside| Case::Variant {
             of: Type::Defined(TypeId(0), vec![]),
@@ -2465,10 +2479,10 @@ mod tests {
             })))
         };
         let at_field = |name: &str| {
-            vec![StoredField {
+            vec![Inward::Field(StoredField {
                 name: ExportedName::from(name),
                 storage: Storage::Direct,
-            }]
+            })]
         };
         let inside = |name, case| Inside {
             path: at_field(name),
@@ -2549,10 +2563,10 @@ mod tests {
         let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
         let expected = Statement::Destructure {
             pattern: Pattern::Anything(vec![Binding {
-                path: vec![StoredField {
+                path: vec![Inward::Field(StoredField {
                     name: ExportedName::from("Field0"),
                     storage: Storage::Direct,
-                }],
+                })],
                 local: LocalId(1),
             }]),
             value: Expr {

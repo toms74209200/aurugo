@@ -4,7 +4,7 @@ use crate::primitive::{Cut, Extent, Integer, PartOf, Range, RangeKind, Sign};
 use crate::program::{Block, Constructed, Control, Expr, Kind, LocalId, Lookup, Reached, Root};
 use crate::resolve::inference::statements::{End, Evaluated, OpenStatement};
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Slot, Value};
+use crate::resolve::unknowns::{Inferred, Origin, Slot, SlotOf, Value};
 use crate::syntax;
 
 type OpenCut = Cut<Box<OpenExpr>>;
@@ -148,7 +148,10 @@ impl Inference<'_> {
         };
         let part = Inferred::Value(part);
         let found = |inference: &mut Self, inside, kind| {
-            let origin = Origin { line, of: "Option" };
+            let origin = Origin {
+                line,
+                of: SlotOf::BuiltIn("Option"),
+            };
             let inside = inference.unknowns.slot(origin, Some(inside));
             let ty = Inferred::Value(Value::Option(inside));
             Expr { ty, kind }

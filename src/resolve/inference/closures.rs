@@ -16,7 +16,7 @@ use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::names::Namespace;
 use crate::resolve::unknowns::{
-    Changes, FunctionSlots, Identity, Inferred, Origin, Unknown, Value,
+    Changes, FunctionSlots, Identity, Inferred, Origin, SlotOf, Unknown, Value,
 };
 use crate::syntax::{self, Capturing};
 
@@ -190,7 +190,10 @@ impl Inference<'_> {
         let arguments: Vec<OpenExpr> = arguments.collect::<Result<_, _>>()?;
         self.uses.push(callee.ty);
         let result = slots.result.map(|result| {
-            let origin = Origin { line, of: "call" };
+            let origin = Origin {
+                line,
+                of: SlotOf::Call,
+            };
             open(self.unknowns.slot(origin, Some(open(result))))
         });
         let check = match result.map(|ty| self.unknowns.found(ty)) {
@@ -801,6 +804,8 @@ mod tests {
             ("let a:\n&[_] = &vec![|| n];", "closure inside", "[_]"),
             ("let a =\n|| || n;", "closure inside", "|..|"),
             ("let a =\n|b| b; a(|| n);", "closure inside", "|..|"),
+            ("let a =\n&mut || n;", "closure inside", "&mut"),
+            ("v.iter()\n.map(|a| || n).count();", "closure inside", "map"),
             ("let a =\nt;", "function as a value", "t"),
         ];
         for (body, construct, name) in cases {

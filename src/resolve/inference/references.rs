@@ -41,6 +41,7 @@ impl Holding {
 #[derive(Clone, Copy)]
 pub(super) enum Source {
     Own,
+    BehindPart,
     Behind(LocalId),
     InBoxBehind(LocalId),
 }
@@ -49,14 +50,14 @@ impl Source {
     fn root(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) => Some(local),
-            Source::InBoxBehind(_) | Source::Own => None,
+            Source::InBoxBehind(_) | Source::BehindPart | Source::Own => None,
         }
     }
 
     fn reference(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) | Source::InBoxBehind(local) => Some(local),
-            Source::Own => None,
+            Source::BehindPart | Source::Own => None,
         }
     }
 }
@@ -70,6 +71,11 @@ pub(super) struct Provenance {
 impl Provenance {
     pub(super) const OWN: Self = Provenance {
         source: Source::Own,
+        holding: Holding::InPlace,
+    };
+
+    pub(super) const BEHIND_PART: Self = Provenance {
+        source: Source::BehindPart,
         holding: Holding::InPlace,
     };
 
@@ -276,6 +282,13 @@ impl Inference<'_> {
                 Some(self.unknowns.found(Inferred::Value(Value::Open(to))))
             }
             Inferred::Reference(_) | Inferred::Value(_) => None,
+        }
+    }
+
+    pub(super) fn element_lent(&self, ty: Inferred) -> Option<Slot> {
+        match self.behind_mutable(ty)? {
+            Inferred::Value(Value::Vec(element) | Value::Slice(element)) => Some(element),
+            _ => None,
         }
     }
 
@@ -494,7 +507,10 @@ impl Inference<'_> {
         value: OpenExpr,
         bound: &[LocalId],
     ) -> Result<OpenExpr, Error> {
-        let mut changeable = self.bound.iter();
+        let mut changeable = self.bound.iter().filter(|binding| {
+            let source = binding.provenance.source;
+            !matches!(source, Source::BehindPart)
+        });
         if !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
         }
@@ -833,11 +849,16 @@ mod tests {
                 "a: &mut Box<L>",
                 "let b =\n&mut a.n.m;",
             ),
-            ("loop over", "&mut", "a: &mut Vec<u8>", "for b in\na {}"),
+            (
+                "loop over",
+                "&mut HashMap",
+                "a: &mut HashMap<u8, u8>",
+                "for b in\na {}",
+            ),
         ];
         for (construct, name, parameters, body) in cases {
             let source = format!(
-                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
+                "use std::collections::HashMap; struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
                 struct S {{ n: u8 }} fn t(a: &mut u8) -> &mut u8 {{ a }} fn k(s: &mut S) -> &mut S {{ s }}
                 fn f({parameters}) {{ {body} }}"
             );

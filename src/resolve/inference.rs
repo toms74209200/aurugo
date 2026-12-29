@@ -63,7 +63,7 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, Slots,
+    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, SlotOf, Slots,
     TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
@@ -203,6 +203,7 @@ fn without_derive(context: Context<'_>, derived: Derived, ty: &Type) -> Option<S
         }
         (Type::Defined(id, _), _) => context.declarations[id.0].derives.contains(&derived.into()),
         (Type::Parameter(id), _) => context.parameters[id.0].is(derived.into()),
+        (Type::MutableReference(_), _) => return Some("&mut".to_string()),
         (Type::Function { .. } | Type::Object(_) | Type::Iterator(..), _) => false,
         _ => true,
     };
@@ -585,15 +586,21 @@ pub(super) fn function<'a>(
     let context = inference.context();
     let solution = inference.unknowns.solve(itself).map_err(|unsolved| {
         let (line, construct, name) = match unsolved {
-            Unsolved::Argument(Origin { line, of }) => (line, "type argument of", of.to_string()),
-            Unsolved::Size(Origin { line, of }) => {
-                (line, "size of the type inside", of.to_string())
+            Unsolved::Argument(Origin { line, of }) => {
+                (line, "type argument of", of.name().to_string())
             }
-            Unsolved::Closure(Origin { line, of }) => (line, "closure inside", of.to_string()),
-            Unsolved::Iterator(Origin { line, of }) => (line, "iterator inside", of.to_string()),
+            Unsolved::Size(Origin { line, of }) => {
+                (line, "size of the type inside", of.name().to_string())
+            }
+            Unsolved::Closure(Origin { line, of }) => {
+                (line, "closure inside", of.name().to_string())
+            }
+            Unsolved::Iterator(Origin { line, of }) => {
+                (line, "iterator inside", of.name().to_string())
+            }
             Unsolved::Parsed { line, into } => return parse_into(context, line, &into),
             Unsolved::MutableReference(Origin { line, of }) => {
-                (line, "mutable reference inside", of.to_string())
+                (line, "mutable reference inside", of.name().to_string())
             }
         };
         let reason = Reason::Meaning { construct, name };
@@ -917,7 +924,7 @@ impl<'a> Inference<'a> {
         constructor: Constructor,
         expected: Option<Inferred>,
     ) -> (Value, Constructed<Slot, Slot>) {
-        let of = constructor.name();
+        let of = SlotOf::BuiltIn(constructor.name());
         let origin = Origin { line, of };
         match constructor {
             Constructor::Some => {
@@ -1868,7 +1875,7 @@ impl<'a> Inference<'a> {
                     if library == "Default" && of.arguments.is_empty() =>
                 {
                     let ty = expected.unwrap_or_else(|| {
-                        let of = "Default";
+                        let of = SlotOf::BuiltIn("Default");
                         let ty = self.unknowns.slot(Origin { line, of }, None);
                         Inferred::Value(Value::Open(ty))
                     });
@@ -2039,7 +2046,13 @@ impl<'a> Inference<'a> {
         let expected = expected.map(|ty| self.unknowns.found(ty));
         let slot = match written.or(expected) {
             Some(Inferred::Value(Value::Box(inside))) => inside,
-            _ => self.unknowns.slot(Origin { line, of: "Box" }, None),
+            _ => self.unknowns.slot(
+                Origin {
+                    line,
+                    of: SlotOf::BuiltIn("Box"),
+                },
+                None,
+            ),
         };
         let inside = Inferred::Value(Value::Open(slot));
         let ty = Inferred::Value(Value::Box(slot));

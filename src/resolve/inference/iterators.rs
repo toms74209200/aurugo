@@ -1,13 +1,12 @@
 use std::collections::BTreeSet;
 
-use crate::at_least_one::AtLeastOne;
 use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::method::Method;
 use crate::primitive::{Derived, Extreme, Limit, RangeKind};
 use crate::program::{
     Adapter, AdapterAlone, AdapterWith, ConsumerAlone, ConsumerWith, ConsumerWithTwo, Counted,
-    Expr, InTurn, Kind, Seeking, Statement, Total, Walk,
+    Expr, Given, InTurn, Kind, Seeking, Statement, Total, Walk,
 };
 use crate::resolve::at_end::{Asks, AtEnd, Passed};
 use crate::resolve::from_end::{Follows, FromEnd, Order};
@@ -17,7 +16,7 @@ use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
 use crate::resolve::unending::{Ends, Start, Unending};
 use crate::resolve::unknowns::{
-    Asking, Back, Fused, Inferred, Origin, Ran, Running, Size, Slot, Unknowns, Value, Way,
+    Asking, Back, Fused, Inferred, Origin, Ran, Running, Size, Slot, SlotOf, Unknowns, Value, Way,
 };
 use crate::syntax;
 use crate::texts;
@@ -33,7 +32,7 @@ pub(super) fn walked(unknowns: &Unknowns, iterator: OpenExpr, item: Slot) -> Wal
     match kind {
         Kind::Iterated(walk, items) => match (walk, *items) {
             (
-                Walk::Elements,
+                Walk::Elements(Given::ByValue),
                 Expr {
                     kind:
                         Kind::Read {
@@ -51,7 +50,7 @@ pub(super) fn walked(unknowns: &Unknowns, iterator: OpenExpr, item: Slot) -> Wal
             iterator,
             adapter: adapter @ Adapter::Alone(AdapterAlone::Rev(_)),
         } => match iterator.kind {
-            Kind::Iterated(walk @ (Walk::Elements | Walk::Enumerated), items) => {
+            Kind::Iterated(walk @ (Walk::Elements(_) | Walk::Enumerated(_)), items) => {
                 Walked::Listed(Order::FromEnd, walk, items)
             }
             Kind::Iterated(Walk::Chars, receiver) => {
@@ -60,7 +59,8 @@ pub(super) fn walked(unknowns: &Unknowns, iterator: OpenExpr, item: Slot) -> Wal
                     ty: Inferred::Value(Value::Vec(item)),
                     kind: Kind::Read { receiver, method },
                 };
-                Walked::Listed(Order::FromEnd, Walk::Elements, Box::new(items))
+                let walk = Walk::Elements(Given::ByValue);
+                Walked::Listed(Order::FromEnd, walk, Box::new(items))
             }
             kind => {
                 let iterator = Box::new(Expr { kind, ..*iterator });
@@ -256,7 +256,13 @@ impl Inference<'_> {
             }
             ("copied" | "cloned", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
-                let to = self.unknowns.slot(Origin { line, of: "&" }, None);
+                let to = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::Reference,
+                    },
+                    None,
+                );
                 self.same(line, open(item), Inferred::Reference(to))?;
                 if name == "copied" {
                     let ty = self.unknowns.iterator(line, open(to), &[itself], asking);
@@ -286,7 +292,9 @@ impl Inference<'_> {
             }
             ("enumerate", [], []) => {
                 let asking = unasked.by((line, name), Asks::InSteps)?;
-                let pair = self.pair(line, [Inferred::Value(Value::USIZE), open(item)]);
+                let of = SlotOf::Enumerate;
+                let parts = [Inferred::Value(Value::USIZE), open(item)];
+                let pair = self.unknowns.pair(Origin { line, of }, parts);
                 let asking = Asking {
                     at_end: asking.at_end.each(AtEnd::numbered),
                     from_end: asking.from_end.counted(),
@@ -294,8 +302,8 @@ impl Inference<'_> {
                 };
                 let ty = self.unknowns.iterator(line, pair, &[itself], asking);
                 let kind = match iterator.kind {
-                    Kind::Iterated(Walk::Elements, items) => {
-                        Kind::Iterated(Walk::Enumerated, items)
+                    Kind::Iterated(Walk::Elements(given), items) => {
+                        Kind::Iterated(Walk::Enumerated(given), items)
                     }
                     kind => {
                         let iterator = Box::new(Expr { ty: itself, kind });
@@ -394,7 +402,14 @@ impl Inference<'_> {
                 let (item, way, at_end, from_end, unending, adapter) = match name {
                     "zip" => {
                         self.zipped(line, &asking, &other.asking)?;
-                        let pair = self.pair(line, [item, other.item].map(open));
+                        let parts = [item, other.item].map(open);
+                        let pair = self.unknowns.pair(
+                            Origin {
+                                line,
+                                of: SlotOf::Zip,
+                            },
+                            parts,
+                        );
                         let adapter = match least {
                             Way::ByIndex => AdapterWith::ZipIndexed,
                             Way::Stepped
@@ -495,7 +510,7 @@ impl Inference<'_> {
             }
             ("last", [], []) => {
                 self.at_once((line, name), unasked, Asks::AtOnce)?;
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let last = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(last));
                 (ty, Method::Alone(ConsumerAlone::Last))
@@ -503,7 +518,7 @@ impl Inference<'_> {
             (_, [], []) if let Some(extreme) = Extreme::named(name) => {
                 self.at_once((line, name), unasked, Asks::NextThenAtOnce)?;
                 self.totally_ordered.push((line, open(item)));
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(found));
                 (ty, Method::Alone(ConsumerAlone::Extreme(extreme)))
@@ -512,15 +527,16 @@ impl Inference<'_> {
                 if let Some(extreme) = name.strip_suffix("_by_key").and_then(Extreme::named) =>
             {
                 self.at_once((line, name), unasked, Asks::NextThenAtOnce)?;
-                let of = match extreme {
+                let name = match extreme {
                     Extreme::Min => "min_by_key",
                     Extreme::Max => "max_by_key",
                 };
+                let of = SlotOf::BuiltIn(name);
                 let key = open(self.unknowns.slot(Origin { line, of }, None));
                 let taken = vec![Inferred::Reference(item)];
                 let function = self.function(line, function, (taken, Some(key)))?;
                 self.totally_ordered.push((line, key));
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(found));
                 let with = ConsumerWith::ExtremeByKey(extreme);
@@ -529,7 +545,7 @@ impl Inference<'_> {
             ("nth" | "nth_back", [], [number]) => {
                 let number = self.typed(number, Inferred::Value(Value::USIZE))?;
                 unasked.by((line, name), Asks::ByNumber(passed(&number)))?;
-                let of = "Option";
+                let of = SlotOf::BuiltIn("Option");
                 let nth = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(nth));
                 (ty, Method::With(ConsumerWith::Nth, Box::new(number)))
@@ -745,7 +761,7 @@ impl Inference<'_> {
         };
         unasked.by(by, asks)?;
         let (line, _) = by;
-        let of = "Option";
+        let of = SlotOf::BuiltIn("Option");
         let item = Inferred::Value(Value::Open(item));
         let one = self.unknowns.slot(Origin { line, of }, Some(item));
         Ok(Inferred::Value(Value::Option(one)))
@@ -760,7 +776,7 @@ impl Inference<'_> {
         let given = Inferred::Value(Value::Open(item));
         let bool = Inferred::Value(Value::Bool);
         let mut option = |inside| {
-            let of = "Option";
+            let of = SlotOf::BuiltIn("Option");
             let inside = self.unknowns.slot(Origin { line, of }, inside);
             Inferred::Value(Value::Option(inside))
         };
@@ -802,12 +818,16 @@ impl Inference<'_> {
         let (given, shown) = (open(item), Inferred::Reference(item));
         let mut made = |of| self.unknowns.slot(Origin { line, of }, None);
         let (parameter, result, item) = match by {
-            ByClosure::Map | ByClosure::FlatMap => {
-                let changed = open(made(by.name()));
+            ByClosure::Map => {
+                let changed = open(made(SlotOf::Map));
+                (given, Some(changed), changed)
+            }
+            ByClosure::FlatMap => {
+                let changed = open(made(SlotOf::FlatMap));
                 (given, Some(changed), changed)
             }
             ByClosure::FilterMap | ByClosure::MapWhile => {
-                let some = made(by.name());
+                let some = made(SlotOf::BuiltIn(by.name()));
                 let result = Inferred::Value(Value::Option(some));
                 (given, Some(result), open(some))
             }
@@ -1076,8 +1096,14 @@ impl Inference<'_> {
             [Ran::Closure, _] | [_, Ran::Closure] => Ran::Closure,
             [Ran::Clone(first), Ran::Clone(second)] => {
                 let parts = [first, second].map(|slot| Inferred::Value(Value::Open(slot)));
-                let of = "clone";
-                let pair = self.pair(line, parts);
+                let pair = self.unknowns.pair(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("(..)"),
+                    },
+                    parts,
+                );
+                let of = SlotOf::BuiltIn("clone");
                 Ran::Clone(self.unknowns.slot(Origin { line, of }, Some(pair)))
             }
         }
@@ -1143,17 +1169,22 @@ impl Inference<'_> {
         self.without(right.for_skipped, on_the_right)
     }
 
-    pub(super) fn pair(&mut self, line: usize, [first, second]: [Inferred; 2]) -> Inferred {
-        let parts = AtLeastOne {
-            first: Some(first),
-            more: vec![Some(second)],
-        };
-        Inferred::Value(Value::Tuple(self.unknowns.tuple(line, parts)))
-    }
-
     fn iterated(&mut self, by: &syntax::Name, source: &syntax::Expr) -> Result<Asked, Error> {
         let items = self.source_of_adapter(source)?;
         self.each_of((source.line, &by.text), items, Asks::InSteps)
+    }
+
+    pub(super) fn iterable(&mut self, line: usize, items: OpenExpr) -> Result<OpenExpr, Error> {
+        let Some(element) = self.element_lent(items.ty) else {
+            return Ok(items);
+        };
+        self.staying(line, &items)?;
+        let item = Inferred::MutableReference(element);
+        let way = Way::ByIndex.into();
+        let ty = self.unknowns.iterator_behind(line, item, way);
+        let items = self.as_slice(line, element, items);
+        let kind = Kind::Iterated(Walk::Elements(Given::ByPointer), Box::new(items));
+        Ok(Expr { ty, kind })
     }
 
     pub(super) fn each_of(
@@ -1162,6 +1193,7 @@ impl Inference<'_> {
         items: OpenExpr,
         asks: Asks,
     ) -> Result<Asked, Error> {
+        let items = self.iterable(line, items)?;
         if let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) {
             let layers = self.unknowns.steps(items.ty).layers;
             let unasked = self.unasked(&layers, running);
@@ -1183,13 +1215,13 @@ impl Inference<'_> {
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
-        let of = "Iterator";
+        let of = SlotOf::Iterator;
         Ok(Asked {
             iterator: Expr {
                 ty: self
                     .unknowns
                     .iterator(line, item, &[items.ty], asking.clone()),
-                kind: Kind::Iterated(Walk::Elements, Box::new(items)),
+                kind: Kind::Iterated(Walk::Elements(Given::ByValue), Box::new(items)),
             },
             item: self.unknowns.slot(Origin { line, of }, Some(item)),
             asking,
@@ -1231,6 +1263,7 @@ impl Inference<'_> {
             (Some(written), _) => self.written_type(written),
             (None, Some(expected)) => Ok(expected),
             (None, None) => {
+                let of = SlotOf::BuiltIn(of);
                 let into = self.unknowns.slot(Origin { line, of }, None);
                 Ok(Inferred::Value(Value::Open(into)))
             }
@@ -1245,7 +1278,8 @@ impl Inference<'_> {
     ) -> Result<Option<Gathered>, Error> {
         let Gathered { line, into, .. } = gathered;
         let into = self.unknowns.found(into);
-        let mut given = || self.unknowns.slot(Origin { line, of: name }, None);
+        let of = SlotOf::BuiltIn(name);
+        let mut given = || self.unknowns.slot(Origin { line, of }, None);
         let (values, given, inside) = match into {
             Inferred::Value(Value::Option(inside)) => {
                 let given = given();
@@ -1338,7 +1372,11 @@ impl Inference<'_> {
             (Inferred::Value(Value::HashMap(key, value)), by) => {
                 self.gathered_at_once((line, name), by)?;
                 let entry = [key, value].map(|slot| Inferred::Value(Value::Open(slot)));
-                let entry = self.pair(line, entry);
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("(..)"),
+                };
+                let entry = self.unknowns.pair(origin, entry);
                 self.same(line, item, entry)
             }
             (Inferred::Value(Value::HashSet(member)), by) => {
@@ -1872,6 +1910,16 @@ mod tests {
                 "Option",
             ),
             (
+                "v.iter().map(|a| v.iter())\n.enumerate().count();",
+                "iterator inside",
+                "enumerate",
+            ),
+            (
+                "v.iter().map(|a| v.iter())\n.zip(1..3).count();",
+                "iterator inside",
+                "zip",
+            ),
+            (
                 "for a in\nv.iter().map(|a| v.iter()) {}",
                 "iterator inside",
                 "for",
@@ -2022,8 +2070,6 @@ mod tests {
             ("v.iter().filter(|a| true).step_by(1)\n.rev();", "", ""),
             ("v.iter()\n.chain::<u8>(1);", of_iterator, "chain"),
             ("v.iter()\n.zip();", of_iterator, "zip"),
-            ("v.iter().zip(\n&mut w);", "iterator over", "&mut"),
-            ("v.iter().chain(\n&mut w);", "iterator over", "&mut"),
             (
                 "v.iter().chain(\nHashMap::new());",
                 "iterator over",
@@ -2045,8 +2091,6 @@ mod tests {
                 "iterator over",
                 "Option",
             ),
-            ("v\n.iter_mut();", "method of a Vec", "iter_mut"),
-            ("(&mut v)\n.into_iter();", "method of a Vec", "into_iter"),
             ("v\n.len::<u8>();", "type arguments of the method", "len"),
             ("let a: f64 = v.iter()\n.sum();", "", ""),
             ("let a: u8 = v.iter().map(|a| 1.0)\n.product();", "", ""),
@@ -2090,6 +2134,174 @@ mod tests {
             };
             let found = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(found.err(), Some(Error { line: 2, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_elements_that_change_then_returns_what_is_refused_with_its_line() {
+        let cases = [
+            (
+                "for x in v.iter_mut()\n.filter(|x| **x > 1) {}",
+                "mutable reference inside",
+                "&",
+            ),
+            (
+                "v.iter_mut()\n.inspect(|x| {}).count();",
+                "mutable reference inside",
+                "&",
+            ),
+            (
+                "v.iter_mut()\n.skip_while(|x| true).count();",
+                "mutable reference inside",
+                "&",
+            ),
+            (
+                "v.iter_mut()\n.take_while(|x| true).count();",
+                "mutable reference inside",
+                "&",
+            ),
+            (
+                "v.iter_mut()\n.find(|x| true);",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
+                "v.iter_mut()\n.max_by_key(|x| **x);",
+                "mutable reference inside",
+                "&",
+            ),
+            (
+                "v.iter_mut().enumerate()\n.filter(|p| true).count();",
+                "mutable reference inside",
+                "&",
+            ),
+            (
+                "v.iter_mut()\n.next();",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
+                "v.iter_mut()\n.last();",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
+                "v.iter_mut()\n.nth(1);",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
+                "v.iter_mut()\n.max();",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
+                "v.iter_mut().zip(1..)\n.next();",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
+                "v.iter_mut()\n.filter_map(|x| Some(x)).count();",
+                "mutable reference inside",
+                "filter_map",
+            ),
+            (
+                "v.iter_mut()\n.collect::<Vec<_>>();",
+                "mutable reference inside",
+                "Vec",
+            ),
+            (
+                "let a:\nVec<(usize, &mut i32)> = v.iter_mut().enumerate().collect();",
+                "mutable reference inside",
+                "(_, _)",
+            ),
+            (
+                "let mut a =\nVec::new(); for x in &mut v { a.push(x); }",
+                "mutable reference inside",
+                "Vec",
+            ),
+            (
+                "for p in v.iter_mut().enumerate() {\nlet q = Some(p); }",
+                "mutable reference inside",
+                "Some",
+            ),
+            (
+                "for (i, x) in v.iter_mut().enumerate() {\nlet q = (i, x); }",
+                "mutable reference inside",
+                "(..)",
+            ),
+            ("g.iter_mut()\n.flatten().count();", "iterator over", "&mut"),
+            (
+                "g.iter_mut()\n.flat_map(|a| a).count();",
+                "iterator over",
+                "&mut",
+            ),
+            (
+                "let mut c = HashMap::new(); c.insert(1, vec![1]); for x in\nif v.is_empty() { c.get_mut(&1).unwrap() } else { &mut v } {}",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
+            (
+                "let mut c = HashMap::new(); c.insert(1, 0..5); for x in\nc.get_mut(&1).unwrap() {}",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
+            ("for x in\n&mut m {}", "loop over", "&mut HashMap"),
+            ("for (a, b) in\n&mut m {}", "loop over", "&mut HashMap"),
+            ("for x in\n&mut o {}", "loop over", "Option"),
+            ("for x in\n&mut e {}", "loop over", "Result"),
+            (
+                "for p in v.iter_mut().enumerate() {\nprintln!(\"{p:?}\"); }",
+                "Debug text of",
+                "&mut",
+            ),
+            (
+                "for p in v.iter_mut().zip(1..) { for q in g[0].iter_mut().zip(1..) {\np < q; } }",
+                "ordering of",
+                "&mut",
+            ),
+            (
+                "for p in v.iter_mut().enumerate() { for q in g[0].iter_mut().enumerate() {\np == q; } }",
+                "equality of",
+                "&mut",
+            ),
+        ];
+        for (body, construct, name) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                fn f(mut v: Vec<i32>, mut g: Vec<Vec<i32>>, mut m: HashMap<i32, i32>, mut o: Option<i32>, mut e: Result<i32, i32>) {{ {body} }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(found.err(), Some(Error { line: 3, reason }), "{body}");
+        }
+    }
+
+    #[test]
+    fn when_resolve_with_type_parameter_of_any_name_then_returns_it_with_the_line_of_the_call() {
+        for name in ["T", "zip", "call", "map", "enumerate", "Iterator", "Option"] {
+            let cases = [
+                (
+                    "for (x, y) in v.iter_mut().zip(&mut w) {\ng(x, y); }",
+                    "mutable reference inside",
+                ),
+                (
+                    "for (x, y) in v.iter_mut().enumerate().zip(w.iter_mut().enumerate()) {\ng(x, y); }",
+                    "mutable reference inside",
+                ),
+                ("\ng(v.iter(), v.iter());", "iterator inside"),
+                ("let c = || 1;\ng(c, c);", "closure inside"),
+            ];
+            for (body, construct) in cases {
+                let source = format!(
+                    "fn g<{name}>(a: {name}, b: {name}) {{}} fn f(mut v: Vec<u8>, mut w: Vec<u8>) {{ {body} }}"
+                );
+                let name = name.to_string();
+                let reason = Reason::Meaning { construct, name };
+                let found = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(found.err(), Some(Error { line: 2, reason }), "{source}");
+            }
         }
     }
 

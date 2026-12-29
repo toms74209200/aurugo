@@ -3,7 +3,7 @@ use crate::error::{Error, Reason};
 use crate::primitive::Integer;
 use crate::program::{Expr, Kind};
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Value};
+use crate::resolve::unknowns::{Inferred, Origin, SlotOf, Value};
 use crate::syntax;
 
 impl Inference<'_> {
@@ -80,7 +80,10 @@ impl Inference<'_> {
         });
         let function = function.transposed()?;
         let option_of = |inference: &mut Self, value| {
-            let origin = Origin { line, of: "Option" };
+            let origin = Origin {
+                line,
+                of: SlotOf::BuiltIn("Option"),
+            };
             let slot = inference
                 .unknowns
                 .slot(origin, Some(Inferred::Value(value)));

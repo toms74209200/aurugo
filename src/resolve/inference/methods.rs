@@ -11,8 +11,8 @@ use crate::maps;
 use crate::parsed::ParseError;
 use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
-    ArgumentId, Call, Callee, Change, ChangingCall, Expr, Invoked, Kind, Message, Piece, Position,
-    Statement, Taking, TraitId, Type, TypeId, Walk,
+    ArgumentId, Call, Callee, Change, ChangingCall, Expr, Given, Invoked, Kind, Message, Piece,
+    Position, Statement, Taking, TraitId, Type, TypeId, Walk,
 };
 use crate::resolve::generics::LibraryTrait;
 use crate::resolve::inference::fitting::Fit;
@@ -24,7 +24,9 @@ use crate::resolve::inference::references::OpenKind;
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, field_of_library};
-use crate::resolve::unknowns::{Inferred, Mismatch, Origin, Slot, Steps, Unknown, Value, Way};
+use crate::resolve::unknowns::{
+    Inferred, Mismatch, Origin, Slot, SlotOf, Steps, Unknown, Value, Way,
+};
 use crate::resolve::{Associated, Belonging, CalledFunction, Inside, Method, Types};
 use crate::syntax;
 use crate::texts;
@@ -201,6 +203,26 @@ impl<'a> Inference<'a> {
                 };
                 Ok(borrowed.into())
             });
+        }
+        let is_lent = self.element_lent(receiver.expr().ty).is_some();
+        let mut layers = steps.layers.iter();
+        let is_shared = layers.any(|layer| matches!(layer, Inferred::Reference(_)));
+        let lends = match (name, steps.value, arguments) {
+            ("iter_mut", Value::Vec(_) | Value::Slice(_), []) => !is_shared,
+            ("into_iter", _, []) => is_lent,
+            _ => false,
+        };
+        let is_place = matches!(receiver.expr().kind, Kind::Local(_)) || !is_lent;
+        match (lends, is_place) {
+            (true, false) => return Ok(self.iterable(line, receiver.itself())?.into()),
+            (true, true) => {
+                let receiver = self.innermost(receiver.itself());
+                return self.on(line, receiver, |inference, receiver| {
+                    let lent = inference.borrow((line, name), receiver)?;
+                    Ok(inference.iterable(line, lent)?.into())
+                });
+            }
+            (false, _) => {}
         }
         let written = self.method_by_name(line, &steps, name)?;
         let character = match self.unknowns.found(Inferred::Value(steps.value)) {
@@ -394,9 +416,7 @@ impl<'a> Inference<'a> {
                 let receiver = (receiver, maps::Receiver::Set, member);
                 return self.method_of_map(&method.name, receiver, arguments);
             }
-            (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
-                if !self.is_mutable(receiver.ty) =>
-            {
+            (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", []) => {
                 let (item, way) = match (name, self.unknowns.behind(receiver.ty)) {
                     ("into_iter", (0, _)) => (open(element), Way::Owned),
                     _ => (Inferred::Reference(element), Way::ByIndex),
@@ -404,7 +424,7 @@ impl<'a> Inference<'a> {
                 let ty = self
                     .unknowns
                     .iterator(line, item, &[receiver.ty], way.into());
-                let kind = Kind::Iterated(Walk::Elements, Box::new(receiver));
+                let kind = Kind::Iterated(Walk::Elements(Given::ByValue), Box::new(receiver));
                 return Ok(Expr { ty, kind }.into());
             }
             (Value::Vec(element), _, _) => {
@@ -488,7 +508,10 @@ impl<'a> Inference<'a> {
         let value = match returned {
             Returned::Value(value) => value,
             Returned::OptionOf(inside) => {
-                let origin = Origin { line, of: "Option" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("Option"),
+                };
                 Value::Option(self.unknowns.slot(origin, Some(inside)))
             }
         };

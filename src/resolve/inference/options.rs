@@ -4,7 +4,7 @@ use crate::primitive::Derived;
 use crate::program::{Extraction, ExtractionWith, Kind, Side};
 use crate::resolve::inference::methods::Returned;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Slot, Unknown, Value};
+use crate::resolve::unknowns::{Inferred, Origin, Slot, SlotOf, Unknown, Value};
 use crate::syntax;
 
 impl<'a> Inference<'a> {
@@ -106,7 +106,13 @@ impl<'a> Inference<'a> {
             ("ok_or", [error], _) => {
                 let failed = match expected.map(|ty| self.unknowns.found(ty)) {
                     Some(Inferred::Value(Value::Result(_, failed))) => failed,
-                    _ => self.unknowns.slot(Origin { line, of: "Result" }, None),
+                    _ => self.unknowns.slot(
+                        Origin {
+                            line,
+                            of: SlotOf::BuiltIn("Result"),
+                        },
+                        None,
+                    ),
                 };
                 let argument = Box::new(self.typed(error, open(failed))?);
                 let extraction = ExtractionWith::OkOr;
@@ -141,14 +147,26 @@ impl<'a> Inference<'a> {
                 (Returned::OptionOf(ty), Kind::Clone(receiver))
             }
             ("map", [change], _) => {
-                let changed = self.unknowns.slot(Origin { line, of: "Option" }, None);
+                let changed = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Option"),
+                    },
+                    None,
+                );
                 let with = (ExtractionWith::MapOption, receiver);
                 let types = (Some(open(inside)), Value::Open(changed));
                 let kind = self.extracted_by(with, change, types)?;
                 (Returned::OptionOf(open(changed)), kind)
             }
             ("and_then", [next], _) => {
-                let found = self.unknowns.slot(Origin { line, of: "Option" }, None);
+                let found = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Option"),
+                    },
+                    None,
+                );
                 let with = (ExtractionWith::AndThenOption, receiver);
                 let types = (Some(open(inside)), Value::Option(found));
                 let kind = self.extracted_by(with, next, types)?;
@@ -179,7 +197,13 @@ impl<'a> Inference<'a> {
                 (Returned::Value(Value::Option(inside)), kind)
             }
             ("ok_or_else", [error], _) => {
-                let failed = self.unknowns.slot(Origin { line, of: "Result" }, None);
+                let failed = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Result"),
+                    },
+                    None,
+                );
                 let with = (ExtractionWith::OkOrElse, receiver);
                 let types = (None, Value::Open(failed));
                 let kind = self.extracted_by(with, error, types)?;
@@ -268,7 +292,10 @@ impl<'a> Inference<'a> {
             }
             ("as_ref", []) => {
                 let [done, failed] = [done, failed].map(|to| {
-                    let origin = Origin { line, of: "Result" };
+                    let origin = Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Result"),
+                    };
                     let reference = Inferred::Reference(to);
                     self.unknowns.slot(origin, Some(reference))
                 });
@@ -276,21 +303,39 @@ impl<'a> Inference<'a> {
                 (returned, Kind::Borrow(receiver))
             }
             ("map", [change]) => {
-                let changed = self.unknowns.slot(Origin { line, of: "Result" }, None);
+                let changed = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Result"),
+                    },
+                    None,
+                );
                 let with = (ExtractionWith::MapResult, receiver);
                 let types = (Some(open(done)), Value::Open(changed));
                 let kind = self.extracted_by(with, change, types)?;
                 (Returned::Value(Value::Result(changed, failed)), kind)
             }
             ("map_err", [change]) => {
-                let changed = self.unknowns.slot(Origin { line, of: "Result" }, None);
+                let changed = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Result"),
+                    },
+                    None,
+                );
                 let with = (ExtractionWith::MapErr, receiver);
                 let types = (Some(open(failed)), Value::Open(changed));
                 let kind = self.extracted_by(with, change, types)?;
                 (Returned::Value(Value::Result(done, changed)), kind)
             }
             ("and_then", [next]) => {
-                let found = self.unknowns.slot(Origin { line, of: "Result" }, None);
+                let found = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Result"),
+                    },
+                    None,
+                );
                 let with = (ExtractionWith::AndThenResult, receiver);
                 let types = (Some(open(done)), Value::Result(found, failed));
                 let kind = self.extracted_by(with, next, types)?;
@@ -309,7 +354,13 @@ impl<'a> Inference<'a> {
                 (Returned::Value(value), kind)
             }
             ("or_else", [other]) => {
-                let changed = self.unknowns.slot(Origin { line, of: "Result" }, None);
+                let changed = self.unknowns.slot(
+                    Origin {
+                        line,
+                        of: SlotOf::BuiltIn("Result"),
+                    },
+                    None,
+                );
                 let with = (ExtractionWith::OrElseResult, receiver);
                 let types = (Some(open(failed)), Value::Result(done, changed));
                 let kind = self.extracted_by(with, other, types)?;

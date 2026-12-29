@@ -40,7 +40,7 @@ use crate::resolve::generics::{
 };
 use crate::resolve::inference::{Body, Itself, Resolved, TypedMethod, Written as WrittenItem};
 use crate::resolve::names::{FreeFunction, NamedItem, Names, Namespace, Scope};
-use crate::resolve::unknowns::{Inferred, Origin, Unknowns, Value, Within};
+use crate::resolve::unknowns::{Inferred, Origin, SlotOf, Unknowns, Value, Within};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -165,7 +165,10 @@ impl Parameter for WrittenParameter {
         match self {
             WrittenParameter::Named(id) => within.argument(*id),
             WrittenParameter::Omitted => {
-                let origin = Origin { line, of: "_" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::Omitted,
+                };
                 Inferred::Value(Value::Open(unknowns.slot(origin, None)))
             }
         }
@@ -2889,6 +2892,30 @@ mod tests {
     }
 
     #[test]
+    fn when_resolve_with_body_that_wraps_a_large_type_then_returns_error_only_above_the_limit() {
+        let cases = [
+            ("let\nb; b = Some(a);", "let"),
+            ("vec![a]\n.iter().count();", "Iterator"),
+            ("(1..3)\n.flat_map(|b| Some(a)).count();", "flat_map"),
+        ];
+        for (body, name) in cases {
+            for (parts, is_resolved) in [(126, true), (127, false)] {
+                let taken = format!("({})", "u8, ".repeat(parts));
+                let source = format!("fn f(a: {taken}) {{ {body} }}");
+                let expected = Error {
+                    line: 2,
+                    reason: Reason::Meaning {
+                        construct: "size of the type inside",
+                        name: name.to_string(),
+                    },
+                };
+                let error = resolve(&parse(0, &source).unwrap().items.into()).err();
+                assert_eq!(error, (!is_resolved).then_some(expected), "{body} {parts}");
+            }
+        }
+    }
+
+    #[test]
     fn when_resolve_with_reference_or_tuple_around_a_large_type_then_returns_error_with_its_line() {
         let large = format!("({})", "u8, ".repeat(128));
         let cases = [
@@ -4002,6 +4029,7 @@ mod tests {
             "for i in if Ok(1u8) == Err(true) { 1 } else { 0 }..2u8 { i; }",
             "for i in 0..id(if Ok(1u8) == Err(true) { 1 } else { 0 }) { i; }",
             "for b in &vec![Ok(1u8) == Err(true)] { b; }",
+            "for b in &mut vec![Ok(1u8) == Err(true)] { *b = a; }",
             "{ let b = Ok(1u8) == Err(true); b; }",
             r#"println!("{}", Ok(1u8) == Err(true));"#,
             r#"panic!("{}", Ok(1u8) == Err(true));"#,

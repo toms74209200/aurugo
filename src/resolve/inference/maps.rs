@@ -15,7 +15,7 @@ use crate::resolve::inference::references::{Holding, OpenKind, OpenPlace, last_v
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
-use crate::resolve::unknowns::{Asking, Inferred, Origin, Slot, Value, Way};
+use crate::resolve::unknowns::{Asking, Inferred, Origin, Slot, SlotOf, Value, Way};
 use crate::syntax;
 
 #[derive(Clone, Copy)]
@@ -148,7 +148,10 @@ impl Inference<'_> {
             }
         };
         let option = |inference: &mut Self, inside| {
-            let origin = Origin { line, of: "Option" };
+            let origin = Origin {
+                line,
+                of: SlotOf::BuiltIn("Option"),
+            };
             Value::Option(inference.unknowns.slot(origin, Some(inside)))
         };
         let ty = Inferred::Value(match returned {
@@ -165,7 +168,12 @@ impl Inference<'_> {
                 return Ok(self.each_of_map(line, value, kind).into());
             }
             Returned::Entries(value) => {
-                let entry = self.pair(line, [key, value].map(Inferred::Reference));
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("(..)"),
+                };
+                let entry = [key, value].map(Inferred::Reference);
+                let entry = self.unknowns.pair(origin, entry);
                 return Ok(self.each_of_map(line, entry, kind).into());
             }
         });
@@ -213,9 +221,12 @@ impl Inference<'_> {
                     _ => source,
                 };
                 let (iterator, item) = self.extension_by_each(line, source)?;
-                let origin = Origin { line, of: "(..)" };
+                let origin = Origin {
+                    line,
+                    of: SlotOf::BuiltIn("(..)"),
+                };
                 let parts = [None; 2].map(|part| self.unknowns.slot(origin, part));
-                let entry = self.pair(line, parts.map(open));
+                let entry = self.unknowns.pair(origin, parts.map(open));
                 self.same(line, item, entry)?;
                 let [first, second] = parts.map(open);
                 let given = vec![(first, key), (second, value)];
@@ -423,7 +434,13 @@ impl Inference<'_> {
                     let value = Inferred::Value(Value::Open(value));
                     let reference = self.unknowns.mutable_reference(line, value);
                     let reference = Some(Inferred::MutableReference(reference));
-                    let found = self.unknowns.slot(Origin { line, of: "call" }, reference);
+                    let found = self.unknowns.slot(
+                        Origin {
+                            line,
+                            of: SlotOf::Call,
+                        },
+                        reference,
+                    );
                     let found = Inferred::Value(Value::Option(found));
                     return self.subject(line, Expr { ty, kind }.into(), found);
                 }
@@ -532,6 +549,8 @@ mod tests {
             "s.entry(1).or_insert(S { n: 1 }).n = 1;",
             "s.entry(1).or_insert(S { n: 1 }).q();",
             "let mut c = HashMap::new(); *c.entry(1).or_insert(2u8) += 1;",
+            "for c in v.get_mut(&1).unwrap() { *c += 1; }",
+            "for c in v.entry(1).or_default().iter_mut() { *c += 1; }",
             "let mut c = HashMap::new(); c.entry(\"a\").or_insert_with(Vec::new).push(1);",
             "o = h; *o.entry(1).or_insert(2) += 1;",
             "*o.entry(1).or_insert(2) += { o = h; 1 };",

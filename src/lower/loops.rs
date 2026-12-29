@@ -70,6 +70,15 @@ fn literal(value: &Expr<Type>) -> Option<i128> {
     })
 }
 
+fn index_in_rust(name: LocalName, counter: &LocalName) -> go::Statement {
+    let ty = go::Type::Integer(Integer::Usize);
+    let init = go::Expr::Call {
+        callee: go::Callee::Conversion(ty.clone()),
+        arguments: vec![go::Expr::Local(counter.clone())],
+    };
+    go::Statement::Var { name, ty, init }
+}
+
 fn largest(of: Integer) -> Option<i128> {
     of.largest_on_every_platform().try_into().ok()
 }
@@ -182,11 +191,7 @@ impl Lowering<'_, '_> {
             }
             LoopForm::Backward { parts, items } => {
                 let Lifted { before, value } = self.value(items);
-                self.support.packages.insert(Package::Slices);
-                let items = go::Expr::Call {
-                    callee: go::Callee::Backward,
-                    arguments: vec![value],
-                };
+                let items = self.backward(value);
                 let (label, ([key, value], body)) =
                     self.turns(enclosing, |lowering| lowering.listed(*parts, body));
                 let clause = go::Clause::Each { key, value, items };
@@ -197,6 +202,11 @@ impl Lowering<'_, '_> {
                 };
                 before.into_iter().chain([turns]).collect()
             }
+            LoopForm::Lent {
+                counting,
+                parts,
+                items,
+            } => self.lent_in_turn(enclosing, (*counting, *parts, items), body),
             LoopForm::Values { variable, iterator } if let Some(steps) = steps(iterator) => {
                 let [start, end] = steps.ends;
                 let (before, mut values) = self.operands([start, end, steps.step]);
@@ -244,6 +254,71 @@ impl Lowering<'_, '_> {
                 };
                 before.into_iter().chain([turns]).collect()
             }
+        }
+    }
+
+    fn lent_in_turn(
+        &mut self,
+        enclosing: Enclosing,
+        (counting, parts, items): (Counting, Listed, &Expr<Type>),
+        body: &[Statement<Type>],
+    ) -> Vec<go::Statement> {
+        let (Lifted { before, value }, _) = self.with_after(|lowering| lowering.value(items));
+        let saved = |lowering: &mut Self, value| {
+            let before = Vec::new();
+            let (name, before) = lowering.stored("items", &items.ty, Lifted { before, value });
+            (go::Expr::Local(name), before)
+        };
+        let (value, stored) = match value.is_path() {
+            true => (value, Vec::new()),
+            false => saved(self, value),
+        };
+        let started = self.changes.now();
+        let (index, element) = match parts {
+            Listed::Element(element) => (None, element),
+            Listed::Indexed { index, element } => (index, element),
+        };
+        let of_element = element.map(|local| ty(self.support.named, &self.locals[local.0].ty));
+        let (label, (counter, [index, element], body)) = self.turns(enclosing, |lowering| {
+            let (names, body) = lowering.each([index, element], body);
+            (lowering.scope.introduce("index"), names, body)
+        });
+        let (value, replaced) = match self.changes.reach_names(started, &value) {
+            true => saved(self, value),
+            false => (value, Vec::new()),
+        };
+        let index = index.map(|name| index_in_rust(name, &counter));
+        let element = element.zip(of_element).map(|(name, ty)| {
+            let element = go::Expr::Index {
+                receiver: Box::new(value.clone()),
+                index: Box::new(go::Expr::Local(counter.clone())),
+            };
+            let init = element.address();
+            go::Statement::Var { name, ty, init }
+        });
+        let key = (index.is_some() || element.is_some()).then_some(counter);
+        let items = match counting {
+            Counting::Up => value,
+            Counting::Down => self.backward(value),
+        };
+        let turns = go::Statement::For {
+            label,
+            clause: go::Clause::Each {
+                key,
+                value: None,
+                items,
+            },
+            body: index.into_iter().chain(element).chain(body).collect(),
+        };
+        let before = before.into_iter().chain(stored).chain(replaced);
+        before.chain([turns]).collect()
+    }
+
+    fn backward(&mut self, items: go::Expr) -> go::Expr {
+        self.support.packages.insert(Package::Slices);
+        go::Expr::Call {
+            callee: go::Callee::Backward,
+            arguments: vec![items],
         }
     }
 
@@ -297,12 +372,7 @@ impl Lowering<'_, '_> {
             return ([None, element], body);
         };
         let counter = self.scope.introduce("index");
-        let ty = go::Type::Integer(Integer::Usize);
-        let init = go::Expr::Call {
-            callee: go::Callee::Conversion(ty.clone()),
-            arguments: vec![go::Expr::Local(counter.clone())],
-        };
-        let index = go::Statement::Var { name, ty, init };
+        let index = index_in_rust(name, &counter);
         let body = std::iter::once(index).chain(body).collect();
         ([Some(counter), element], body)
     }
@@ -583,6 +653,302 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "fn g(a: u8) -> Option<u8> {{ g(a) }} fn f(a: u8) -> Option<u8> {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_elements_that_change_then_returns_a_pointer_to_each() {
+        let cases = [
+            (
+                "for x in &mut v { *x += 1; }",
+                "for index := range v {
+                var x *int32 = &v[index]
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for x in v.iter_mut() { *x += 1; }",
+                "for index := range v {
+                var x *int32 = &v[index]
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for x in r { *x += 1; }",
+                "for index := range *r {
+                var x *int32 = &(*r)[index]
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for x in r.into_iter() { *x += 1; }",
+                "for index := range *r {
+                var x *int32 = &(*r)[index]
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for x in l.iter_mut() { *x += 1; }",
+                "for index := range l {
+                var x *int32 = &l[index]
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for p in &mut s.items { p.x += 1; }",
+                "for index := range s.Items {
+                var p *P = &s.Items[index]
+                p.X = add(p.X, 1)
+                }",
+            ),
+            (
+                "for row in &mut grid { for cell in row { *cell += 1; } }",
+                "for index := range grid {
+                var row *[]int32 = &grid[index]
+                for index := range *row {
+                var cell *int32 = &(*row)[index]
+                *cell = add(*cell, 1)
+                }
+                }",
+            ),
+            (
+                "for (a, b) in &mut pairs { *a += *b; }",
+                "for index := range pairs {
+                var value *Tuple2[int32, int32] = &pairs[index]
+                var a *int32 = &value.Field0
+                var b int32 = value.Field1
+                *a = add(*a, b)
+                }",
+            ),
+            (
+                "for (i, x) in v.iter_mut().enumerate() { *x += i as i32; }",
+                "for index := range v {
+                var i uint = uint(index)
+                var x *int32 = &v[index]
+                *x = add(*x, int32(i))
+                }",
+            ),
+            (
+                "for (i, x) in v.iter_mut().enumerate().rev() { *x += i as i32; }",
+                "for index := range slices.Backward(v) {
+                var i uint = uint(index)
+                var x *int32 = &v[index]
+                *x = add(*x, int32(i))
+                }",
+            ),
+            (
+                "for x in v.iter_mut().rev() { *x += 1; }",
+                "for index := range slices.Backward(v) {
+                var x *int32 = &v[index]
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for _ in &mut v { n += 1; }",
+                "for range v {
+                n = add(n, 1)
+                }",
+            ),
+            (
+                "for x in &mut v { n += 1; }",
+                "for range v {
+                n = add(n, 1)
+                }",
+            ),
+            (
+                "for (i, _) in v.iter_mut().enumerate() { w[i] = 1; }",
+                "for index := range v {
+                var i uint = uint(index)
+                w[i] = 1
+                }",
+            ),
+            (
+                "for (_, x) in v.iter_mut().enumerate() { *x = 1; }",
+                "for index := range v {
+                var x *int32 = &v[index]
+                *x = 1
+                }",
+            ),
+            (
+                "for mut x in &mut v { x = &mut w[0]; }",
+                "for index := range v {
+                var x *int32 = &v[index]
+                _ = x
+                x = &w[0]
+                }",
+            ),
+            (
+                "for p in t.items.iter_mut() { p.x += 1; }",
+                "for index := range t.Items {
+                var p *P = &t.Items[index]
+                p.X = add(p.X, 1)
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "struct P {{ x: i32 }} struct S {{ items: Vec<P> }}
+                fn f(mut v: Vec<i32>, mut w: Vec<i32>, r: &mut Vec<i32>, l: &mut [i32], mut s: S, mut grid: Vec<Vec<i32>>, mut pairs: Vec<(i32, i32)>, t: &mut S, mut n: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_elements_of_what_the_body_replaces_then_returns_them_stored_before() {
+        let cases = [
+            (
+                "for x in &mut v[1..] { *x = 0; }",
+                "var items []int32 = v[1:]
+                for index := range items {
+                var x *int32 = &items[index]
+                *x = 0
+                }",
+            ),
+            (
+                "for x in grid[n].iter_mut() { n += 1; *x = 0; }",
+                "var items []int32 = grid[n]
+                for index := range items {
+                var x *int32 = &items[index]
+                n = add(n, 1)
+                *x = 0
+                }",
+            ),
+            (
+                "for x in owned(&mut v) { *x = 0; }",
+                "var value *[]int32 = Owned(&v)
+                for index := range *value {
+                var x *int32 = &(*value)[index]
+                *x = 0
+                }",
+            ),
+            (
+                "for x in r.iter_mut() { *x = 0; r = &mut *o; break; }",
+                "var items []int32 = *r
+                for index := range items {
+                var x *int32 = &items[index]
+                *x = 0
+                r = o
+                break
+                }",
+            ),
+            (
+                "for (i, x) in r.iter_mut().enumerate().rev() { *x = 0; if i == 1 { r = o; break; } }",
+                "var items []int32 = *r
+                for index := range slices.Backward(items) {
+                var i uint = uint(index)
+                var x *int32 = &items[index]
+                *x = 0
+                if i == 1 {
+                r = o
+                break
+                }
+                }",
+            ),
+            (
+                "r = o; for x in r.iter_mut() { *x = 0; }",
+                "r = o
+                for index := range *r {
+                var x *int32 = &(*r)[index]
+                *x = 0
+                }",
+            ),
+            (
+                "for x in &mut v[1..] { *x = 0; } for x in &mut v[2..] { *x = 0; }",
+                "var items []int32 = v[1:]
+                for index := range items {
+                var x *int32 = &items[index]
+                *x = 0
+                }
+                var items2 []int32 = v[2:]
+                for index := range items2 {
+                var x *int32 = &items2[index]
+                *x = 0
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn owned(v: &mut Vec<i32>) -> &mut Vec<i32> {{ v }}
+                fn f<'a>(mut v: Vec<i32>, mut r: &'a mut Vec<i32>, o: &'a mut Vec<i32>, mut grid: Vec<Vec<i32>>, mut n: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_looping_with_names_of_the_translation_then_returns_other_names_for_it() {
+        let cases = [
+            (
+                "for v in &mut v { *v += 1; }",
+                "for index2 := range v {
+                var v2 *int32 = &v[index2]
+                *v2 = add(*v2, 1)
+                }",
+            ),
+            (
+                "for (index, x) in index.iter_mut().enumerate() { *x += index as i32; }",
+                "for index3 := range index {
+                var index2 uint = uint(index3)
+                var x *int32 = &index[index3]
+                *x = add(*x, int32(index2))
+                }",
+            ),
+            (
+                "for items in &mut items[1..] { *items += 1; }",
+                "var items2 []int32 = items[1:]
+                for index2 := range items2 {
+                var items3 *int32 = &items2[index2]
+                *items3 = add(*items3, 1)
+                }",
+            ),
+            (
+                "for x in &mut v { let index = *x; *x += index; }",
+                "for index2 := range v {
+                var x *int32 = &v[index2]
+                var index2 int32 = *x
+                *x = add(*x, index2)
+                }",
+            ),
+            (
+                "for (index, items) in v[1..].iter_mut().enumerate() { *items += index as i32; }",
+                "var items2 []int32 = v[1:]
+                for index3 := range items2 {
+                var index2 uint = uint(index3)
+                var items3 *int32 = &items2[index3]
+                *items3 = add(*items3, int32(index2))
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn f(mut v: Vec<i32>, mut index: Vec<i32>, mut items: Vec<i32>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

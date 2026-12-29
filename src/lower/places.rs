@@ -429,9 +429,9 @@ impl Lowering<'_, '_> {
     pub(super) fn value_behind(&mut self, local: LocalId) -> go::Expr {
         let value = self.value_of(local);
         match (self.is_pointer(local), value) {
-            (true, pointer @ go::Expr::Local(_)) => go::Expr::Pointee(Box::new(pointer)),
             (true, go::Expr::Pointer(place)) => *place,
-            (_, value) => value,
+            (true, pointer) => go::Expr::Pointee(Box::new(pointer)),
+            (false, value) => value,
         }
     }
 
@@ -480,6 +480,10 @@ impl Lowering<'_, '_> {
             (Some(_), go::Expr::Pointer(place)) => Lifted {
                 before: lifted.before,
                 value: *place,
+            },
+            (Some(_), value) if value.is_path() => Lifted {
+                before: lifted.before,
+                value: go::Expr::Pointee(Box::new(value)),
             },
             (Some(_), value) => {
                 let before = lifted.before;

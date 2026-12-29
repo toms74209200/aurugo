@@ -245,7 +245,7 @@ impl Lowering<'_, '_> {
                 let value = self.read_text_alone(texts::Alone::Chars, value);
                 Some(Lifted { before, value })
             }
-            (Kind::Iterated(Walk::Elements, parts), _, Type::Vec(_))
+            (Kind::Iterated(Walk::Elements(_), parts), _, Type::Vec(_))
                 if let Kind::Read {
                     method:
                         Reading::Alone(
@@ -261,7 +261,7 @@ impl Lowering<'_, '_> {
                 Some(self.value(parts))
             }
             (Kind::Iterated(Walk::Chars, text), _, Type::String) => Some(self.value(text)),
-            (Kind::Iterated(Walk::Elements, parts), Type::Iterator(item, _), Type::String) => {
+            (Kind::Iterated(Walk::Elements(_), parts), Type::Iterator(item, _), Type::String) => {
                 let Lifted { before, value } = self.value(parts);
                 let concat = match ty(self.support.named, item) {
                     go::Type::Rune => reading::Alone::ConcatChars,
@@ -1409,6 +1409,232 @@ mod tests {
                 file.contains(&format!("\t{expected}iterSlice(v), ")),
                 "{file}"
             );
+        }
+    }
+
+    #[test]
+    fn when_lower_with_elements_that_change_then_returns_an_iterator_over_pointers() {
+        let cases = [
+            (
+                "v.iter_mut().for_each(|x| *x += 1);",
+                "forEachIter(iterPointers(v), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "r.iter_mut().for_each(|x| *x += 1);",
+                "forEachIter(iterPointers(*r), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "l.iter_mut().for_each(|x| *x += 1);",
+                "forEachIter(iterPointers(l), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "v[1..].iter_mut().for_each(|x| *x += 1);",
+                "forEachIter(iterPointers(v[1:]), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "r.into_iter().for_each(|x| *x += 1);",
+                "forEachIter(iterPointers(*r), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "(&mut v).into_iter().for_each(|x| *x += 1);",
+                "forEachIter(iterPointers(v), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "for x in v.iter_mut().skip(1).take(1) { *x += 1; }",
+                "for x := range valuesOf(takeIter(skipIter(iterPointers(v), 1), 1)) {
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for x in v.iter_mut().step_by(2) { *x += 1; }",
+                "for x := range valuesOf(stepByIter(iterPointers(v), 2)) {
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for x in v.iter_mut().chain(&mut w) { *x += 1; }",
+                "for x := range valuesOf(chainIter(iterPointers(v), iterPointers(w))) {
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for x in v.iter_mut().chain(w.iter_mut()) { *x += 1; }",
+                "for x := range valuesOf(chainIter(iterPointers(v), iterPointers(w))) {
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "for (x, y) in v.iter_mut().zip(&w) { *x += y; }",
+                "for value := range valuesOf(zipIndexed(iterPointers(v), iterSlice(w))) {
+                var x *int32 = value.Field0
+                var y int32 = value.Field1
+                *x = add(*x, y)
+                }",
+            ),
+            (
+                "for (x, y) in v.iter_mut().zip(&mut w) { *x += 1; *y += 1; }",
+                "for value := range valuesOf(zipIndexed(iterPointers(v), iterPointers(w))) {
+                var x *int32 = value.Field0
+                var y *int32 = value.Field1
+                *x = add(*x, 1)
+                *y = add(*y, 1)
+                }",
+            ),
+            (
+                "for (x, y) in v.iter().zip(l) { *y += x; }",
+                "for value := range valuesOf(zipIndexed(iterSlice(v), iterPointers(l))) {
+                var x int32 = value.Field0
+                var y *int32 = value.Field1
+                *y = add(*y, x)
+                }",
+            ),
+            (
+                "for (i, x) in v.iter_mut().rev().enumerate() { *x += i as i32; }",
+                "for value := range valuesOf(enumerateIter(revIter(iterPointers(v)))) {
+                var i uint = value.Field0
+                var x *int32 = value.Field1
+                *x = add(*x, int32(i))
+                }",
+            ),
+            (
+                "for x in ps.iter_mut().map(|p| &mut p.x) { *x += 1; }",
+                "for x := range valuesOf(mapIter(iterPointers(ps), func(p *P) *int32 { return &p.X })) {
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "let a = v.iter_mut().map(|x| { *x += 1; *x }).sum::<i32>();",
+                "var a int32 = sumIter(mapIter(iterPointers(v), func(x *int32) int32 {
+                *x = add(*x, 1)
+                return *x
+                }))
+                _ = a",
+            ),
+            (
+                "let a = v.iter_mut().fold(0, |a, x| { *x += 1; a + *x });",
+                "var a int32 = foldIter(iterPointers(v), 0, func(a int32, x *int32) int32 {
+                *x = add(*x, 1)
+                return add(a, *x)
+                })
+                _ = a",
+            ),
+            (
+                "let a = v.iter_mut().any(|x| { *x += 1; *x > 1 });",
+                "var a bool = anyIter(iterPointers(v), func(x *int32) bool {
+                *x = add(*x, 1)
+                return *x > 1
+                })
+                _ = a",
+            ),
+            (
+                "let a = v.iter_mut().position(|x| *x > 1);",
+                "var a Option[uint] = positionIter(iterPointers(v), func(x *int32) bool { return *x > 1 })
+                _ = a",
+            ),
+            (
+                "let a = v.iter_mut().skip(1).count();",
+                "var a uint = countIter(skipIter(iterPointers(v), 1))
+                _ = a",
+            ),
+            (
+                "v.iter_mut().enumerate().for_each(|(i, x)| *x += i as i32);",
+                "forEachIter(enumerateIter(iterPointers(v)), func(value Tuple2[uint, *int32]) {
+                var i uint = value.Field0
+                var x *int32 = value.Field1
+                *x = add(*x, int32(i))
+                })",
+            ),
+            (
+                "v.iter_mut().enumerate().for_each(|p| *p.1 += p.0 as i32);",
+                "forEachIter(enumerateIter(iterPointers(v)), func(p Tuple2[uint, *int32]) {
+                var value int32 = int32(p.Field0)
+                var value2 *int32 = p.Field1
+                *value2 = add(*value2, value)
+                })",
+            ),
+            (
+                "let a = h(v[0], v.iter_mut().map(|x| { *x += 1; *x }).sum());",
+                "var value int32 = v[0]
+                var value2 int32 = sumIter(mapIter(iterPointers(v), func(x *int32) int32 {
+                *x = add(*x, 1)
+                return *x
+                }))
+                var a int32 = H(value, value2)
+                _ = a",
+            ),
+            (
+                "let a = h(v[0], v.iter_mut().enumerate().map(|(i, x)| { *x += 1; *x }).sum());",
+                "var value int32 = v[0]
+                var value2 int32 = sumIter(mapIter(enumerateIter(iterPointers(v)), func(value2 Tuple2[uint, *int32]) int32 {
+                var x *int32 = value2.Field1
+                *x = add(*x, 1)
+                return *x
+                }))
+                var a int32 = H(value, value2)
+                _ = a",
+            ),
+            (
+                "let mut c = || r.iter_mut().map(|x| { *x += 1; *x }).sum::<i32>(); let a = h(c(), c());",
+                "var c func() int32 = func() int32 {
+                return sumIter(mapIter(iterPointers(*r), func(x *int32) int32 {
+                *x = add(*x, 1)
+                return *x
+                }))
+                }
+                var value int32 = c()
+                var a int32 = H(value, c())
+                _ = a",
+            ),
+            (
+                "let a = vec![v[0], { for x in &mut v { *x += 1; } v[0] }];",
+                "var value int32 = v[0]
+                var value2 int32
+                {
+                for index := range v {
+                var x *int32 = &v[index]
+                *x = add(*x, 1)
+                }
+                value2 = v[0]
+                }
+                var a []int32 = []int32{value, value2}
+                _ = a",
+            ),
+            (
+                "let mut c = || for x in &mut v { *x += 1; }; c();",
+                "var c func() = func() {
+                for index := range v {
+                var x *int32 = &v[index]
+                *x = add(*x, 1)
+                }
+                }
+                c()",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn h(a: i32, b: i32) -> i32 {{ a + b }} fn f(mut v: Vec<i32>, mut w: Vec<i32>, r: &mut Vec<i32>, l: &mut [i32], mut ps: Vec<P>) {{ {body} }} struct P {{ x: i32 }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 
