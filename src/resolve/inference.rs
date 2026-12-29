@@ -61,8 +61,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, Slots,
-    TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
+    AtBothEnds, Demand, FunctionSlots, Identity, Inferred, Mismatch, Origin, RangeEnds, Slot,
+    Slots, TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -297,6 +297,7 @@ struct Inference<'a> {
     borrowed: Vec<LocalId>,
     uses: Vec<Inferred>,
     captured: Vec<Captured>,
+    closures: Vec<Identity>,
     shared: HashSet<LocalId>,
     changed_behind_by_closures: HashSet<LocalId>,
     moved: HashSet<LocalId>,
@@ -473,6 +474,7 @@ fn inferred<'a>(
         borrowed: Vec::new(),
         uses: Vec::new(),
         captured: Vec::new(),
+        closures: Vec::new(),
         shared: HashSet::new(),
         changed_behind_by_closures: HashSet::new(),
         moved: HashSet::new(),
@@ -684,6 +686,7 @@ pub(super) fn function<'a>(
         ty => solution.ty(ty),
     };
     let copies = inference.copies()?;
+    let opened_before = inference.opened_before_a_new_target();
     let read_in_copies = copies
         .iter()
         .filter(|(_, usage)| *usage == Usage::Read)
@@ -792,6 +795,7 @@ pub(super) fn function<'a>(
             (false, false) => Usage::NeverRead,
         },
         changed_by: match shared.contains(&id) {
+            _ if opened_before.contains(&id) => ChangedBy::ClosuresAfterANewTarget,
             true => ChangedBy::Closures,
             false if changed.contains(&id) || changed_also_behind.contains(&id) => {
                 ChangedBy::Statements

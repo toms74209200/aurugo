@@ -8,8 +8,8 @@ use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_va
 use crate::names::{ExportedName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
-    Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Fixed, Inside, Kind, LastArm,
-    LocalId, Number, Pattern, Root, StoredField, Tried, Type, Usage,
+    Arm, Binding, Block, Case, ChangedBy, Constant, Constructed, Ends, Expr, Fixed, Inside, Kind,
+    LastArm, LocalId, Number, Pattern, Root, StoredField, Tried, Type, Usage,
 };
 
 enum Selection<'a> {
@@ -554,7 +554,10 @@ impl Lowering<'_, '_> {
             closing,
         };
         let has_index = |part: &go::Expr| matches!(part, go::Expr::Index { .. });
-        if !self.is_opened(bound) || !lifted.value.any(&has_index) {
+        let is_apart = bound
+            .iter()
+            .any(|local| self.locals[local.0].changed_by == ChangedBy::ClosuresAfterANewTarget);
+        if !self.is_opened(bound) || !(is_apart || lifted.value.any(&has_index)) {
             return (lifted, assertions);
         }
         let lifted = Lifted {
@@ -2450,6 +2453,57 @@ mod tests {
             let source = format!(
                 "struct P {{ a: u8, b: u8 }} enum One {{ A(u8) }}
                 fn f(p: P, one: One, r: Result<u8, u8>, pair: (One, bool)) -> u8 {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_closure_after_a_new_target_then_returns_a_pointer_to_the_old_one() {
+        let cases = [
+            (
+                "let mut d = { let E::A(n) = o else { return }; move || *n += 1 }; o = h; d();",
+                "var d func()
+                {
+                var value *E = o
+                asEA, isEA := (*value).(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                *value = asEA
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "if let E::A(n) = o { let mut d = move || *n += 1; d(); } o = h;",
+                "asEA, isEA := (*o).(EA)
+                if isEA {
+                var n *uint8 = &asEA.Field0
+                var d func() = func() {
+                *n = add(*n, 1)
+                *o = asEA
+                }
+                d()
+                }
+                o = h",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), B }} fn f<'a>(mut o: &'a mut E, h: &'a mut E) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

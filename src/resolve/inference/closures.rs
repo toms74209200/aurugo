@@ -42,7 +42,7 @@ pub(super) struct Captured {
 }
 
 pub(super) struct Replaced {
-    local: LocalId,
+    root: Root,
     is_in_box: bool,
     used_before: Vec<usize>,
 }
@@ -224,7 +224,8 @@ impl Inference<'_> {
             let is_copied = match captured.capturing {
                 Capturing::ByMove => self.changes[changes.start..].contains(&Root::Itself(of)),
                 Capturing::AsUsed => {
-                    let mut replaced = self.replaced_while_used(captured);
+                    let is_itself = |function: &Identity| *function == captured.closure;
+                    let mut replaced = self.replaced_while_used(captured, of, &is_itself);
                     if replaced.clone().any(|replaced| replaced.is_in_box) {
                         return Err(unsupported(
                             "change in a Box before the last use of a closure",
@@ -245,24 +246,55 @@ impl Inference<'_> {
         copies.filter_map(Result::transpose).collect()
     }
 
-    fn replaced_while_used(&self, captured: &Captured) -> impl Iterator<Item = &Replaced> + Clone {
+    pub(super) fn opened_before_a_new_target(&self) -> HashSet<LocalId> {
+        let captured = self.captured.iter().filter(|captured| {
+            let changed = self.changes[captured.changes_inside.clone()].iter();
+            let changed = changed.filter_map(|root| match root {
+                Root::Behind(local) => Some(*local),
+                Root::Itself(_) => None,
+            });
+            let mut changed = changed.flat_map(|local| self.opened_through(local));
+            changed.any(|local| local == captured.copied.of)
+        });
+        let opened = captured.flat_map(|captured| {
+            let may_be_itself = |function: &Identity| {
+                *function == captured.closure || !self.closures.contains(function)
+            };
+            let opened = self.opened_through(captured.copied.of);
+            opened.filter(move |local| {
+                let through = self.opened_through(*local).nth(1);
+                through.is_some_and(|through| {
+                    let mut replaced = self.replaced_while_used(captured, through, &may_be_itself);
+                    replaced.any(|replaced| replaced.root == Root::Itself(through))
+                })
+            })
+        });
+        opened.collect()
+    }
+
+    fn replaced_while_used<'r>(
+        &'r self,
+        captured: &'r Captured,
+        local: LocalId,
+        is_sought: &'r impl Fn(&Identity) -> bool,
+    ) -> impl Iterator<Item = &'r Replaced> + Clone {
         let replaced = self.replaced[captured.replaced_until..].iter();
-        replaced.filter(|replaced| {
+        replaced.filter(move |replaced| {
             let since = replaced.used_before.iter().copied();
             let since = since.filter(|before| *before >= captured.used_until).min();
             let uses = since.map_or(&[][..], |before| &self.uses[before..]);
             let mut uses = uses.iter();
-            replaced.local == captured.copied.of
-                && uses.any(|ty| self.is_or_holds(*ty, captured.closure))
+            replaced.root.local() == local && uses.any(|ty| self.is_or_holds(*ty, is_sought))
         })
     }
 
-    fn is_or_holds(&self, ty: Inferred, closure: Identity) -> bool {
+    fn is_or_holds(&self, ty: Inferred, is_sought: &impl Fn(&Identity) -> bool) -> bool {
         let run = self.unknowns.functions_run_by(ty);
         let captured = self.captured.iter();
         let captured = captured.filter(|captured| run.contains(&captured.closure));
         let mut of = captured.map(|captured| captured.copied.of);
-        run.contains(&closure) || of.any(|local| self.is_or_holds(self.locals[local.0].1, closure))
+        run.iter().any(is_sought)
+            || of.any(|local| self.is_or_holds(self.locals[local.0].1, is_sought))
     }
 
     pub(super) fn replaced(&mut self, place: &OpenPlace) {
@@ -271,7 +303,7 @@ impl Inference<'_> {
         if steps.all(|step| matches!(step, Step::Field(..) | Step::Unboxed(_))) {
             let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
             self.replaced.push(Replaced {
-                local: place.root.local(),
+                root: place.root,
                 is_in_box: place.is_in_box(),
                 used_before: of_loops.chain([self.uses.len()]).collect(),
             });
@@ -365,7 +397,7 @@ impl Inference<'_> {
         let replaced = replaced.map(|replaced| {
             let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
             Replaced {
-                local: replaced.local,
+                root: replaced.root,
                 is_in_box: replaced.is_in_box,
                 used_before: of_loops.chain([self.uses.len()]).collect(),
             }
@@ -404,6 +436,7 @@ impl Inference<'_> {
         };
         let effect = inside.fold(direct, Effect::max);
         let slots = self.unknowns.function(line, types, due.value());
+        self.closures.push(slots.identity);
         let copies = captured.into_iter().map(|of| {
             let to = LocalId(self.locals.len());
             let (name, ty) = self.locals[of.0].clone();
@@ -729,6 +762,93 @@ mod tests {
         let source = "fn t(a: impl FnMut()) {} fn f() { let own; let mut n = 0; own = move || n += 1; t(own); }";
         let found = resolve(&parse(0, source).unwrap().items.into());
         assert_eq!(found.err(), None);
+    }
+
+    #[test]
+    fn when_resolve_with_closure_after_a_new_target_then_returns_what_was_opened_before() {
+        let cases = [
+            (
+                "let mut d = { let A(n) = o else { return }; move || *n += 1 }; o = h; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = o else { return }; || *n += 1 }; o = h; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = &mut *o else { return }; move || *n += 1 }; o = h; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = &mut p.e else { return }; move || *n += 1 }; p = q; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = o else { return }; let m = &mut *n; move || *m += 1 }; o = h; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let N(a) = o else { return }; let P(n) = a else { return }; move || *n += 1 }; o = h; d();",
+                vec!["a"],
+            ),
+            (
+                "let mut d = { let N(a) = o else { return }; move || if let P(n) = a { *n += 1; } }; o = h; d();",
+                vec!["a"],
+            ),
+            (
+                "let mut d = { let A(n) = o else { return }; let mut c = move || *n += 1; move || c() }; o = h; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = o else { return }; same(move || *n += 1) }; o = h; d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = o else { return }; v.iter().map(move |a| { *n += a; *n }) }; o = h; d.next();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = o else { return }; move || *n += 1 }; for a in 0..2 { d(); if a == 1 { o = h; break; } } d();",
+                vec!["n"],
+            ),
+            (
+                "let mut d = { let A(n) = o else { return }; move || *n += 1 }; d(); o = h;",
+                vec![],
+            ),
+            (
+                "if let A(n) = o { let mut d = || *n += 1; d(); } o = h; let c = || 1; c();",
+                vec![],
+            ),
+            (
+                "let d = { let A(n) = o else { return }; *n += 1; move || *n }; o = h; d();",
+                vec![],
+            ),
+            (
+                "let mut d = { let A(n) = &mut p.e else { return }; move || *n += 1 }; p.f = 1; d();",
+                vec![],
+            ),
+            (
+                "let mut d = { let A(n) = &mut *p.b else { return }; move || *n += 1 }; p = q; d();",
+                vec![],
+            ),
+            (
+                "let mut d = move || if let A(n) = o { *n += 1; }; o = h; d();",
+                vec![],
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum I {{ P(u8), Q }} enum E {{ A(u8), N(I), B }} use E::*; use I::*; struct S {{ e: E, b: Box<E>, f: u8 }}
+                fn same<F: FnMut()>(f: F) -> F {{ f }}
+                fn f<'a>(mut o: &'a mut E, h: &'a mut E, mut p: &'a mut S, q: &'a mut S, v: &'a [u8]) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let locals = program.functions[1].locals.iter();
+            let opened =
+                locals.filter(|local| local.changed_by == ChangedBy::ClosuresAfterANewTarget);
+            let opened: Vec<&str> = opened.map(|local| local.name.as_str()).collect();
+            assert_eq!(opened, expected, "{body}");
+        }
     }
 
     #[test]

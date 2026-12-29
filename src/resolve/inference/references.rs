@@ -474,6 +474,10 @@ impl Inference<'_> {
         Ok(Expr { ty, kind })
     }
 
+    pub(super) fn opened_through(&self, local: LocalId) -> impl Iterator<Item = LocalId> {
+        std::iter::successors(Some(local), |local| self.copied.get(local)?.root)
+    }
+
     pub(super) fn reassigned(
         &self,
         line: usize,
@@ -490,9 +494,8 @@ impl Inference<'_> {
         let mut used = self.visible.iter().chain(captured);
         let used = used.find_map(|other| {
             let holding = holding(other)?;
-            let mut roots =
-                std::iter::successors(Some(*other), |other| self.copied.get(other)?.root);
-            roots.any(|root| root == local).then_some(holding)
+            let mut opened = self.opened_through(*other);
+            opened.any(|through| through == local).then_some(holding)
         });
         let construct = match used {
             None | Some(Holding::InPlace) => return Ok(()),
