@@ -1151,6 +1151,14 @@ mod tests {
                 0,
             ),
             (
+                "v.iter().flat_map(|a| v.iter().map(|b| b + *o).take({ o = h; 2 })).count();",
+                1,
+            ),
+            (
+                "v.iter().map(|a| v.iter().map(|b| b + *o).take({ o = h; 2 })).flatten().count();",
+                1,
+            ),
+            (
                 "let c = || *o; let e = vec![&c]; let mut i = e.iter(); let mut d = || i.next().unwrap()(); o = h; d();",
                 1,
             ),
