@@ -689,6 +689,9 @@ fn copy_of<T: Copy>(value: &T) -> T {
 fn unchanged<T>(value: T) -> T {
     value
 }
+fn given_back<F: FnMut()>(step: F) -> F {
+    step
+}
 fn stepped(mut step: impl FnMut()) {
     step();
 }
@@ -1237,10 +1240,11 @@ enum Feature {
     OrdersOfMaps,
     Entries,
     OperandsBehindPointers,
+    ChangesOfOldTargets,
 }
 
 impl Feature {
-    const ALL: [Feature; 33] = [
+    const ALL: [Feature; 34] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1274,6 +1278,7 @@ impl Feature {
         Feature::OrdersOfMaps,
         Feature::Entries,
         Feature::OperandsBehindPointers,
+        Feature::ChangesOfOldTargets,
     ];
 }
 
@@ -4517,6 +4522,7 @@ impl Generator {
             Feature::OrdersOfMaps => self.orders_of_maps(),
             Feature::Entries => self.changed_entries(scope),
             Feature::OperandsBehindPointers => self.read_before_a_change(scope),
+            Feature::ChangesOfOldTargets => self.changed_after_a_new_target(scope),
         }
     }
 
@@ -7296,6 +7302,77 @@ impl Generator {
             },
         };
         format!("{{ {held} {seen} {left} }}")
+    }
+
+    fn changed_after_a_new_target(&mut self, scope: &Scope) -> String {
+        let typed = Literals::TypedByContext;
+        let ty = self.one_of(&[Type::U8, Type::String, Type::Tuple(PAIR), Type::F64]);
+        let of = ty.in_rust();
+        let (whole, [before, after], place, pattern) = self.one_of(&[
+            ("Way<T, u8>", ["Way::V1(", ")"], "held", "Way::V1(named)"),
+            (
+                "Way<u8, T>",
+                ["Way::V2 { len: 1, value: ", " }"],
+                "&mut *held",
+                "Way::V2 { value: named, .. }",
+            ),
+            (
+                "Way<Way<T, u8>, u8>",
+                ["Way::V1(Way::V1(", "))"],
+                "held",
+                "Way::V1(Way::V1(named))",
+            ),
+            (
+                "Held<Way<T, u8>>",
+                ["Held { items: vec![], value: Way::V1(", ") }"],
+                "&mut held.value",
+                "Way::V1(named)",
+            ),
+            (
+                "Vec<Way<T, u8>>",
+                ["vec![Way::V1(", ")]"],
+                "&mut held[0]",
+                "Way::V1(named)",
+            ),
+            ("Option<T>", ["Some(", ")"], "held", "Some(named)"),
+        ]);
+        let whole = whole.replace('T', &of);
+        let [first, second] = [(); 2].map(|()| self.leaf(ty, typed, scope));
+        let [change, other] = [(); 2].map(|()| self.change_of_value(ty, "named", &vec![], 0));
+        let capturing = self.one_of(&["move ||", "||"]);
+        let closure = format!("{capturing} {{ {change}; }}");
+        let made = match self.below(3) {
+            0 => format!(
+                "let mut change; {{ if let {pattern} = {place} {{ change = {closure}; }} \
+                 else {{ panic!(\"other\"); }} }}"
+            ),
+            1 => format!(
+                "let mut change = {{ let {pattern} = {place} else {{ panic!(\"other\"); }}; {closure} }};"
+            ),
+            _ => format!(
+                "let mut change = match {place} {{ {pattern} => {closure}, _ => panic!(\"other\") }};"
+            ),
+        };
+        let early = self.one_of(&["", "change(); "]);
+        let used = self.one_of(&[
+            "change();",
+            "stepped(change);",
+            "for _ in 0..2 { change(); }",
+            "let mut later = move || change(); later();",
+            "let mut later = given_back(change); later();",
+        ]);
+        let order = match self.below(4) {
+            0 => format!("{used} held = next;"),
+            _ => format!("{early}held = next; {used}"),
+        };
+        self.calls += 1;
+        let call = self.calls;
+        format!(
+            "{{ let mut one: {whole} = {before}{first}{after}; let mut two: {whole} = {before}{second}{after}; \
+             {{ let mut held = &mut one; let next = &mut two; {made} {order} \
+             if let {pattern} = {place} {{ {other}; }} }} \
+             trace_owned({call}, format!(\"{{one:?}} {{two:?}}\")); }}"
+        )
     }
 
     fn changed_in_steps(&mut self) -> String {
