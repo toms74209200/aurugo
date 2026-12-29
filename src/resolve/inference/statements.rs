@@ -430,7 +430,10 @@ impl<'a> Inference<'a> {
             syntax::Statement::Expression(expr) => (expr, None),
             syntax::Statement::Unit(expr) => (expr, Some(End::Unit)),
         };
-        let evaluated = self.evaluated(expr, None)?;
+        let evaluated = match self.modified_alone(expr)? {
+            Some(modified) => modified,
+            None => self.evaluated(expr, None)?,
+        };
         if let End::Value(value) = &evaluated.end {
             self.not_lent_inside(expr.line, value)?;
         }

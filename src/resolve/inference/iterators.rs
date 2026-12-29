@@ -757,7 +757,7 @@ impl Inference<'_> {
         Ok((ty, function))
     }
 
-    fn function(
+    pub(super) fn function(
         &mut self,
         line: usize,
         source: &syntax::Expr,

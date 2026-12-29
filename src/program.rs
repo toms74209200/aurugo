@@ -818,35 +818,62 @@ pub(crate) enum Step<T, I = Integer> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Access<A> {
-    OrInserted(A),
-    OrInsertedBy(A),
+    Entry {
+        modified_by: Vec<A>,
+        inserted: Inserted<A>,
+    },
     Unwrapped(Option<A>),
     IfAny,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Inserted<A> {
+    Value(A),
+    MadeBy(A),
+}
+
 impl<A> Access<A> {
-    pub(crate) fn argument(&self) -> Option<&A> {
-        match self {
-            Access::OrInserted(argument)
-            | Access::OrInsertedBy(argument)
-            | Access::Unwrapped(Some(argument)) => Some(argument),
-            Access::Unwrapped(None) | Access::IfAny => None,
-        }
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = &A> {
+        let (modified_by, last) = match self {
+            Access::Entry {
+                modified_by,
+                inserted: Inserted::Value(argument) | Inserted::MadeBy(argument),
+            } => (&modified_by[..], Some(argument)),
+            Access::Unwrapped(message) => (&[][..], message.as_ref()),
+            Access::IfAny => (&[][..], None),
+        };
+        modified_by.iter().chain(last)
     }
 
     pub(crate) fn borrowed(&self) -> Access<&A> {
         match self {
-            Access::OrInserted(value) => Access::OrInserted(value),
-            Access::OrInsertedBy(function) => Access::OrInsertedBy(function),
+            Access::Entry {
+                modified_by,
+                inserted,
+            } => Access::Entry {
+                modified_by: modified_by.iter().collect(),
+                inserted: match inserted {
+                    Inserted::Value(value) => Inserted::Value(value),
+                    Inserted::MadeBy(function) => Inserted::MadeBy(function),
+                },
+            },
             Access::Unwrapped(message) => Access::Unwrapped(message.as_ref()),
             Access::IfAny => Access::IfAny,
         }
     }
 
-    pub(crate) fn map<B>(self, change: impl FnOnce(A) -> B) -> Access<B> {
+    pub(crate) fn map<B>(self, mut change: impl FnMut(A) -> B) -> Access<B> {
         match self {
-            Access::OrInserted(value) => Access::OrInserted(change(value)),
-            Access::OrInsertedBy(function) => Access::OrInsertedBy(change(function)),
+            Access::Entry {
+                modified_by,
+                inserted,
+            } => Access::Entry {
+                modified_by: modified_by.into_iter().map(&mut change).collect(),
+                inserted: match inserted {
+                    Inserted::Value(value) => Inserted::Value(change(value)),
+                    Inserted::MadeBy(function) => Inserted::MadeBy(change(function)),
+                },
+            },
             Access::Unwrapped(message) => Access::Unwrapped(message.map(change)),
             Access::IfAny => Access::IfAny,
         }
@@ -857,6 +884,10 @@ impl<A> Access<A> {
 pub(crate) enum Change<T, I = Integer> {
     Library(Changing<Box<Expr<T, I>>>),
     Call(ChangingCall<T, I>),
+    ValueIfAny {
+        key: Box<Expr<T, I>>,
+        by: AtLeastOne<Expr<T, I>>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -1694,6 +1725,10 @@ impl<T, I> Statement<T, I> {
                         arguments.fold(found, |found, argument| argument.fold(found, add))
                     }
                     Change::Call(call) => call.fold(found, add),
+                    Change::ValueIfAny { key, by } => {
+                        let by = by.iter();
+                        by.fold(key.fold(found, add), |found, by| by.fold(found, add))
+                    }
                 }
             }
         }
@@ -1749,6 +1784,10 @@ impl<T, I> Statement<T, I> {
                         method.map(|argument| Box::new(argument.map(ty, integer, read))),
                     ),
                     Change::Call(call) => Change::Call(call.map(ty, integer, read)),
+                    Change::ValueIfAny { key, by } => Change::ValueIfAny {
+                        key: Box::new(key.map(ty, integer, read)),
+                        by: by.map(|by| by.map(ty, integer, read)),
+                    },
                 },
             },
             Statement::Assign { place, value } => Statement::Assign {
@@ -1898,8 +1937,8 @@ impl<T, I> Place<T, I> {
                 ends.fold(found, |found, end| end.fold(found, add))
             }
             Step::Value { key, access, .. } => {
-                let argument = access.argument().into_iter();
-                argument.fold(key.fold(found, add), |found, argument| {
+                let arguments = access.arguments();
+                arguments.fold(key.fold(found, add), |found, argument| {
                     argument.fold(found, add)
                 })
             }

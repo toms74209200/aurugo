@@ -3672,18 +3672,20 @@ impl Generator {
         }
         let of = key.in_rust();
         let key = self.key(key, scope, depth);
+        let modified = (0..self.below(3)).map(|_| self.modifying(value, ""));
+        let modified: String = modified.collect();
         let entry = match self.below(4) {
-            0 | 1 => format!("{place}.entry({key}).or_default()"),
+            0 | 1 => format!("{place}.entry({key}){modified}.or_default()"),
             2 => {
                 let made = self.leaf(value, typed, scope);
-                format!("{place}.entry({key}).or_insert_with(|| {made})")
+                format!("{place}.entry({key}){modified}.or_insert_with(|| {made})")
             }
             _ => {
                 let made = self.expr(value, typed, scope, depth);
-                format!("{place}.entry({key}).or_insert({made})")
+                format!("{place}.entry({key}){modified}.or_insert({made})")
             }
         };
-        match self.below(9) {
+        match self.below(10) {
             0 => entry,
             1 => {
                 let new = self.expr(value, typed, scope, depth);
@@ -3714,8 +3716,19 @@ impl Generator {
                     "{{ let key: {of} = {key}; {place}.entry(key.clone()).or_insert({made}); {change}; }}"
                 )
             }
+            7 => {
+                let modifying = self.modifying(value, "");
+                format!("{place}.entry({key}){modified}{modifying}")
+            }
             _ => self.change_of_value(value, &entry, scope, depth),
         }
+    }
+
+    fn modifying(&mut self, value: Type, before: &str) -> String {
+        self.calls += 1;
+        let (name, call) = (value.in_names(), self.calls);
+        let change = self.change_of_value(value, "held", &Scope::new(), 0);
+        format!(".and_modify(|held| {{ {before}trace_{name}({call}, held.clone()); {change}; }})")
     }
 
     fn change_of_found_value(
@@ -4628,8 +4641,16 @@ impl Generator {
         };
         self.calls += 2;
         let (last, call) = (self.calls, self.calls - 1);
-        match self.below(9) {
+        match self.below(11) {
             0 => format!("{answer};"),
+            9 => format!(
+                "{{ let mut runs = 0usize; {place}.retain(|member| {{ runs += 1; \
+                 trace_usize({call}, runs); *member != {made} }}); trace_usize({last}, runs); }}"
+            ),
+            10 => format!(
+                "groups.entry(1).and_modify(|held| {{ held.retain(|member| *member != {made}); \
+                 trace_usize({call}, held.len()); }}).or_default().insert({made});"
+            ),
             1 => format!("trace_bool({call}, {answer});"),
             2 => format!(
                 "if {answer} {{ trace_usize({call}, {place}.len()); }} else {{ {first}.clear(); }}"
@@ -4679,8 +4700,13 @@ impl Generator {
         let changes: String = changes.collect();
         let removals = (0..self.below(3)).map(|_| {
             let n = self.below(size);
+            let removal = self.one_of(&[
+                "held.remove(&removed);",
+                "let mut at = 0usize; held.retain(|key, _| { let is_next = *key == keys[at]; \
+                 at += 1; is_next && *key != removed });",
+            ]);
             format!(
-                "{{ let n = {n}u8; let removed = {key}; held.remove(&removed); \
+                "{{ let n = {n}u8; let removed = {key}; {removal} \
                  keys.retain(|key| *key != removed); }}"
             )
         });
@@ -4822,8 +4848,10 @@ impl Generator {
         let (id, key, value) = self.one_of(&maps);
         let (ty, inside) = (Type::Collection(id), Type::Collection(OF_COUNTS));
         let steps = (0..3 + self.below(6)).map(|_| {
-            let change = match self.below(5) {
+            let change = match self.below(8) {
                 0 => self.entry_beside_a_break(scope),
+                5 | 6 => self.counted_modifications((key, value), "whole"),
+                7 => self.retained_entries((key, value), "whole"),
                 1 => {
                     let outer = self.key(Type::U8, scope, 1);
                     let place = format!("nested.entry({outer}).or_default()");
@@ -4851,6 +4879,72 @@ impl Generator {
             steps.join(" "),
             last - 1
         )
+    }
+
+    fn counted_modifications(&mut self, (key, value): (Type, Type), place: &str) -> String {
+        let typed = Literals::TypedByContext;
+        let scope = &Scope::new();
+        let sought = self.key(key, scope, 0);
+        let sought = match self.below(2) {
+            0 => sought,
+            _ => format!("{{ runs += 20; {sought} }}"),
+        };
+        let more = self.modifying(value, "runs *= 2; ");
+        let modified = [self.modifying(value, "runs += 1; "), more];
+        let modified = modified[..1 + self.below(2)].concat();
+        let entry = format!("{place}.entry({sought}){modified}");
+        let made = self.leaf(value, typed, scope);
+        let ended = match self.below(3) {
+            0 => format!("{entry}.or_default()"),
+            1 => format!("{entry}.or_insert({{ runs += 3; {made} }})"),
+            _ => format!("{entry}.or_insert_with(|| {{ runs += 3; {made} }})"),
+        };
+        self.calls += 1;
+        let (call, sought) = (self.calls, self.leaf(value, typed, scope));
+        let used = match self.below(5) {
+            0 => format!("{entry};"),
+            1 => format!("trace_usize({call}, runs + {{ {ended}; runs }} * 1000 + runs);"),
+            2 => format!("trace_usize({call}, {{ {entry}; runs }} + runs);"),
+            3 => format!(
+                "trace_bool({call}, runs < 1 && *{ended} != {sought} && runs % 2 == 0 || runs > 20);"
+            ),
+            _ => format!(
+                "let start = 0; match start {{ 0 if *{ended} == {sought} => {{}} 0 if runs > 2 => {{ runs += 100; }} _ => {{}} }}"
+            ),
+        };
+        self.calls += 1;
+        let last = self.calls;
+        format!("{{ let mut runs = 0usize; {used} trace_usize({last}, runs); }}")
+    }
+
+    fn retained_entries(&mut self, (key, value): (Type, Type), place: &str) -> String {
+        let typed = Literals::TypedByContext;
+        let scope = &Scope::new();
+        let sought = self.key(key, scope, 0);
+        let made = self.leaf(value, typed, scope);
+        let operator = self.one_of(&["==", "!="]);
+        let kept = format!("*key {operator} {sought}");
+        self.calls += 3;
+        let (last, name, of_key) = (self.calls, value.in_names(), key.in_names());
+        let (call, before) = (last - 1, last - 2);
+        let retained = match self.below(3) {
+            0 => format!(
+                "{place}.retain(|key, held| {{ runs += 1; trace_usize({call}, runs); \
+                 if {kept} {{ *held = {made}; }} {kept} }});"
+            ),
+            1 => format!(
+                "{place}.retain(|key, _| {{ runs += 1; trace_usize({call}, runs); {kept} }});"
+            ),
+            _ => {
+                let change = self.change_of_value(value, "held", scope, 0);
+                format!(
+                    "{place}.clear(); {place}.insert({sought}, {made}); \
+                     {place}.retain(|key, held| {{ runs += 1; trace_{of_key}({before}, key.clone()); \
+                     {change}; trace_{name}({call}, held.clone()); {kept} }});"
+                )
+            }
+        };
+        format!("{{ let mut runs = 0usize; {retained} trace_usize({last}, runs); }}")
     }
 
     fn entry_beside_a_break(&mut self, scope: &Scope) -> String {

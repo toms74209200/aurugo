@@ -3403,10 +3403,41 @@ func (it *splitIter) Next() Option[string] {
 	*from = []T{}
 }"#,
             ),
+            HelperName::ModifyValue => (
+                "lets change change the value of a key, if it has one.",
+                r#"[K comparable, V any](values map[K]V, key K, change func(value *V)) {
+	if value, found := values[key]; found {
+		change(&value)
+		values[key] = value
+	}
+}"#,
+            ),
             HelperName::RetainElements => (
                 "removes the elements that are not to be kept.",
                 r#"[T any](values *[]T, keep func(value T) bool) {
 	*values = slices.DeleteFunc(*values, func(value T) bool { return !keep(value) })
+}"#,
+            ),
+            HelperName::RetainEntries => (
+                "removes the entries that are not to be kept. The values may be changed by keep.",
+                r#"[K comparable, V any](values map[K]V, keep func(key K, value *V) bool) {
+	for key, value := range inOrder(values) {
+		if keep(key, &value) {
+			values[key] = value
+		} else {
+			delete(values, key)
+		}
+	}
+}"#,
+            ),
+            HelperName::RetainMembers => (
+                "removes the members that are not to be kept.",
+                r#"[T comparable](members map[T]struct{}, keep func(member T) bool) {
+	for member := range inOrder(members) {
+		if !keep(member) {
+			delete(members, member)
+		}
+	}
 }"#,
             ),
             HelperName::InsertValue => (
@@ -8447,6 +8478,7 @@ func F() {
             (HelperName::GetValue, "getValue"),
             (HelperName::OrInsert, "orInsert"),
             (HelperName::OrInsertWith, "orInsertWith"),
+            (HelperName::ModifyValue, "modifyValue"),
             (HelperName::HasKey, "hasKey"),
             (HelperName::PopLast, "popLast"),
             (HelperName::WithCapacity, "withCapacity"),
@@ -8458,6 +8490,8 @@ func F() {
             (HelperName::TruncateSlice, "truncateSlice"),
             (HelperName::MoveElements, "moveElements"),
             (HelperName::RetainElements, "retainElements"),
+            (HelperName::RetainEntries, "retainEntries"),
+            (HelperName::RetainMembers, "retainMembers"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
             (HelperName::InsertMember, "insertMember"),

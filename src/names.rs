@@ -345,6 +345,7 @@ names_of_go!(
         GetValue "getValue",
         OrInsert "orInsert",
         OrInsertWith "orInsertWith",
+        ModifyValue "modifyValue",
         HasKey "hasKey",
         PopLast "popLast",
         WithCapacity "withCapacity",
@@ -356,6 +357,8 @@ names_of_go!(
         TruncateSlice "truncateSlice",
         MoveElements "moveElements",
         RetainElements "retainElements",
+        RetainEntries "retainEntries",
+        RetainMembers "retainMembers",
         InsertValue "insertValue",
         RemoveKey "removeKey",
         InsertMember "insertMember",
@@ -629,6 +632,7 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::OrInsert
             | HelperName::OrInsertWith
+            | HelperName::ModifyValue
             | HelperName::HasKey
             | HelperName::PopLast
             | HelperName::WithCapacity
@@ -640,6 +644,8 @@ impl HelperName {
             | HelperName::TruncateSlice
             | HelperName::MoveElements
             | HelperName::RetainElements
+            | HelperName::RetainEntries
+            | HelperName::RetainMembers
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::InsertMember
@@ -795,7 +801,10 @@ impl HelperName {
             | HelperName::ExpectErr => &[HelperName::DebugFormat],
             HelperName::DebugMaps => &[HelperName::DebugFormat, HelperName::InOrder],
             HelperName::DebugSets => &[HelperName::DebugFormat, HelperName::KeysOf],
-            HelperName::EqualMaps | HelperName::CloneMaps => &[HelperName::InOrder],
+            HelperName::EqualMaps
+            | HelperName::CloneMaps
+            | HelperName::RetainEntries
+            | HelperName::RetainMembers => &[HelperName::InOrder],
             HelperName::InOrder => &[HelperName::KeysOf],
             HelperName::KeysOf => &[HelperName::CompareKeys],
             HelperName::CompareKeys => &[HelperName::FromBool],
@@ -946,6 +955,7 @@ impl HelperName {
             | HelperName::GetValue
             | HelperName::OrInsert
             | HelperName::OrInsertWith
+            | HelperName::ModifyValue
             | HelperName::HasKey
             | HelperName::PopLast
             | HelperName::WithCapacity

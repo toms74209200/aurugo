@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-pub fn even(mut a: HashSet<u8>) -> HashSet<u8> {
-    a.retain(|b| b % 2 == 0);
-    a
+pub fn taken(mut a: HashSet<u8>) -> Option<u8> {
+    a.take(&2)
 }

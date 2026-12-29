@@ -38,7 +38,9 @@ use crate::lower::places::{Closing, Taken};
 use crate::lower::ranges::form_of_within;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
-use crate::names::{ExportedName, HelperName, LocalName, MAIN, Package, PackageName, Scope};
+use crate::names::{
+    ExportedName, HelperName, LocalName, MAIN, Package, PackageName, ReachedBy, Scope,
+};
 use crate::parsed::Parsed;
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Equality, Float, Integer, Logical,
@@ -723,7 +725,7 @@ fn is_changing(source: &Expr<Type>) -> bool {
 fn makes_entry(place: &Place<Type>) -> bool {
     match place.steps.last() {
         Some(Step::Value { access, .. }) => match access {
-            Access::OrInserted(_) | Access::OrInsertedBy(_) => true,
+            Access::Entry { .. } => true,
             Access::Unwrapped(_) | Access::IfAny => false,
         },
         _ => false,
@@ -739,8 +741,7 @@ fn form_of_place(place: &Place<Type>) -> Form {
             forms.fold(Form::Expression, Form::max)
         }
         Step::Value { key, access, .. } => {
-            let argument = access.argument().into_iter();
-            let forms = argument.map(|argument| form(argument));
+            let forms = access.arguments().map(|argument| form(argument));
             forms.fold(form(key), Form::max)
         }
     });
@@ -1563,7 +1564,12 @@ impl Lowering<'_, '_> {
             }
             Kind::Dereference(operand) if let Some(place) = operand.lent_by_map() => {
                 match makes_entry(place) {
-                    true => self.held(source),
+                    true => {
+                        let (name, before) = self.variable(name_of_value(&source.ty), source);
+                        self.scope.reached(&name, ReachedBy::OtherNames);
+                        let value = go::Expr::Local(name);
+                        Lifted { before, value }
+                    }
                     false => self.value_of_map(place),
                 }
             }
@@ -2989,6 +2995,38 @@ mod tests {
                     .chain([Shared::Length(Length::Inclusive)])
                     .collect()
             }),
+            (
+                "use std::collections::HashMap; fn f(mut a: HashMap<u8, u8>) { a.retain(|_, b| *b > 1); }",
+                {
+                    let helpers = [
+                        HelperName::RetainEntries,
+                        HelperName::InOrder,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([Shared::Integer]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashSet; fn f(mut a: HashSet<u8>) { a.retain(|b| *b > 1); }",
+                {
+                    let helpers = [
+                        HelperName::RetainMembers,
+                        HelperName::InOrder,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([Shared::Integer]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashMap; fn f(mut a: HashMap<u8, u8>) { a.entry(1).and_modify(|b| *b = 1); }",
+                vec![Shared::Helper(HelperName::ModifyValue)],
+            ),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
