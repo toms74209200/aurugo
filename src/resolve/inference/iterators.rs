@@ -2291,6 +2291,7 @@ mod tests {
                     "mutable reference inside",
                 ),
                 ("\ng(v.iter(), v.iter());", "iterator inside"),
+                ("let c = || 1;\ng(c, c);", "closure inside"),
             ];
             for (body, construct) in cases {
                 let source = format!(
