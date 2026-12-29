@@ -2947,6 +2947,163 @@ mod tests {
                 modifyValue(a[index], 1, H)",
             ),
             (
+                "m.entry(1).and_modify(g).and_modify(h).or_insert(2)",
+                "modifyValue(m, 1, G)
+                modifyValue(m, 1, H)
+                orInsert(m, 1, 2)",
+            ),
+            (
+                "o.entry(1).and_modify(|x| if let Some(n) = x { *n = 3; })",
+                "modifyValue(o, 1, func(x *Option[uint8]) {
+                if x.some {
+                var n *uint8 = &x.value
+                *n = 3
+                }
+                })",
+            ),
+            (
+                "o.entry(1).and_modify(|x| if let Some(n) = x { *n = 3; }).or_insert(None)",
+                "modifyValue(o, 1, func(x *Option[uint8]) {
+                if x.some {
+                var n *uint8 = &x.value
+                *n = 3
+                }
+                })
+                orInsert(o, 1, None[uint8]())",
+            ),
+            (
+                "m.entry(match r { Some(n) => n, None => 0 }).and_modify(g)",
+                "var value uint8
+                if r.some {
+                var n uint8 = r.value
+                value = n
+                } else {
+                value = 0
+                }
+                modifyValue(m, value, G)",
+            ),
+            (
+                "let x = *m.entry(1).and_modify({ i = 2; g }).or_insert(2)",
+                "var value func(*uint8)
+                {
+                i = 2
+                value = G
+                }
+                modifyValue(m, 1, value)
+                var x uint8 = orInsert(m, 1, 2)
+                _ = x",
+            ),
+            (
+                "let x = *m.entry(1).and_modify(g).or_insert({ i = 2; 3 })",
+                "modifyValue(m, 1, G)
+                var value uint8
+                {
+                i = 2
+                value = 3
+                }
+                var x uint8 = orInsert(m, 1, value)
+                _ = x",
+            ),
+            (
+                "*a[i].entry(1).and_modify({ i = 2; g }).or_insert(2) += 1",
+                "var value2 uint = i
+                _ = a[value2]
+                var value func(*uint8)
+                {
+                i = 2
+                value = G
+                }
+                modifyValue(a[value2], 1, value)
+                a[value2][1] = add(orInsert(a[value2], 1, 2), 1)",
+            ),
+            (
+                "*a[i].entry(1).and_modify(g).or_insert(c(2)) += 1",
+                "_ = a[i]
+                modifyValue(a[i], 1, G)
+                a[i][1] = add(orInsert(a[i], 1, C(2)), 1)",
+            ),
+            (
+                "e.entry(E::A).and_modify(g)",
+                "var key E = EA{}
+                modifyValue(e, key, G)",
+            ),
+            (
+                "a[i].entry(1).and_modify({ i = 2; g })",
+                "var value2 uint = i
+                _ = a[value2]
+                var value func(*uint8)
+                {
+                i = 2
+                value = G
+                }
+                modifyValue(a[value2], 1, value)",
+            ),
+            (
+                "a[i].entry(k).and_modify({ k = 2; g })",
+                "_ = a[i]
+                var value2 uint8 = k
+                var value func(*uint8)
+                {
+                k = 2
+                value = G
+                }
+                modifyValue(a[i], value2, value)",
+            ),
+            ("m.entry(k).and_modify(g)", "modifyValue(m, k, G)"),
+            ("a[i].entry(k).and_modify(g)", "modifyValue(a[i], k, G)"),
+            (
+                "m.entry(c(1)).and_modify({ i = 2; g })",
+                "var key uint8 = C(1)
+                var value func(*uint8)
+                {
+                i = 2
+                value = G
+                }
+                modifyValue(m, key, value)",
+            ),
+            (
+                "m.entry(c(1)).and_modify({ i = 2; g }).or_insert(2)",
+                "var key uint8 = C(1)
+                var value func(*uint8)
+                {
+                i = 2
+                value = G
+                }
+                modifyValue(m, key, value)
+                orInsert(m, key, 2)",
+            ),
+            (
+                "q.entry(1).or_default().entry(2).and_modify(g)",
+                "var value map[uint8]uint8 = orInsert(q, 1, map[uint8]uint8{})
+                modifyValue(value, 2, G)",
+            ),
+            (
+                "q.get_mut(&1).unwrap().entry(2).and_modify(g).or_insert(3)",
+                "var value map[uint8]uint8 = unwrapOption(getValue(q, 1))
+                modifyValue(value, 2, G)
+                orInsert(value, 2, 3)",
+            ),
+            (
+                "let x = (m[&1], { m.entry(1).and_modify(g); 1 })",
+                "var value uint8 = valueAt(m, 1)
+                var value2 int32
+                {
+                modifyValue(m, 1, G)
+                value2 = 1
+                }
+                var x Tuple2[uint8, int32] = Tuple2[uint8, int32]{Field0: value, Field1: value2}
+                _ = x",
+            ),
+            (
+                "t.entry(1).and_modify(2).and_modify(3).or_insert(4)",
+                "t.Entry(1).AndModify(2).AndModify(3).OrInsert(4)",
+            ),
+            (
+                "t.entry(1).and_modify(2).and_modify(3)",
+                "t.Entry(1).AndModify(2).AndModify(3)",
+            ),
+            ("t.entry(1).and_modify(2)", "t.Entry(1).AndModify(2)"),
+            (
                 "m.entry(1).and_modify({ i = 2; g }).and_modify({ i = 3; h })",
                 "var value func(*uint8)
                 {
@@ -3006,9 +3163,10 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn c(a: u8) -> u8 {{ a }} fn d() -> u8 {{ 1 }} fn g(a: &mut u8) {{}} fn h(a: &mut u8) {{}}
+                "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] enum E {{ A, B(u8) }} fn c(a: u8) -> u8 {{ a }} fn d() -> u8 {{ 1 }} fn g(a: &mut u8) {{}} fn h(a: &mut u8) {{}}
                 struct M {{ l: Option<&'static L>, v: HashMap<u8, u8> }} struct L {{ n: M }}
-                fn f(mut m: HashMap<u8, u8>, mut a: Vec<HashMap<u8, u8>>, mut l: L, mut i: usize, mut k: u8, b: bool) {{ {body}; }}"
+                struct T; impl T {{ fn entry(&self, a: u8) -> T {{ T }} fn and_modify(&self, a: u8) -> T {{ T }} fn or_insert(&self, a: u8) {{}} }}
+                fn f(mut m: HashMap<u8, u8>, mut a: Vec<HashMap<u8, u8>>, mut l: L, mut i: usize, mut k: u8, b: bool, mut o: HashMap<u8, Option<u8>>, mut e: HashMap<E, u8>, mut q: HashMap<u8, HashMap<u8, u8>>, r: Option<u8>, t: T) {{ {body}; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

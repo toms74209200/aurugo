@@ -607,6 +607,18 @@ mod tests {
                 "o",
                 "o.entry({ o = h; 1 })\n.and_modify(|a| *a += 1);",
             ),
+            (
+                of_entry,
+                "and_modify",
+                "match m.entry(1)\n.and_modify(u) { _ => {} }",
+            ),
+            (of_map, "get_mut", "m\n.get_mut(&1).and_modify(u).unwrap();"),
+            (replaced, "o", "o.entry(1)\n.and_modify({ o = h; u });"),
+            (
+                replaced,
+                "o",
+                "o.entry(1).and_modify({ o = h; u })\n.or_insert(1);",
+            ),
             (of_entry, "key", "m.entry(1)\n.key();"),
             (of_entry, "or_insert", "m.entry(1)\n.or_insert::<u8>(2);"),
             (target, "entry", "mm(&mut m)\n.entry(1).or_insert(2);"),
@@ -645,6 +657,9 @@ mod tests {
             "m.entry(1).and_modify(\n1);",
             "m.entry(1).and_modify(\n1).and_modify(u);",
             "m.entry(\n\"a\").and_modify(u);",
+            "m.entry(\n\"a\").and_modify(\n1);",
+            "m.entry(1).and_modify(\n1).and_modify(\n1);",
+            "m.entry(1).and_modify(\n1).or_insert(\n\"a\");",
         ];
         for body in cases {
             let source = format!(

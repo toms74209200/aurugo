@@ -2995,6 +2995,38 @@ mod tests {
                     .chain([Shared::Length(Length::Inclusive)])
                     .collect()
             }),
+            (
+                "use std::collections::HashMap; fn f(mut a: HashMap<u8, u8>) { a.retain(|_, b| *b > 1); }",
+                {
+                    let helpers = [
+                        HelperName::RetainEntries,
+                        HelperName::InOrder,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([Shared::Integer]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashSet; fn f(mut a: HashSet<u8>) { a.retain(|b| *b > 1); }",
+                {
+                    let helpers = [
+                        HelperName::RetainMembers,
+                        HelperName::InOrder,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([Shared::Integer]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashMap; fn f(mut a: HashMap<u8, u8>) { a.entry(1).and_modify(|b| *b = 1); }",
+                vec![Shared::Helper(HelperName::ModifyValue)],
+            ),
         ];
         for (source, expected) in cases {
             let package = format!("p{}", RandomState::new().hash_one("package"));
