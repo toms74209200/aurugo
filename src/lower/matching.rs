@@ -3765,7 +3765,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn f(mut v: Vec<i32>, mut w: Vec<i32>, mut o: Vec<Option<i32>>, mut g: Vec<Vec<i32>>) {{ {body} }} fn h(a: i32, b: i32) -> i32 {{ a + b }} fn add(x: &mut i32) {{ *x += 1; }} fn g(p: &mut i32) {{}}"
+                "fn f(mut v: Vec<i32>, mut w: Vec<i32>, mut o: Vec<Option<i32>>, mut g: Vec<Vec<i32>>) {{ {body} }} fn h(a: i32, b: i32) -> i32 {{ a + b }} fn add(x: &mut i32) {{ *x += 1; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

@@ -797,7 +797,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "struct P {{ x: i32, ns: Vec<i32> }} struct S {{ items: Vec<P>, count: i32 }} fn owned(v: &mut Vec<i32>) -> &mut Vec<i32> {{ v }}
+                "struct P {{ x: i32 }} struct S {{ items: Vec<P> }}
                 fn f(mut v: Vec<i32>, mut w: Vec<i32>, r: &mut Vec<i32>, l: &mut [i32], mut s: S, mut grid: Vec<Vec<i32>>, mut pairs: Vec<(i32, i32)>, t: &mut S, mut n: usize) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
@@ -948,7 +948,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "fn f(mut v: Vec<i32>, mut index: Vec<i32>, mut items: Vec<i32>, mut pairs: Vec<(i32, i32)>) {{ {body} }}"
+                "fn f(mut v: Vec<i32>, mut index: Vec<i32>, mut items: Vec<i32>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
