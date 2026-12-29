@@ -7334,6 +7334,30 @@ impl Generator {
                 "&mut held[0]",
                 "Way::V1(named)",
             ),
+            (
+                "Box<Held<Way<T, u8>>>",
+                ["Box::new(Held { items: vec![], value: Way::V1(", ") })"],
+                "&mut held.value",
+                "Way::V1(named)",
+            ),
+            (
+                "Held<Box<(Way<T, u8>, u8)>>",
+                [
+                    "Held { items: vec![], value: Box::new((Way::V1(",
+                    "), 1)) }",
+                ],
+                "&mut held.value.0",
+                "Way::V1(named)",
+            ),
+            (
+                "HashMap<u8, Way<T, u8>>",
+                [
+                    "{ let mut held = HashMap::new(); held.insert(1, Way::V1(",
+                    ")); held }",
+                ],
+                "held.get_mut(&1).unwrap()",
+                "Way::V1(named)",
+            ),
             ("Option<T>", ["Some(", ")"], "held", "Some(named)"),
         ]);
         let whole = whole.replace('T', &of);
