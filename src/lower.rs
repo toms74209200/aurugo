@@ -29,6 +29,7 @@ use crate::library::{
 use crate::lower::changes::{
     Changes, Moment, can_be_changed_by_a_call, parameter_reached_by, reached_by,
 };
+use crate::lower::collections::combined;
 use crate::lower::conditions::form_of_matches;
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
@@ -38,6 +39,7 @@ use crate::lower::places::{Closing, Taken};
 use crate::lower::ranges::form_of_within;
 use crate::lower::statements::Destination;
 use crate::lower::tuples::is_read_in_place;
+use crate::maps::Combination;
 use crate::names::{
     ExportedName, HelperName, LocalName, MAIN, Package, PackageName, ReachedBy, Scope,
 };
@@ -1291,6 +1293,10 @@ impl Lowering<'_, '_> {
             (calculated, operator)
         {
             return self.rounded(*float, go::MathFunction::Mod, operands.into());
+        }
+        if let (Type::HashSet(_), Some(by)) = (calculated, Combination::by(operator)) {
+            let members = self.helped(combined(by), None, operands.into());
+            return self.helped(HelperName::SetOf, None, vec![members]);
         }
         let type_argument = type_argument(&ty(self.support.named, calculated), &operands);
         let [left, right] = operands;
@@ -3075,6 +3081,75 @@ mod tests {
                     let helpers = [HelperName::IterSlice, HelperName::InsertMembers];
                     let shared = helpers.map(Shared::Helper).into_iter();
                     shared.chain([option, iterator]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashSet; fn f(a: &HashSet<u8>, b: &HashSet<u8>) { a.union(b).count(); }",
+                {
+                    let helpers = [
+                        HelperName::CountIter,
+                        HelperName::IterSlice,
+                        HelperName::UnionOf,
+                        HelperName::DifferenceOf,
+                        HelperName::HasKey,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([option, iterator, Shared::Integer]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashSet; fn f(a: &HashSet<u8>, b: &HashSet<u8>) { a.intersection(b).count(); }",
+                {
+                    let helpers = [
+                        HelperName::CountIter,
+                        HelperName::IterSlice,
+                        HelperName::IntersectionOf,
+                        HelperName::HasKey,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([option, iterator, Shared::Integer]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashSet; fn f(a: &HashSet<u8>, b: &HashSet<u8>) { a ^ b; }",
+                {
+                    let helpers = [
+                        HelperName::SetOf,
+                        HelperName::SymmetricDifferenceOf,
+                        HelperName::DifferenceOf,
+                        HelperName::HasKey,
+                        HelperName::KeysOf,
+                        HelperName::CompareKeys,
+                        HelperName::FromBool,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([Shared::Integer]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashSet; fn f(a: &HashSet<u8>, b: &HashSet<u8>) { a.is_superset(b); }",
+                {
+                    let helpers = [
+                        HelperName::IsSuperset,
+                        HelperName::IsSubset,
+                        HelperName::HasKey,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.collect()
+                },
+            ),
+            (
+                "use std::collections::HashSet; fn f(a: &HashSet<u8>, b: &HashSet<u8>) { a.is_disjoint(b); }",
+                {
+                    let helpers = [HelperName::IsDisjoint, HelperName::HasKey];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.collect()
                 },
             ),
             (

@@ -1,4 +1,5 @@
 use crate::collections::{Called, Changing, Reading, Taking, changing, reading, taking};
+use crate::primitive::{Arithmetic, Bitwise};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Receiver<V> {
@@ -11,6 +12,7 @@ pub(crate) enum Parameter<V> {
     Key,
     Value(V),
     Sought,
+    OtherSet,
     Predicate(Receiver<V>),
 }
 
@@ -25,6 +27,29 @@ pub(crate) enum Returned<V> {
     Entries(V),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Combination {
+    Union,
+    Intersection,
+    Difference,
+    SymmetricDifference,
+}
+
+impl Combination {
+    pub(crate) fn by(operator: Arithmetic) -> Option<Self> {
+        match operator {
+            Arithmetic::Bitwise(Bitwise::Or) => Some(Combination::Union),
+            Arithmetic::Bitwise(Bitwise::And) => Some(Combination::Intersection),
+            Arithmetic::Subtract => Some(Combination::Difference),
+            Arithmetic::Bitwise(Bitwise::ExclusiveOr) => Some(Combination::SymmetricDifference),
+            Arithmetic::Add
+            | Arithmetic::Multiply
+            | Arithmetic::Divide(_)
+            | Arithmetic::Shift(_) => None,
+        }
+    }
+}
+
 pub(crate) fn method<V: Copy>(
     name: &str,
     of: Receiver<V>,
@@ -34,6 +59,11 @@ pub(crate) fn method<V: Copy>(
         let method = Reading::With(method, Parameter::Sought);
         Called::Reading(method, returned)
     };
+    let with_other = |method, returned| {
+        let method = Reading::With(method, Parameter::OtherSet);
+        Called::Reading(method, returned)
+    };
+    let combined = |by| with_other(reading::With::Combined(by), Returned::Members);
     Some(match (name, of) {
         ("len", _) => alone(reading::Alone::Len, Returned::Usize),
         ("is_empty", _) => alone(reading::Alone::IsEmpty, Returned::Bool),
@@ -49,6 +79,13 @@ pub(crate) fn method<V: Copy>(
         ("contains_key", Receiver::MapTo(_)) | ("contains", Receiver::Set) => {
             sought(reading::With::HasKey, Returned::Bool)
         }
+        ("union", Receiver::Set) => combined(Combination::Union),
+        ("intersection", Receiver::Set) => combined(Combination::Intersection),
+        ("difference", Receiver::Set) => combined(Combination::Difference),
+        ("symmetric_difference", Receiver::Set) => combined(Combination::SymmetricDifference),
+        ("is_subset", Receiver::Set) => with_other(reading::With::IsSubset, Returned::Bool),
+        ("is_superset", Receiver::Set) => with_other(reading::With::IsSuperset, Returned::Bool),
+        ("is_disjoint", Receiver::Set) => with_other(reading::With::IsDisjoint, Returned::Bool),
         ("get", Receiver::MapTo(value)) => {
             sought(reading::With::Value, Returned::OptionOfReference(value))
         }

@@ -31,6 +31,7 @@ use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::integers::{Declared, IntegerConstant};
 use crate::library::Constructor;
+use crate::maps::Combination;
 use crate::names::ExportedName;
 use crate::primitive::{
     Ability, Arithmetic, Bitwise, Derived, Direction, Division, Integer, Operator, Sign,
@@ -1294,6 +1295,11 @@ impl<'a> Inference<'a> {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
             },
+            (_, Value::HashSet(_))
+                if self.expects_shared(operand) && Combination::by(operator).is_some() =>
+            {
+                return Ok(value);
+            }
             (_, Value::HashSet(_)) => Reason::Meaning {
                 construct: "calculation with",
                 name: "HashSet".to_string(),

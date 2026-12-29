@@ -3,6 +3,7 @@ use crate::go;
 use crate::lower::chars::to_ascii;
 use crate::lower::places::Used;
 use crate::lower::{Lifted, Lowering, ty};
+use crate::maps::Combination;
 use crate::method::Method;
 use crate::names::{HelperName, Package};
 use crate::primitive::{Derived, Equality, Integer, Limit, Operator, PartOf, Sign};
@@ -47,6 +48,15 @@ pub(super) fn used_by<A>(method: &Changing<A>) -> Used<'static> {
         | Changing::WithTwo(changing::WithTwo::Insert | changing::WithTwo::InsertText, _) => {
             Used::Opened
         }
+    }
+}
+
+pub(super) fn combined(by: Combination) -> HelperName {
+    match by {
+        Combination::Union => HelperName::UnionOf,
+        Combination::Intersection => HelperName::IntersectionOf,
+        Combination::Difference => HelperName::DifferenceOf,
+        Combination::SymmetricDifference => HelperName::SymmetricDifferenceOf,
     }
 }
 
@@ -100,6 +110,10 @@ impl Lowering<'_, '_> {
                     reading::With::PartFrom(PartOf::Text) => HelperName::GetTextFrom,
                     reading::With::Value => HelperName::GetValue,
                     reading::With::HasKey => HelperName::HasKey,
+                    reading::With::Combined(by) => combined(by),
+                    reading::With::IsSubset => HelperName::IsSubset,
+                    reading::With::IsSuperset => HelperName::IsSuperset,
+                    reading::With::IsDisjoint => HelperName::IsDisjoint,
                 };
                 let value = self.helped(helper, None, vec![receiver, argument]);
                 Lifted { before, value }
@@ -426,6 +440,61 @@ mod tests {
             let source = format!(
                 "#[derive(Clone, PartialEq)] enum S {{ A, B(Vec<u8>) }}
                 fn f<'a>(v: &'a Vec<u8>, m: &'a mut Vec<u8>, w: Vec<Vec<u8>>, s: &[S], b: &u8, i: usize, t: Vec<&str>, o: &[u8]) -> {ty} {{ {value} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\treturn {expected}");
+            assert!(file.lines().any(|line| line == expected), "{value}: {file}");
+        }
+    }
+
+    #[test]
+    fn when_read_by_with_another_set_then_returns_the_helper_with_both_sets_in_their_order() {
+        let cases = [
+            ("bool", "s.is_subset(r)", "isSubset(s, r)"),
+            ("bool", "r.is_superset(&s)", "isSuperset(r, s)"),
+            ("bool", "s.is_disjoint(m)", "isDisjoint(s, *m)"),
+            ("Vec<&u8>", "r.union(m).collect()", "unionOf(r, *m)"),
+            (
+                "Vec<&u8>",
+                "m.intersection(r).collect()",
+                "intersectionOf(*m, r)",
+            ),
+            (
+                "Vec<u8>",
+                "s.difference(r).copied().collect()",
+                "differenceOf(s, r)",
+            ),
+            (
+                "Vec<&u8>",
+                "r.symmetric_difference(&w[0]).collect()",
+                "symmetricDifferenceOf(r, w[0])",
+            ),
+            (
+                "usize",
+                "s.union(r).count()",
+                "countIter(iterSlice(unionOf(s, r)))",
+            ),
+            ("HashSet<u8>", "&s | r", "setOf(unionOf(s, r))"),
+            ("HashSet<u8>", "r & &s", "setOf(intersectionOf(r, s))"),
+            ("HashSet<u8>", "&*m - r", "setOf(differenceOf(*m, r))"),
+            (
+                "HashSet<u8>",
+                "g(r) ^ g(&s)",
+                "setOf(symmetricDifferenceOf(G(r), G(s)))",
+            ),
+            (
+                "HashSet<u8>",
+                "&(&s | r) - r",
+                "setOf(differenceOf(setOf(unionOf(s, r)), r))",
+            ),
+        ];
+        for (ty, value, expected) in cases {
+            let source = format!(
+                "use std::collections::HashSet; fn g(a: &HashSet<u8>) -> &HashSet<u8> {{ a }}
+                fn f<'a>(s: HashSet<u8>, r: &'a HashSet<u8>, m: &'a mut HashSet<u8>, w: &'a [HashSet<u8>]) -> {ty} {{ {value} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
