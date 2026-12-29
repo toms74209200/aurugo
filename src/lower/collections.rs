@@ -27,6 +27,9 @@ pub(super) fn used_by<A>(method: &Changing<A>) -> Used<'static> {
         | Changing::With(
             changing::With::AddMember
             | changing::With::DeleteKey
+            | changing::With::CopyEntries
+            | changing::With::InsertEntries
+            | changing::With::InsertMembers
             | changing::With::RetainEntries
             | changing::With::RetainMembers,
             _,
@@ -278,6 +281,19 @@ impl Lowering<'_, '_> {
             }
             Changing::With(changing::With::RetainMembers, (_, keep)) => {
                 self.called(HelperName::RetainMembers, vec![read, keep])
+            }
+            Changing::With(changing::With::CopyEntries, (_, from)) => {
+                self.support.packages.insert(Package::Maps);
+                go::Statement::Call {
+                    callee: go::Callee::CopyEntries,
+                    arguments: vec![read, from],
+                }
+            }
+            Changing::With(changing::With::InsertEntries, (_, iterator)) => {
+                self.called(HelperName::InsertEntries, vec![read, iterator])
+            }
+            Changing::With(changing::With::InsertMembers, (_, iterator)) => {
+                self.called(HelperName::InsertMembers, vec![read, iterator])
             }
             Changing::With(changing::With::AddMember, (_, index)) => {
                 let of = Box::new(place);
@@ -546,6 +562,72 @@ mod tests {
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_changed_by_with_extend_of_a_map_or_set_then_returns_the_place_before_what_is_added() {
+        let cases = [
+            ("m.extend(n);", "maps.Copy(m, n)"),
+            ("m.extend(&n);", "maps.Copy(m, n)"),
+            ("r.extend(r.clone());", "maps.Copy(*r, maps.Clone(*r))"),
+            ("s.extend(s.clone());", "maps.Copy(s, maps.Clone(s))"),
+            ("m.extend(p);", "insertEntries(m, iterSlice(p))"),
+            (
+                "r.extend(p.iter().copied());",
+                "insertEntries(*r, iterSlice(p))",
+            ),
+            ("m.extend(t);", "insertEntries(m, iterSlice(keysOf(t)))"),
+            ("s.extend(&v);", "insertMembers(s, iterSlice(v))"),
+            (
+                "s.extend(v.iter().map(|x| x + 1));",
+                "insertMembers(s, mapIter(iterSlice(v), func(x uint8) uint8 { return add(x, 1) }))",
+            ),
+            (
+                "w[g(i)].extend(vec![a]);",
+                "var index uint = G(i)
+                _ = w[index]
+                insertMembers(w[index], iterSlice([]uint8{a}))",
+            ),
+            (
+                "w[i].extend({ i = 1; v });",
+                "var value2 uint = i
+                _ = w[value2]
+                var value []uint8
+                {
+                i = 1
+                value = v
+                }
+                insertMembers(w[value2], iterSlice(value))",
+            ),
+            (
+                "o.entry(a).or_default().extend(&s);",
+                "var value map[uint8]struct{} = orInsert(o, a, map[uint8]struct{}{})
+                maps.Copy(value, s)",
+            ),
+            (
+                "o.get_mut(&a).unwrap().extend(v);",
+                "var value map[uint8]struct{} = unwrapOption(getValue(o, a))
+                insertMembers(value, iterSlice(v))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; fn g(a: usize) -> usize {{ a }}
+                fn f(mut m: HashMap<u8, u8>, n: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashSet<u8>, p: Vec<(u8, u8)>, t: HashSet<(u8, u8)>,
+                    v: Vec<u8>, mut w: Vec<HashSet<u8>>, mut o: HashMap<u8, HashSet<u8>>, a: u8, mut i: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let has_import = file.contains("import \"maps\"");
+            assert_eq!(has_import, file.contains("maps."), "{body}: {file}");
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();

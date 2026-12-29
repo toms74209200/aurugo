@@ -231,24 +231,9 @@ impl Inference<'_> {
         };
         self.asked(Postponed::Extended(Extended {
             line,
-            item,
-            element: open(element),
+            given: vec![(item, element)],
         }))?;
         Ok(values)
-    }
-
-    pub(super) fn extended(&mut self, extended: &Extended) -> Result<(), Error> {
-        let Extended {
-            line,
-            item,
-            element,
-        } = *extended;
-        let [of_item, of_element] = [item, element].map(|ty| self.unknowns.behind(ty).0);
-        let item = match self.unknowns.found(item) {
-            Inferred::Reference(to) if of_item > of_element => Inferred::Value(Value::Open(to)),
-            item => item,
-        };
-        self.same(line, item, element)
     }
 }
 

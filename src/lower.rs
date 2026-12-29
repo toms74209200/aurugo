@@ -3036,6 +3036,22 @@ mod tests {
                 },
             ),
             (
+                "use std::collections::HashSet; fn f(a: Vec<u8>, mut b: HashSet<u8>) { b.extend(a); }",
+                {
+                    let helpers = [HelperName::IterSlice, HelperName::InsertMembers];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([option, iterator]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashMap; fn f(a: Vec<(u8, u8)>, mut b: HashMap<u8, u8>) { b.extend(a); }",
+                {
+                    let helpers = [HelperName::IterSlice, HelperName::InsertEntries];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([option, iterator, pair]).collect()
+                },
+            ),
+            (
                 "use std::collections::HashMap; fn f(a: Vec<(u8, u8)>) { a.into_iter().collect::<HashMap<_, _>>(); }",
                 {
                     let helpers = [

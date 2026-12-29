@@ -1,14 +1,17 @@
 use crate::at_least_one::AtLeastOne;
-use crate::collections::Called;
+use crate::collections::{Called, Changing, Reading, changing, reading};
 use crate::error::{Error, Reason};
 use crate::maps::{self, Parameter, Receiver, Returned};
 use crate::program::{
     Access, Block, Change, Closure, Expr, Inserted, Kind, Lent, Place, Root, Statement, Step,
     Taking,
 };
+use crate::resolve::at_end::Asks;
 use crate::resolve::from_end::FromEnd;
+use crate::resolve::inference::iterators::Asked;
 use crate::resolve::inference::matching::Matched;
-use crate::resolve::inference::references::{Holding, OpenPlace, last_values};
+use crate::resolve::inference::postponed::{Extended, Postponed};
+use crate::resolve::inference::references::{Holding, OpenKind, OpenPlace, last_values};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
@@ -106,6 +109,15 @@ impl Inference<'_> {
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let line = name.line;
+        let changed = |inference: &mut Self, receiver| {
+            let place = inference.changed_inside(receiver);
+            place.ok_or_else(|| unsupported("target of the method", name))
+        };
+        if let ("extend", [source]) = (name.text.as_str(), arguments) {
+            let place = changed(self, receiver)?;
+            let change = Change::Library(self.extension_of_map((of, key), source)?);
+            return Ok(Statement::Change { place, change }.into());
+        }
         let called = maps::method(&name.text, of);
         let called = called.and_then(|called| called.given(arguments));
         let called = called.ok_or_else(|| {
@@ -115,10 +127,6 @@ impl Inference<'_> {
             };
             unsupported(construct, name)
         })?;
-        let changed = |inference: &mut Self, receiver| {
-            let place = inference.changed_inside(receiver);
-            place.ok_or_else(|| unsupported("target of the method", name))
-        };
         let (kind, returned) = match called {
             Called::Reading(method, returned) => {
                 let receiver = Box::new(receiver);
@@ -150,15 +158,84 @@ impl Inference<'_> {
             Returned::OptionOfReference(value) => option(self, Inferred::Reference(value)),
             Returned::Members => {
                 let member = Inferred::Reference(key);
-                let asking = Asking {
-                    from_end: FromEnd::Never,
-                    ..Way::Stepped.into()
-                };
-                let each = self.each_part(line, (member, asking), kind);
-                return Ok(each.into());
+                return Ok(self.each_member(line, member, kind).into());
             }
         });
         Ok(Expr { ty, kind }.into())
+    }
+
+    fn each_member(&mut self, line: usize, member: Inferred, kind: OpenKind) -> OpenExpr {
+        let asking = Asking {
+            from_end: FromEnd::Never,
+            ..Way::Stepped.into()
+        };
+        self.each_part(line, (member, asking), kind)
+    }
+
+    fn extension_of_map(
+        &mut self,
+        (of, key): (Receiver<Slot>, Slot),
+        source: &syntax::Expr,
+    ) -> Result<Changing<Box<OpenExpr>>, Error> {
+        let line = source.line;
+        let open = |slot| Inferred::Value(Value::Open(slot));
+        let source = self.source(source)?;
+        let (references, collection) = self.unknowns.behind(source.ty);
+        let lent = |slot| match references {
+            0 => open(slot),
+            _ => Inferred::Reference(slot),
+        };
+        let is_shared = !self.is_mutable(source.ty);
+        let (method, source, given) = match (of, collection) {
+            (Receiver::MapTo(value), Value::HashMap(other, of_other)) if is_shared => {
+                let given = vec![(lent(other), key), (lent(of_other), value)];
+                (changing::With::CopyEntries, source, given)
+            }
+            (Receiver::Set, Value::HashSet(member)) if is_shared => {
+                let given = vec![(lent(member), key)];
+                (changing::With::CopyEntries, source, given)
+            }
+            (Receiver::MapTo(value), _) => {
+                let source = match collection {
+                    Value::HashSet(member) if references == 0 => {
+                        let receiver = Box::new(source);
+                        let method = Reading::Alone(reading::Alone::Members);
+                        self.each_member(line, open(member), Kind::Read { receiver, method })
+                    }
+                    _ => source,
+                };
+                let (iterator, item) = self.extension_by_each(line, source)?;
+                let origin = Origin { line, of: "(..)" };
+                let parts = [None; 2].map(|part| self.unknowns.slot(origin, part));
+                let entry = self.pair(line, parts.map(open));
+                self.same(line, item, entry)?;
+                let [first, second] = parts.map(open);
+                let given = vec![(first, key), (second, value)];
+                (changing::With::InsertEntries, iterator, given)
+            }
+            (Receiver::Set, _) => {
+                let (iterator, item) = self.extension_by_each(line, source)?;
+                (changing::With::InsertMembers, iterator, vec![(item, key)])
+            }
+        };
+        self.asked(Postponed::Extended(Extended { line, given }))?;
+        Ok(Changing::With(method, Box::new(source)))
+    }
+
+    fn extension_by_each(
+        &mut self,
+        line: usize,
+        source: OpenExpr,
+    ) -> Result<(OpenExpr, Inferred), Error> {
+        let by = (line, "extend");
+        let Asked {
+            iterator,
+            item,
+            asking,
+        } = self.each_of(by, source, Asks::AtOnce)?;
+        self.kept_at_once(by, &asking)?;
+        self.uses.push(iterator.ty);
+        Ok((iterator, Inferred::Value(Value::Open(item))))
     }
 
     fn argument_of_map(
@@ -762,9 +839,160 @@ mod tests {
     }
 
     #[test]
+    fn when_method_of_map_with_extend_then_returns_its_line_only_for_items_of_another_type() {
+        let cases = [
+            ("m.extend(n);", true),
+            ("m.extend(&n);", true),
+            ("m.extend(p);", true),
+            ("m.extend(p.iter().copied());", true),
+            ("m.extend(p.iter().map(|(a, b)| (a, b)));", true),
+            ("m.extend(s.iter().map(|a| (*a, 1)));", true),
+            ("m.extend(t);", true),
+            ("s.extend(q);", true),
+            ("s.extend(&q);", true),
+            ("s.extend(q.iter());", true),
+            ("s.extend(v);", true),
+            ("s.extend(&v);", true),
+            ("s.extend(r);", true),
+            ("s.extend(w);", true),
+            ("s.extend(v.into_iter().filter(|a| *a > 1));", true),
+            ("s.extend(1..5);", true),
+            ("s.extend(&mut v.into_iter());", true),
+            ("r.extend(&v);", true),
+            ("r.extend(v.iter());", true),
+            ("r.extend(r.clone());", true),
+            ("r.extend(&s);", true),
+            ("k.extend(&n);", true),
+            ("m.extend(k);", true),
+            ("k.extend(&k.clone());", true),
+            ("l[0].extend(v);", true),
+            ("m.extend(\nv);", false),
+            ("m.extend(\nl);", false),
+            ("m.extend(\np.iter());", false),
+            ("m.extend(\np.iter().map(|(a, b)| (a, *b)));", false),
+            ("m.extend(\np.iter().map(|(a, b)| (*a, b)));", false),
+            ("m.extend(\n1);", false),
+            ("m.extend(\nr.iter().map(|a| (a, a, a)));", false),
+            ("s.extend(\np);", false),
+            ("m.extend(\n&mut n.clone());", false),
+            ("s.extend(\n&mut q.clone());", false),
+            ("s.extend(\n&r);", false),
+            ("w[\n\"a\"].extend(v);", false),
+            ("m.insert(\ntrue, 1);", false),
+        ];
+        for (body, is_valid) in cases {
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}};
+                fn f<'a>(mut m: HashMap<u8, u8>, n: HashMap<u8, u8>, p: Vec<(u8, u8)>, t: HashSet<(u8, u8)>, mut s: HashSet<u8>, q: HashSet<u8>,
+                    v: Vec<u8>, w: &'a [u8], mut r: HashSet<&'a u8>, mut k: HashMap<&'a u8, &'a u8>, mut l: Vec<HashSet<u8>>) {{\n{body} }}"
+            );
+            let found = resolve(&parse(0, &source).unwrap().items.into());
+            let expected = (!is_valid).then_some(5);
+            assert_eq!(found.err().map(|error| error.line), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_method_of_map_with_extend_of_an_open_type_then_returns_the_type_of_its_entries() {
+        let cases = [
+            ("a.extend(v); a", "HashSet<u8>"),
+            ("a.extend(v.iter()); a.insert(2); a", "HashSet<u8>"),
+            ("a.extend(v.iter()); a.insert(&2); a", "HashSet<&'a u8>"),
+            ("a.extend(t.split_whitespace()); a", "HashSet<&'a str>"),
+            ("a.extend(vec![w]); a", "HashSet<&'a String>"),
+            ("a.extend(t.chars()); a", "HashSet<char>"),
+            ("a.extend(vec![1]); a", "HashSet<u64>"),
+            ("b.extend(vec![(1, 'a')]); b", "HashMap<u64, char>"),
+            (
+                "b.extend(v.iter().map(|x| (x, 1))); b",
+                "HashMap<&'a u8, i32>",
+            ),
+            (
+                "b.extend(v.iter().map(|x| (1, x))); b",
+                "HashMap<i32, &'a u8>",
+            ),
+            (
+                "b.extend(v.iter().map(|x| (x, x))); b.insert(1, 2); b",
+                "HashMap<u8, u8>",
+            ),
+            (
+                "b.extend(v.iter().map(|x| (x, x))); b.insert(&1, &2); b",
+                "HashMap<&'a u8, &'a u8>",
+            ),
+            ("b.extend(m); b", "HashMap<u8, char>"),
+            ("b.extend(m); b.insert(1, 'a'); b", "HashMap<u8, char>"),
+        ];
+        for (body, ty) in cases {
+            let (name, new) = match body.starts_with("a.") {
+                true => ("a", "HashSet::new()"),
+                false => ("b", "HashMap::new()"),
+            };
+            for (written, is_resolved) in [(ty, true), ("HashSet<bool>", false)] {
+                let source = format!(
+                    "use std::collections::{{HashMap, HashSet}};
+                    fn f<'a>(v: &'a [u8], t: &'a str, w: &'a String, m: &'a HashMap<u8, char>) -> {written} {{
+                    let mut {name} = {new}; {body} }}"
+                );
+                let program = resolve(&parse(0, &source).unwrap().items.into());
+                assert_eq!(
+                    program.is_ok(),
+                    is_resolved,
+                    "{body} as {written}: {program:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn when_method_of_map_with_unsupported_extension_then_returns_its_name_with_its_line() {
+        let over = "iterator over";
+        let twice = "zip or map_while that is asked at its end twice by";
+        let zipped = "v.iter().filter_map(o).zip(v).flat_map(p).skip(1)";
+        let cases = [
+            ("s.extend(\nm);", over, "HashMap"),
+            ("s.extend(\n&m);", over, "HashMap"),
+            (
+                "m.extend(\nm.clone().iter());",
+                "method of a HashMap",
+                "iter",
+            ),
+            ("m.extend(\nSome((1, 2)));", over, "Option"),
+            ("s.extend(\n&Some(1));", over, "Option"),
+            ("s.extend(\n1..);", "range without an end before", "extend"),
+            ("s.extend(\nZ);", twice, "extend"),
+            ("m.extend(\nZ.map(|x| (x, x)));", twice, "extend"),
+            (
+                "\ns.extend(v.iter().map(|x| { *r += x; *r }).take({ r = &mut a; 2 }));",
+                "replacement before the last use of a closure that changes",
+                "r",
+            ),
+            ("\nh().extend(v.iter());", "target of the method", "extend"),
+        ];
+        for (body, construct, name) in cases {
+            let body = body.replace('Z', zipped);
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; fn h() -> HashSet<u8> {{ HashSet::new() }}
+                fn o(x: &u8) -> Option<u8> {{ None }} fn p(x: (u8, &u8)) -> Vec<u8> {{ vec![] }}
+                fn f(mut m: HashMap<u8, u8>, mut s: HashSet<u8>, v: &[u8], mut a: u8, mut b: u8) {{ let mut r = &mut b; {body} }}"
+            );
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 4, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_method_of_map_with_extend_by_a_chain_of_an_owned_vector_then_returns_program() {
+        let source = "use std::collections::HashSet; fn f(v: Vec<u8>, mut s: HashSet<u8>) { s.extend(v.into_iter().map(|x| x + 1).skip(1)); }";
+        let program = resolve(&parse(0, source).unwrap().items.into());
+        assert!(program.is_ok(), "{program:?}");
+    }
+
+    #[test]
     fn when_method_of_map_with_unsupported_method_of_a_set_then_returns_its_name_with_its_line() {
         let cases = [
-            ("extend", "s.clone()"),
             ("into_iter", ""),
             ("drain", ""),
             ("get", "&1"),

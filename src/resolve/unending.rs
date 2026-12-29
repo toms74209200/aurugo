@@ -184,6 +184,7 @@ mod tests {
                 None,
             ),
             ("w.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
+            ("s.extend(\nR.zip(v).map(|x| x.0));", Some("extend")),
             ("t.extend(\nR.zip(v).map(|x| 'a'));", Some("extend")),
             (
                 "t.extend(\nR.zip(v).filter(|x| true).map(|x| 'a'));",
@@ -213,7 +214,7 @@ mod tests {
         ] {
             let chain = chain.replace('R', "(a..)");
             let source = format!(
-                "use std::collections::{{HashMap, HashSet}}; fn f(a: u8, v: &[u8], w: &mut Vec<u8>, t: &mut String) {{ {chain} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(a: u8, v: &[u8], w: &mut Vec<u8>, t: &mut String, s: &mut HashSet<u8>) {{ {chain} }}"
             );
             let expected = name.map(|name| {
                 let (construct, name) = (asked_less, name.to_string());

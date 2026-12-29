@@ -6,7 +6,7 @@ use crate::resolve::inference::fitting::{Fit, OpenNumbers};
 use crate::resolve::inference::iterators::Unasked;
 use crate::resolve::inference::methods::Sought;
 use crate::resolve::inference::{Inference, Obligation};
-use crate::resolve::unknowns::{Inferred, Value, Within};
+use crate::resolve::unknowns::{Inferred, Slot, Value, Within};
 
 pub(super) enum Postponed {
     Key(Sought),
@@ -24,8 +24,13 @@ pub(super) enum Postponed {
 
 pub(super) struct Extended {
     pub(super) line: usize,
-    pub(super) item: Inferred,
-    pub(super) element: Inferred,
+    pub(super) given: Vec<(Inferred, Slot)>,
+}
+
+#[derive(Clone, Copy)]
+enum Given {
+    ByValue,
+    ByReference,
 }
 
 pub(super) struct Gathered {
@@ -162,13 +167,45 @@ impl Inference<'_> {
                     (_, into) => matches!(into, Value::Open(_)),
                 }
             }
-            Postponed::Extended(Extended { item, element, .. }) => {
-                match self.unknowns.behind(*item) {
-                    (_, Value::Open(_)) => true,
-                    (references, _) => references > 0 && is_open(*element),
-                }
-            }
+            Postponed::Extended(Extended { given, .. }) => self.given_parts(given).is_none(),
         }
+    }
+
+    fn given_parts(&self, parts: &[(Inferred, Slot)]) -> Option<Given> {
+        parts.iter().find_map(|(item, into)| {
+            let into = Inferred::Value(Value::Open(*into));
+            match [*item, into].map(|ty| self.unknowns.behind(ty)) {
+                [(_, Value::Open(_)), _] => None,
+                [(0, _), _]
+                | [
+                    (
+                        1,
+                        Value::Str
+                        | Value::String
+                        | Value::Slice(_)
+                        | Value::Vec(_)
+                        | Value::HashMap(..)
+                        | Value::HashSet(_)
+                        | Value::Box(_),
+                    ),
+                    _,
+                ] => Some(Given::ByValue),
+                [_, (_, Value::Open(_))] => None,
+                [(of_item, _), (of_into, _)] if of_item > of_into => Some(Given::ByReference),
+                _ => Some(Given::ByValue),
+            }
+        })
+    }
+
+    fn extended(&mut self, Extended { line, given }: &Extended) -> Result<(), Error> {
+        let is_lent = matches!(self.given_parts(given), Some(Given::ByReference));
+        given.iter().try_for_each(|(item, into)| {
+            let taken = match is_lent {
+                true => Inferred::Reference(*into),
+                false => Inferred::Value(Value::Open(*into)),
+            };
+            self.same(*line, *item, taken)
+        })
     }
 
     pub(super) fn settled(&mut self) -> Result<(), Error> {

@@ -587,6 +587,7 @@ pub(crate) enum Callee {
     Append,
     AppendAll,
     Delete,
+    CopyEntries,
     Repeat,
     Reverse,
     Backward,
@@ -1883,6 +1884,7 @@ impl Callee {
             | Callee::Append
             | Callee::AppendAll
             | Callee::Delete
+            | Callee::CopyEntries
             | Callee::Repeat
             | Callee::Reverse
             | Callee::Strings(
@@ -1971,6 +1973,7 @@ impl Callee {
             }
             Callee::Append | Callee::AppendAll => write!(f, "{}", Predeclared::Append),
             Callee::Delete => write!(f, "{}", Predeclared::Delete),
+            Callee::CopyEntries => write!(f, "{}.Copy", Package::Maps),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
             Callee::Backward => write!(f, "{}.Backward", Package::Slices),

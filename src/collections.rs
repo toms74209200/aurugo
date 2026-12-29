@@ -82,6 +82,9 @@ pub(crate) mod changing {
         Append,
         Retain,
         RetainEntries,
+        CopyEntries,
+        InsertEntries,
+        InsertMembers,
         RetainMembers,
     }
 

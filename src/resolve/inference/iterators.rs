@@ -636,7 +636,11 @@ impl Inference<'_> {
         Ok(())
     }
 
-    fn kept_at_once(&mut self, (line, name): (usize, &str), asking: &Asking) -> Result<(), Error> {
+    pub(super) fn kept_at_once(
+        &mut self,
+        (line, name): (usize, &str),
+        asking: &Asking,
+    ) -> Result<(), Error> {
         ending((line, name), asking)?;
         self.asked_less((line, name), &asking.unending);
         Ok(())
@@ -1122,7 +1126,7 @@ impl Inference<'_> {
         self.without(right.for_skipped, on_the_right)
     }
 
-    fn pair(&mut self, line: usize, [first, second]: [Inferred; 2]) -> Inferred {
+    pub(super) fn pair(&mut self, line: usize, [first, second]: [Inferred; 2]) -> Inferred {
         let parts = AtLeastOne {
             first: Some(first),
             more: vec![Some(second)],
@@ -1131,12 +1135,20 @@ impl Inference<'_> {
     }
 
     fn iterated(&mut self, by: &syntax::Name, source: &syntax::Expr) -> Result<Asked, Error> {
-        let line = source.line;
         let items = self.source(source)?;
+        self.each_of((source.line, &by.text), items, Asks::InSteps)
+    }
+
+    pub(super) fn each_of(
+        &mut self,
+        (line, by): (usize, &str),
+        items: OpenExpr,
+        asks: Asks,
+    ) -> Result<Asked, Error> {
         if let (_, Value::Iterator(item, running)) = self.unknowns.behind(items.ty) {
             let layers = self.unknowns.steps(items.ty).layers;
             let unasked = self.unasked(&layers, running);
-            let asking = unasked.by((line, &by.text), Asks::InSteps)?;
+            let asking = unasked.by((line, by), asks)?;
             return Ok(Asked {
                 iterator: self.behind(items.into()),
                 item,
@@ -1147,7 +1159,7 @@ impl Inference<'_> {
             in_turn,
             item,
             asking,
-        } = self.given_in_turn((line, &by.text), items.ty)?;
+        } = self.given_in_turn((line, by), items.ty)?;
         if let InTurn::Option = in_turn {
             let construct = "iterator over";
             let name = "Option".to_string();
