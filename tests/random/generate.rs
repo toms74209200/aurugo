@@ -330,6 +330,30 @@ fn values_in<K, V: Clone>(held: &HashMap<K, V>) -> Vec<V> {
     }
     values
 }
+fn members_in(held: &HashSet<String>, other: &HashSet<String>, are_shared: bool) -> Vec<String> {
+    let mut members = Vec::new();
+    for member in held {
+        if other.contains(member) == are_shared {
+            members.push(member.clone());
+        }
+    }
+    members
+}
+fn combined_in(held: &HashSet<String>, other: &HashSet<String>) -> Vec<Vec<String>> {
+    let (large, small) = if held.len() >= other.len() { (held, other) } else { (other, held) };
+    let mut union = Vec::new();
+    for member in large {
+        union.push(member.clone());
+    }
+    union.extend(members_in(small, large, false));
+    let shared = match held.len() <= other.len() {
+        true => members_in(held, other, true),
+        false => members_in(other, held, true),
+    };
+    let mut either = members_in(held, other, false);
+    either.extend(members_in(other, held, false));
+    vec![union, shared, members_in(held, other, false), either]
+}
 ";
 
 const SCOPES: &str = "\
@@ -4648,7 +4672,8 @@ impl Generator {
             "vec![{numbers}].into_iter().map(|n| {{ let n: u8 = n; \
              trace_usize({last}, n as usize); {member} }})"
         );
-        match self.below(17) {
+        match self.below(21) {
+            17..=20 => self.operation_of_sets((first, second), &made, [call, last]),
             11 => {
                 let target = self.one_of(&[first, "groups.entry(1).or_default()"]);
                 let added = [
@@ -4725,6 +4750,62 @@ impl Generator {
             _ => format!(
                 "for n in vec![{numbers}] {{ let n: u8 = n; while !{first}.remove(&{member}) {{ \
                  {first}.insert({member}); trace_usize({call}, {first}.len()); }} }}"
+            ),
+        }
+    }
+
+    fn operation_of_sets(
+        &mut self,
+        (first, second): (&str, &str),
+        made: &str,
+        [call, last]: [usize; 2],
+    ) -> String {
+        let (operator, method) = self.one_of(&[
+            ("|", "union"),
+            ("&", "intersection"),
+            ("-", "difference"),
+            ("^", "symmetric_difference"),
+        ]);
+        let other = self.one_of(&["|", "&", "-", "^"]);
+        let sides = [
+            format!("&{first}"),
+            format!("&{second}"),
+            format!("&(&{first} {other} &{second})"),
+            format!(
+                "&{{ let mut made = HashSet::new(); made.insert({made}); \
+                 trace_usize({last}, made.len()); made }}"
+            ),
+        ];
+        let right = &sides[self.below(sides.len())];
+        let left = match self.below(5) {
+            4 => "&*groups.entry(1).or_default()",
+            side => &sides[side],
+        };
+        match self.below(7) {
+            0 => format!("trace_usize({call}, ({left} {operator} {right}).len());"),
+            1 => {
+                format!("{first} = {left} {operator} {right}; trace_usize({call}, {first}.len());")
+            }
+            2 => format!(
+                "trace_usize({call}, ({left}).{method}({right})\
+                 .filter(|member| **member != {made}).count());"
+            ),
+            3 => {
+                let relation = self.one_of(&["is_subset", "is_superset", "is_disjoint"]);
+                format!("trace_bool({call}, ({left}).{relation}({right}));")
+            }
+            4 => format!(
+                "{{ let mut new = 0usize; for member in {first}.{method}(&{second}) {{ \
+                 if groups.entry(1).or_default().insert(member.clone()) {{ new += 1; }} }} \
+                 trace_usize({call}, new); }}"
+            ),
+            5 => format!(
+                "let gathered: Vec<_> = ({left}).{method}({right}).cloned().collect(); \
+                 {first}.extend(gathered); trace_usize({call}, {first}.len());"
+            ),
+            _ => format!(
+                "trace_bool({call}, ({left} {operator} {right}) \
+                 == ({left}).{method}({right}).cloned().collect::<HashSet<_>>());"
             ),
         }
     }
@@ -5535,6 +5616,9 @@ impl Generator {
              for item in second.iter().chain(&third) {{ table.insert(item.to_string(), *item); }} \
              let mut names = Vec::new(); let mut sizes = Vec::new(); \
              for (name, size) in &table {{ names.push(name.clone()); sizes.push(*size); }} \
+             let few: HashSet<String> = first.iter().chain(&second).map(|n| n.to_string()).collect(); \
+             let more: HashSet<String> = second.iter().chain(&third).map(|n| n.to_string()).collect(); \
+             let onwards = combined_in(&few, &more); let backwards = combined_in(&more, &few); \
              {} trace_usize(60_009, turns); trace_usize(60_010, places); }}",
             steps.join(" ")
         )
@@ -5544,8 +5628,9 @@ impl Generator {
         self.calls += 1;
         let call = self.calls;
         let vector = self.one_of(&["first", "second", "third"]);
-        let source = match self.below(14) {
+        let source = match self.below(16) {
             12 | 13 => self.entries_in_places(call),
+            14 | 15 => self.members_in_places(call),
             11 => {
                 let start = self.one_of(&["0", "start", "start / 60", "252"]);
                 let below = self.one_of(&["start / 40", "start / 2 + 4", "4", "255"]);
@@ -5631,13 +5716,32 @@ impl Generator {
             true => "names.iter().position(|other| other == name)",
             false => "sizes.iter().position(|other| other == size)",
         };
+        self.in_places(call, (entries, item), place)
+    }
+
+    fn members_in_places(&mut self, call: usize) -> Joined {
+        let methods = [
+            "union",
+            "intersection",
+            "difference",
+            "symmetric_difference",
+        ];
+        let at = self.below(methods.len());
+        let (first, second, orders) =
+            self.one_of(&[("few", "more", "onwards"), ("more", "few", "backwards")]);
+        let members = format!("{first}.{}(&{second})", methods[at]);
+        let place = format!("{orders}[{at}].iter().position(|other| other == name)");
+        self.in_places(call, (&members, "name"), &place)
+    }
+
+    fn in_places(&mut self, call: usize, (items, item): (&str, &str), place: &str) -> Joined {
         let place = format!("trace_u8({call}, {place}.unwrap() as u8)");
-        let entries = Joined::new(entries, Asked::InSteps).only_forwards();
+        let items = Joined::new(items, Asked::InSteps).only_forwards();
         match self.below(3) {
-            0 => entries
+            0 => items
                 .searched(&format!(".filter(|&{item}| {place} % 3 != 1)"))
                 .mapped(&format!(".map(|{item}| {place})")),
-            _ => entries.mapped(&format!(".map(|{item}| {place})")),
+            _ => items.mapped(&format!(".map(|{item}| {place})")),
         }
     }
 
