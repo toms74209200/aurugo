@@ -369,7 +369,7 @@ pub(super) enum Keyed {
 pub(super) fn in_keys(ty: &Type) -> Vec<(Keyed, ParameterId)> {
     let inside = ty.inside_of().into_iter().flat_map(in_keys);
     let keys: Vec<(Keyed, &Type)> = match ty {
-        Type::HashMap(key, _) => vec![(Keyed::Map, key)],
+        ty if let Some(key) = ty.key() => vec![(Keyed::Map, key)],
         Type::Defined(id, arguments) => {
             let arguments = arguments.iter().zip((0..).map(ParameterId));
             let arguments = arguments.map(|(ty, of)| (Keyed::By(*id, of), ty.as_ref()));
@@ -438,6 +438,7 @@ impl Context<'_> {
             Type::Vec(_) => "Vec".to_string(),
             Type::Slice(_) => "[_]".to_string(),
             Type::HashMap(..) => "HashMap".to_string(),
+            Type::HashSet(_) => "HashSet".to_string(),
             Type::Unit => "()".to_string(),
             Type::Tuple(parts) => written_tuple(parts.iter().count()),
             Type::Function { .. } => "closure".to_string(),
@@ -448,7 +449,7 @@ impl Context<'_> {
 
     pub(super) fn misfit(self, constraint: &Constraint, ty: &Type) -> Option<Misfit> {
         let shares = || {
-            let construct = "key of a HashMap";
+            let construct = "key of a HashMap or HashSet";
             let name = self.part_that_shares(ty)?;
             Some(Misfit { construct, name })
         };
@@ -526,7 +527,7 @@ impl Context<'_> {
 
     pub(super) fn misfit_inside(self, ty: &Type) -> Option<Misfit> {
         let misfit = match ty {
-            Type::HashMap(key, _) => {
+            ty if let Some(key) = ty.key() => {
                 let ability = Ability::Comparable;
                 let traits = BTreeSet::new();
                 self.misfit(&Constraint { ability, traits }, key)
@@ -569,6 +570,7 @@ impl Context<'_> {
             | Type::Vec(_)
             | Type::Slice(_)
             | Type::HashMap(..)
+            | Type::HashSet(_)
             | Type::Function { .. }
             | Type::Iterator(..) => false,
         };
@@ -866,9 +868,21 @@ mod tests {
                 "field of a type parameter",
                 "b",
             ),
-            ("fn g<T>(a: T) { key(a); }", "key of a HashMap", "T"),
-            ("fn g(a: Vec<u8>) { key(a); }", "key of a HashMap", "Vec"),
-            ("fn g(a: Box<u8>) { key(a); }", "key of a HashMap", "Box"),
+            (
+                "fn g<T>(a: T) { key(a); }",
+                "key of a HashMap or HashSet",
+                "T",
+            ),
+            (
+                "fn g(a: Vec<u8>) { key(a); }",
+                "key of a HashMap or HashSet",
+                "Vec",
+            ),
+            (
+                "fn g(a: Box<u8>) { key(a); }",
+                "key of a HashMap or HashSet",
+                "Box",
+            ),
             ("fn g(a: bool) { less(a); }", "ordering of", "bool"),
             ("fn g(a: (u8, u8)) { less(a); }", "ordering of", "(_, _)"),
             ("fn g(a: ()) { less(a); }", "ordering of", "()"),
@@ -972,11 +986,19 @@ mod tests {
                 "type argument that grows for",
                 "T",
             ),
-            ("struct N { a: M<Vec<u8>> }", "key of a HashMap", "Vec"),
-            ("fn g(a: M<Vec<u8>>) {}", "key of a HashMap", "Vec"),
+            (
+                "struct N { a: M<Vec<u8>> }",
+                "key of a HashMap or HashSet",
+                "Vec",
+            ),
+            (
+                "fn g(a: M<Vec<u8>>) {}",
+                "key of a HashMap or HashSet",
+                "Vec",
+            ),
             (
                 "struct N { a: HashMap<P<Vec<u8>>, u8> }",
-                "key of a HashMap",
+                "key of a HashMap or HashSet",
                 "Vec",
             ),
             (

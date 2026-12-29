@@ -49,6 +49,7 @@ pub(crate) enum Value {
     Vec(Slot),
     Slice(Slot),
     HashMap(Slot, Slot),
+    HashSet(Slot),
     Unit,
     Tuple(TupleSlots),
     Function(FunctionSlots),
@@ -622,6 +623,16 @@ impl<'a> Unknowns<'a> {
         (key, value)
     }
 
+    pub(crate) fn hash_set(&mut self, line: usize, expected: Option<Inferred>) -> Slot {
+        if let Some(Inferred::Value(Value::HashSet(member))) = expected.map(|ty| self.found(ty)) {
+            return member;
+        }
+        let of = "HashSet";
+        let member = self.slot(Origin { line, of }, None);
+        self.key(line, member);
+        member
+    }
+
     fn key(&mut self, line: usize, key: Slot) {
         self.demands.push(Demand {
             line,
@@ -975,6 +986,13 @@ impl<'a> Unknowns<'a> {
                 self.key(line, key);
                 Inferred::Value(Value::HashMap(key, value))
             }
+            Type::HashSet(member) => {
+                let of = "HashSet";
+                let member = self.declared(line, member, within);
+                let member = self.slot(Origin { line, of }, Some(member));
+                self.key(line, member);
+                Inferred::Value(Value::HashSet(member))
+            }
             Type::Unit => Inferred::UNIT,
             Type::Tuple(parts) => {
                 let parts = parts.borrowed();
@@ -1102,6 +1120,7 @@ impl<'a> Unknowns<'a> {
                 Value::Box(inside)
                 | Value::Option(inside)
                 | Value::Vec(inside)
+                | Value::HashSet(inside)
                 | Value::Slice(inside)
                 | Value::Iterator(inside, _)
                 | Value::Range(_, inside),
@@ -1417,6 +1436,7 @@ impl Inferred {
             | (Inferred::Value(Value::Box(left)), Inferred::Value(Value::Box(right)))
             | (Inferred::Value(Value::Option(left)), Inferred::Value(Value::Option(right)))
             | (Inferred::Value(Value::Vec(left)), Inferred::Value(Value::Vec(right)))
+            | (Inferred::Value(Value::HashSet(left)), Inferred::Value(Value::HashSet(right)))
             | (Inferred::Value(Value::Slice(left)), Inferred::Value(Value::Slice(right)))
             | (
                 Inferred::Value(Value::Iterator(left, _)),
@@ -1493,6 +1513,7 @@ impl Inferred {
             Inferred::Value(Value::Vec(element)) => Type::Vec(slot(element)?),
             Inferred::Value(Value::Slice(element)) => Type::Slice(slot(element)?),
             Inferred::Value(Value::HashMap(key, value)) => Type::HashMap(slot(key)?, slot(value)?),
+            Inferred::Value(Value::HashSet(member)) => Type::HashSet(slot(member)?),
             Inferred::Value(Value::Unit) => Type::Unit,
             Inferred::Value(Value::Tuple(slots)) => {
                 Type::Tuple(slots.slots().map(slot).transposed()?)
@@ -2041,6 +2062,21 @@ mod tests {
             (map(&byte, &bool), map(&byte, &byte), Err(Mismatch)),
             (map(&byte, &bool), map(&bool, &bool), Err(Mismatch)),
             (
+                Type::HashSet(byte.clone()),
+                Type::HashSet(byte.clone()),
+                Ok(()),
+            ),
+            (
+                Type::HashSet(byte.clone()),
+                Type::HashSet(bool.clone()),
+                Err(Mismatch),
+            ),
+            (
+                Type::HashSet(byte.clone()),
+                map(&byte, &Rc::new(Type::Unit)),
+                Err(Mismatch),
+            ),
+            (
                 Type::Range(RangeKind::Excluded, byte.clone()),
                 Type::Range(RangeKind::Excluded, byte.clone()),
                 Ok(()),
@@ -2078,5 +2114,8 @@ mod tests {
         let (key, value) = unknowns.hash_map(line, None);
         let map = Inferred::Value(Value::HashMap(key, value));
         assert_eq!(unknowns.hash_map(line, Some(map)), (key, value));
+        let member = unknowns.hash_set(line, None);
+        let set = Inferred::Value(Value::HashSet(member));
+        assert_eq!(unknowns.hash_set(line, Some(set)), member);
     }
 }

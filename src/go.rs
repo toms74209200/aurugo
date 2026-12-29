@@ -697,7 +697,7 @@ pub(crate) enum Derivation {
     Slice(Type),
     Map(Type, Type),
     Parts(Whole),
-    Range(HelperName, Box<Derivation>),
+    Shown(HelperName, Box<Derivation>),
     Tuple(Box<AtLeastOne<Derivation>>),
     Function(LocalName),
     Plain {
@@ -3431,6 +3431,22 @@ func (it *splitIter) Next() Option[string] {
 	return None[V]()
 }"#,
             ),
+            HelperName::InsertMember => (
+                "adds a member to a set and returns whether it is new.",
+                r#"[T comparable](members map[T]struct{}, member T) bool {
+	_, found := members[member]
+	members[member] = struct{}{}
+	return !found
+}"#,
+            ),
+            HelperName::RemoveMember => (
+                "removes a member from a set and returns whether it was there.",
+                r#"[T comparable](members map[T]struct{}, member T) bool {
+	_, found := members[member]
+	delete(members, member)
+	return found
+}"#,
+            ),
             HelperName::UnwrapOption => (
                 "returns the value, or panics if there is none.",
                 r#"[T any](o Option[T]) T {
@@ -3857,6 +3873,18 @@ func (f debugFormat) joined(start string, parts []string, end string) string {
 		var parts []string
 		for key, value := range inOrder(values) {
 			parts = append(parts, debugKey(key, f)+": "+debug(value, f))
+		}
+		return f.joined("{", parts, "}")
+	}
+}"#,
+            ),
+            HelperName::DebugSets => (
+                "returns a function that shows sets for debugging, and their members with debug.",
+                r#"[T comparable](debug func(member T, f debugFormat) string) func(members map[T]struct{}, f debugFormat) string {
+	return func(members map[T]struct{}, f debugFormat) string {
+		var parts []string
+		for _, member := range keysOf(members) {
+			parts = append(parts, debug(member, f))
 		}
 		return f.joined("{", parts, "}")
 	}
@@ -5258,8 +5286,8 @@ impl Derivation {
                     functions.join(", ")
                 )
             }
-            (Derivation::Range(helper, end), _) => {
-                format!("{helper}({})", end.of_function(derived))
+            (Derivation::Shown(helper, inside), _) => {
+                format!("{helper}({})", inside.of_function(derived))
             }
             (Derivation::Function(name), _) => name.to_string(),
             (Derivation::Plain { helper, of: None }, _) => helper.to_string(),
@@ -8432,6 +8460,8 @@ func F() {
             (HelperName::RetainElements, "retainElements"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
+            (HelperName::InsertMember, "insertMember"),
+            (HelperName::RemoveMember, "removeMember"),
             (HelperName::UnwrapOption, "unwrapOption"),
             (HelperName::UnwrapResult, "unwrapResult"),
             (HelperName::ExpectOption, "expectOption"),
@@ -8473,6 +8503,7 @@ func F() {
             (HelperName::DebugResults, "debugResults"),
             (HelperName::DebugSlices, "debugSlices"),
             (HelperName::DebugMaps, "debugMaps"),
+            (HelperName::DebugSets, "debugSets"),
             (HelperName::DebugBoxes, "debugBoxes"),
             (HelperName::DebugRanges, "debugRanges"),
             (HelperName::DebugInclusiveRanges, "debugInclusiveRanges"),

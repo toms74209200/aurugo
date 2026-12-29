@@ -1754,6 +1754,7 @@ fn defined(ty: &Type) -> Vec<TypeId> {
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
+        | Type::HashSet(_)
         | Type::Function { .. }
         | Type::Iterator(..)
         | Type::Range(..) => Vec::new(),
@@ -1784,6 +1785,7 @@ fn contained(ty: &Type) -> Vec<TypeId> {
         | Type::Vec(_)
         | Type::Slice(_)
         | Type::HashMap(..)
+        | Type::HashSet(_)
         | Type::Function { .. }
         | Type::Iterator(..)
         | Type::Range(..) => Vec::new(),
@@ -1977,10 +1979,11 @@ fn type_of_item<P: Parameter>(
         (_, _, []) if let Some(error) = ParseError::named(library) => Type::ParseError(error),
         ("String", _, []) => Type::String,
         (_, Some(number), []) => number,
-        ("Box" | "Option" | "Vec", _, [inside]) => {
+        ("Box" | "HashSet" | "Option" | "Vec", _, [inside]) => {
             let inside = argument(inside)?;
             match library {
                 "Box" => Type::Box(inside),
+                "HashSet" => Type::HashSet(inside),
                 "Option" => Type::Option(inside),
                 _ => Type::Vec(inside),
             }
@@ -1996,7 +1999,12 @@ fn type_of_item<P: Parameter>(
             let range = range_to(kind, argument(end)?);
             range.ok_or_else(|| unsupported("type argument of"))?
         }
-        ("bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap", _, _)
+        (
+            "bool" | "char" | "String" | "Box" | "Option" | "Result" | "Vec" | "HashMap"
+            | "HashSet",
+            _,
+            _,
+        )
         | (_, Some(_), _) => return Err(unsupported("number of type arguments for")),
         _ => return Ok(None),
     };
@@ -2935,14 +2943,17 @@ mod tests {
     }
 
     #[test]
-    fn when_resolve_with_ordering_of_maps_then_returns_types() {
-        let source = "use std::collections::HashMap; fn f(a: HashMap<u8, u8>) {\na < a; }";
-        let expected = Error {
-            line: 2,
-            reason: Reason::Types,
-        };
-        let resolved = resolve(&parse(0, source).unwrap().items.into());
-        assert_eq!(resolved, Err(expected));
+    fn when_resolve_with_ordering_of_maps_or_sets_then_returns_types() {
+        for ty in ["HashMap<u8, u8>", "HashSet<u8>"] {
+            let source =
+                format!("use std::collections::{{HashMap, HashSet}}; fn f(a: {ty}) {{\na < a; }}");
+            let expected = Error {
+                line: 2,
+                reason: Reason::Types,
+            };
+            let resolved = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(resolved, Err(expected), "{ty}");
+        }
     }
 
     #[test]
@@ -4297,6 +4308,11 @@ mod tests {
                 "HashMap::of",
             ),
             (
+                "fn f(a: Vec<u8>) -> bool { let b: HashSet<u8> = HashSet::from(a); true }",
+                "path",
+                "HashSet::from",
+            ),
+            (
                 "fn f() -> usize { let a = Vec::new(); a.len() }",
                 "type argument of",
                 "Vec",
@@ -4312,6 +4328,11 @@ mod tests {
                 "HashMap",
             ),
             (
+                "fn f() -> usize { let a = HashSet::new(); a.len() }",
+                "type argument of",
+                "HashSet",
+            ),
+            (
                 "fn f(a: Vec) -> bool { true }",
                 "number of type arguments for",
                 "Vec",
@@ -4320,6 +4341,11 @@ mod tests {
                 "fn f(a: HashMap<u8>) -> bool { true }",
                 "number of type arguments for",
                 "HashMap",
+            ),
+            (
+                "fn f(a: HashSet<u8, u8>) -> bool { true }",
+                "number of type arguments for",
+                "HashSet",
             ),
             ("fn f(a: Vec<u8>) { a.sort(); }", "method of a Vec", "sort"),
             ("fn f(a: Vec<u8>) { a.push(); }", "method of a Vec", "push"),
@@ -4334,6 +4360,11 @@ mod tests {
                 "method of a HashMap",
                 "keys",
             ),
+            (
+                "fn f(a: HashSet<u8>) { a.contains_key(&1); }",
+                "method of a HashSet",
+                "contains_key",
+            ),
             ("fn f(a: Vec<u8>) { a.b; }", "field of a Vec", "b"),
             ("fn f(a: &[u8]) { a.b; }", "field of a slice", "b"),
             (
@@ -4341,6 +4372,7 @@ mod tests {
                 "field of a HashMap",
                 "b",
             ),
+            ("fn f(a: HashSet<u8>) { a.b; }", "field of a HashSet", "b"),
             ("fn f(a: Vec<u8>) { a < a; }", "ordering of", "Vec"),
             ("fn f(a: ()) { a < a; }", "ordering of", "()"),
             (
@@ -5201,6 +5233,7 @@ mod tests {
         let byte = Rc::new(Type::Integer(Integer::U8));
         let vec = Rc::new(Type::Vec(byte.clone()));
         let map = Type::HashMap(Rc::new(Type::String), vec.clone());
+        let set = Type::HashSet(Rc::new(Type::String));
         let cases = [
             ("Vec<u8>", Type::Vec(byte.clone())),
             ("&Vec<u8>", Type::Reference(vec.clone())),
@@ -5208,10 +5241,13 @@ mod tests {
             ("&[Vec<u8>]", Type::Reference(Rc::new(Type::Slice(vec)))),
             ("HashMap<String, Vec<u8>>", map.clone()),
             ("std::collections::HashMap<String, Vec<u8>>", map),
+            ("HashSet<String>", set.clone()),
+            ("std::collections::HashSet<String>", set),
         ];
         for (written, ty) in cases {
-            let source =
-                format!("use std::collections::HashMap; fn f(a: {written}) -> bool {{ true }}");
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; fn f(a: {written}) -> bool {{ true }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             assert_eq!(program.functions[0].locals[0].ty, ty, "{written}");
         }
@@ -5219,7 +5255,7 @@ mod tests {
 
     #[test]
     fn when_resolve_with_own_types_named_as_collections_then_returns_them() {
-        for name in ["Vec", "HashMap"] {
+        for name in ["Vec", "HashMap", "HashSet"] {
             let source = format!("struct {name} {{ a: u8 }} fn f(a: {name}) -> bool {{ true }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let ty = &program.functions[0].locals[0].ty;
@@ -5281,8 +5317,8 @@ mod tests {
         ];
         for key in cases {
             let source = format!(
-                "use std::collections::HashMap; struct K {{ a: String, k: Option<&'static K> }}
-                enum E {{ A, B(K) }} fn f(a: HashMap<{key}, u8>) {{}}"
+                "use std::collections::{{HashMap, HashSet}}; struct K {{ a: String, k: Option<&'static K> }}
+                enum E {{ A, B(K) }} fn f(a: HashMap<{key}, u8>, b: HashSet<{key}>) {{}}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{key}: {program:?}");
@@ -5293,6 +5329,10 @@ mod tests {
     fn when_resolve_with_key_that_shares_then_returns_the_part_with_its_line() {
         let cases = [
             ("fn f(\na: HashMap<Vec<u8>, u8>) {}", 2, "Vec"),
+            ("fn f(\na: HashSet<Vec<u8>>) {}", 2, "Vec"),
+            ("fn f(\na: HashSet<HashSet<u8>>) {}", 2, "HashSet"),
+            ("fn f(\na: HashSet<(u8, K)>) {}", 2, "K"),
+            ("fn f() {\nlet a: HashSet<K> = HashSet::new(); }", 2, "K"),
             ("fn f(\na: HashMap<&'static [u8], u8>) {}", 2, "[_]"),
             ("fn f(\na: HashMap<HashMap<u8, u8>, u8>) {}", 2, "HashMap"),
             ("fn f(\na: HashMap<K, u8>) {}", 2, "K"),
@@ -5307,9 +5347,10 @@ mod tests {
             ),
         ];
         for (source, line, name) in cases {
-            let source =
-                format!("use std::collections::HashMap; struct K {{ a: Vec<u8> }} {source}");
-            let construct = "key of a HashMap";
+            let source = format!(
+                "use std::collections::{{HashMap, HashSet}}; struct K {{ a: Vec<u8> }} {source}"
+            );
+            let construct = "key of a HashMap or HashSet";
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line, reason });

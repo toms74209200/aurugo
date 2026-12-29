@@ -132,7 +132,7 @@ const BYTES: usize = 0;
 const OF_BYTES: usize = 1;
 const OF_COUNTS: usize = 3;
 const OF_STRINGS: usize = 4;
-const COLLECTIONS: [Collection; 14] = [
+const COLLECTIONS: [Collection; 17] = [
     Collection::Vec(Type::U8),
     Collection::Vec(Type::Collection(BYTES)),
     Collection::Map(Type::U8, Type::Collection(BYTES)),
@@ -147,6 +147,9 @@ const COLLECTIONS: [Collection; 14] = [
     Collection::Map(Type::Tuple(PAIR), Type::Tuple(PAIR)),
     Collection::Vec(Type::Box(OF_ITSELF)),
     Collection::Map(Type::U8, Type::Box(OF_TEXT)),
+    Collection::Set(Type::U8),
+    Collection::Set(Type::String),
+    Collection::Set(Type::Tuple(PAIR)),
 ];
 const _: () = assert!(matches!(
     (COLLECTIONS[OF_STRINGS], COLLECTIONS[OF_BYTES]),
@@ -922,12 +925,14 @@ enum Type {
 enum Collection {
     Vec(Type),
     Map(Type, Type),
+    Set(Type),
 }
 
 impl Collection {
-    fn element(self) -> Type {
+    fn element(self) -> Option<Type> {
         match self {
-            Collection::Vec(element) | Collection::Map(_, element) => element,
+            Collection::Vec(element) | Collection::Map(_, element) => Some(element),
+            Collection::Set(_) => None,
         }
     }
 }
@@ -1026,6 +1031,7 @@ impl Type {
                 Collection::Map(key, value) => {
                     format!("HashMap<{}, {}>", key.in_rust(), value.in_rust())
                 }
+                Collection::Set(member) => format!("HashSet<{}>", member.in_rust()),
             },
             Type::Box(id) => format!("Box<{}>", BOXES[id].in_rust()),
             Type::Chain => format!("&'static E{CHAIN}"),
@@ -1069,6 +1075,7 @@ impl Type {
             Type::Collection(id) => match COLLECTIONS[id] {
                 Collection::Vec(element) => format!("[]{}", element.in_go()),
                 Collection::Map(key, value) => format!("map[{}]{}", key.in_go(), value.in_go()),
+                Collection::Set(member) => format!("map[{}]struct{{}}", member.in_go()),
             },
             Type::Box(id) => format!("*{}", BOXES[id].in_go()),
             Type::Chain => format!("sample.E{CHAIN}"),
@@ -1253,10 +1260,11 @@ enum Feature {
     Entries,
     OperandsBehindPointers,
     ChangesOfOldTargets,
+    Sets,
 }
 
 impl Feature {
-    const ALL: [Feature; 34] = [
+    const ALL: [Feature; 35] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1291,6 +1299,7 @@ impl Feature {
         Feature::Entries,
         Feature::OperandsBehindPointers,
         Feature::ChangesOfOldTargets,
+        Feature::Sets,
     ];
 }
 
@@ -3364,7 +3373,7 @@ impl Generator {
                 Type::Enum(id) => self.enums[*id].iter().flat_map(Variant::types).collect(),
                 Type::Collection(id) => match COLLECTIONS[*id] {
                     Collection::Vec(element) => vec![element],
-                    Collection::Map(..) => return false,
+                    Collection::Map(..) | Collection::Set(_) => return false,
                 },
                 Type::Box(id) => vec![BOXES[*id]],
                 Type::Chain => vec![Type::Enum(CHAIN)],
@@ -3535,7 +3544,7 @@ impl Generator {
     fn change(&mut self, scope: &Scope, depth: u32) -> Option<String> {
         let options = LIBRARY.iter().enumerate();
         let options = options.filter(|(_, library)| match library {
-            Library::Option(some) => COLLECTIONS.iter().any(|of| of.element() == *some),
+            Library::Option(some) => COLLECTIONS.iter().any(|of| of.element() == Some(*some)),
             Library::Result(..) | Library::Way(..) => false,
         });
         let options: Vec<usize> = options.map(|(index, _)| ENUMS + index).collect();
@@ -3590,14 +3599,22 @@ impl Generator {
         depth: u32,
     ) -> String {
         let typed = Literals::TypedByContext;
-        let element = COLLECTIONS[id].element();
         let borrowed = while_borrowed(scope);
+        let element = match COLLECTIONS[id] {
+            Collection::Vec(element) | Collection::Map(_, element) => element,
+            Collection::Set(member) => {
+                return match self.below(8) {
+                    0 => format!("{place}.clear()"),
+                    _ => self.answer_of_set(member, place, &borrowed, depth),
+                };
+            }
+        };
         if element == Type::Collection(BYTES) && self.below(2) == 0 {
             let place = match COLLECTIONS[id] {
                 Collection::Vec(_) => {
                     format!("{place}[{}]", self.index(&without(scope, root), depth))
                 }
-                Collection::Map(..) => {
+                Collection::Map(..) | Collection::Set(_) => {
                     return self.change_of_map_or_entry(id, root, place, &borrowed, depth);
                 }
             };
@@ -3620,7 +3637,7 @@ impl Generator {
                 let value = self.expr(element, typed, &borrowed, depth);
                 format!("{place}.push({value})")
             }
-            (Collection::Map(..), _) => {
+            (Collection::Map(..) | Collection::Set(_), _) => {
                 self.change_of_map_or_entry(id, root, place, &borrowed, depth)
             }
         }
@@ -3800,6 +3817,14 @@ impl Generator {
         }
     }
 
+    fn answer_of_set(&mut self, member: Type, place: &str, scope: &Scope, depth: u32) -> String {
+        let member = self.key(member, scope, depth);
+        match self.below(3) {
+            0 => format!("{place}.remove(&{{ {member} }})"),
+            _ => format!("{place}.insert({member})"),
+        }
+    }
+
     fn key(&mut self, ty: Type, scope: &Scope, depth: u32) -> String {
         match self.below(3) {
             0 => format!(
@@ -3917,7 +3942,7 @@ impl Generator {
 
     fn element(&mut self, ty: Type, scope: &Scope, depth: u32) -> Option<String> {
         let sources = COLLECTIONS.iter().enumerate();
-        let sources = sources.filter(|(_, collection)| collection.element() == ty);
+        let sources = sources.filter(|(_, collection)| collection.element() == Some(ty));
         let sources: Vec<usize> = sources.map(|(id, _)| id).collect();
         if sources.is_empty() {
             return None;
@@ -3934,6 +3959,7 @@ impl Generator {
                 let key = self.key(key, scope, depth);
                 (format!("{from}[&{key}]"), format!("&{key}"))
             }
+            Collection::Set(_) => return None,
         };
         Some(match self.below(2) {
             0 => self.copied(ty, &place),
@@ -3961,7 +3987,7 @@ impl Generator {
             return None;
         };
         let places = COLLECTIONS.iter().enumerate();
-        let places = places.filter(|(_, collection)| collection.element() == some);
+        let places = places.filter(|(_, collection)| collection.element() == Some(some));
         let places = places.flat_map(|(id, _)| {
             let places = self.places(scope, Type::Collection(id)).into_iter();
             places.map(move |(_, place)| (id, place))
@@ -3973,7 +3999,7 @@ impl Generator {
         let (id, place) = places[self.below(places.len())].clone();
         Some(match COLLECTIONS[id] {
             Collection::Vec(_) => format!("{place}.pop()"),
-            Collection::Map(..) => {
+            Collection::Map(..) | Collection::Set(_) => {
                 self.change_of_map(id, &place, &while_borrowed(scope), depth.min(2))
             }
         })
@@ -3989,6 +4015,7 @@ impl Generator {
         match (COLLECTIONS[id], self.below(6)) {
             (Collection::Vec(_), 0) => "Vec::new()".to_string(),
             (Collection::Map(..), 0) => "HashMap::new()".to_string(),
+            (Collection::Set(_), 0) => "HashSet::new()".to_string(),
             (Collection::Vec(element), 1) => {
                 let value = self.expr(element, typed, scope, depth);
                 let count = self.expr(Type::Usize, Literals::WithSuffix, scope, depth);
@@ -4028,6 +4055,26 @@ impl Generator {
                 });
                 let entries: String = entries.collect();
                 format!("{{ let mut other{annotation} = HashMap::new(); {entries}other }}")
+            }
+            (Collection::Set(_), 1) => {
+                let from = self.whole(id, scope, depth);
+                let (from, member) = match self.below(2) {
+                    0 => (format!("&{from}"), "member.clone()"),
+                    _ => (format!("{from}.clone()"), "member"),
+                };
+                format!(
+                    "{{ let mut other{annotation} = HashSet::new(); \
+                     for member in {from} {{ other.insert({member}); }} other }}"
+                )
+            }
+            (Collection::Set(member), _) => {
+                let scope = &without(scope, "other");
+                let members = (0..1 + self.below(3)).map(|_| {
+                    let member = self.key(member, scope, depth);
+                    format!("other.insert({member}); ")
+                });
+                let members: String = members.collect();
+                format!("{{ let mut other{annotation} = HashSet::new(); {members}other }}")
             }
         }
     }
@@ -4541,6 +4588,76 @@ impl Generator {
                 1 => self.read_after_a_new_target(scope),
                 _ => self.changed_after_a_new_target(scope),
             },
+            Feature::Sets => self.changed_sets(),
+        }
+    }
+
+    fn changed_sets(&mut self) -> String {
+        let (written, member) = self.one_of(&KEYS_OF_NUMBERS);
+        let steps = (0..4 + self.below(8)).map(|_| self.step_of_sets(member));
+        let steps: Vec<String> = steps.collect();
+        let [counted, wrong, shown] = [(); 3].map(|()| {
+            self.calls += 1;
+            self.calls
+        });
+        format!(
+            "{{ let mut held: HashSet<{written}> = HashSet::new(); \
+             let mut other: HashSet<{written}> = HashSet::new(); \
+             let mut groups: HashMap<u8, HashSet<{written}>> = HashMap::new(); {} \
+             for number in 0..40u8 {{ let n = number; if !held.insert({member}) {{ other.insert({member}); }} }} \
+             trace_usize({counted}, held.len() * 100 + other.len()); \
+             let mut order = Vec::new(); for member in &held {{ order.push(member.clone()); }} \
+             let mut at = 0usize; let mut wrong = 0usize; \
+             for member in held.clone() {{ if order[at] != member {{ wrong += 1; }} at += 1; }} \
+             trace_usize({wrong}, wrong); \
+             trace_bool({shown}, format!(\"{{held:?}}\") == format!(\"{{:?}}\", held.clone())); }}",
+            steps.join(" ")
+        )
+    }
+
+    fn step_of_sets(&mut self, member: &str) -> String {
+        let places = ["held", "other", "groups.entry(1).or_default()"];
+        let place = self.one_of(&places);
+        let (first, second) = self.one_of(&[("held", "other"), ("other", "held")]);
+        let numbers = [(); 5].map(|()| self.below(6).to_string()).join(", ");
+        let made = format!("{{ let n = {}u8; {member} }}", self.below(6));
+        let answer = match self.below(4) {
+            0 => format!("{place}.remove(&{made})"),
+            1 => format!("{place}.contains(&{made})"),
+            _ => format!("{place}.insert({made})"),
+        };
+        self.calls += 2;
+        let (last, call) = (self.calls, self.calls - 1);
+        match self.below(9) {
+            0 => format!("{answer};"),
+            1 => format!("trace_bool({call}, {answer});"),
+            2 => format!(
+                "if {answer} {{ trace_usize({call}, {place}.len()); }} else {{ {first}.clear(); }}"
+            ),
+            3 => {
+                let operator = self.one_of(&["&&", "||", "==", "&"]);
+                format!("trace_bool({call}, {answer} {operator} {second}.insert({made}));")
+            }
+            4 => format!(
+                "trace_usize({call}, vec![{numbers}].iter().filter(|n| {{ let n: u8 = **n; \
+                 {place}.insert({member}) }}).count());"
+            ),
+            5 => format!(
+                "for member in &{first} {{ {second}.insert(member.clone()); }} \
+                 trace_usize({call}, {second}.len());"
+            ),
+            6 => format!(
+                "{first} = {second}.clone(); {second}.insert({made}); \
+                 trace_bool({call}, {first} == {second});"
+            ),
+            7 => format!(
+                "{{ let mut add = |n: u8| {place}.insert({member}); \
+                 trace_bool({call}, add(1)); trace_bool({last}, add(1)); }}"
+            ),
+            _ => format!(
+                "for n in vec![{numbers}] {{ let n: u8 = n; while !{first}.remove(&{member}) {{ \
+                 {first}.insert({member}); trace_usize({call}, {first}.len()); }} }}"
+            ),
         }
     }
 
@@ -4699,7 +4816,7 @@ impl Generator {
         let maps = COLLECTIONS.iter().enumerate();
         let maps = maps.filter_map(|(id, collection)| match collection {
             Collection::Map(key, value) => Some((id, *key, *value)),
-            Collection::Vec(_) => None,
+            Collection::Vec(_) | Collection::Set(_) => None,
         });
         let maps: Vec<(usize, Type, Type)> = maps.collect();
         let (id, key, value) = self.one_of(&maps);
@@ -6988,10 +7105,10 @@ impl Generator {
                     format!("{{ let part = &mut **{held}; {steps}}} ")
                 }
                 (Type::Collection(id), Some(depth)) => {
-                    let element = COLLECTIONS[id].element();
-                    let added = self.leaf(element, Literals::TypedByContext, scope);
+                    let typed = Literals::TypedByContext;
                     match COLLECTIONS[id] {
-                        Collection::Vec(_) => {
+                        Collection::Vec(element) => {
+                            let added = self.leaf(element, typed, scope);
                             let steps = self.steps(element, "part", scope, depth);
                             let index = self.one_of(&["0", "held_len - 1"]);
                             format!(
@@ -6999,9 +7116,13 @@ impl Generator {
                                  let part = &mut {held}[{index}]; {steps}}} "
                             )
                         }
-                        Collection::Map(key, _) => {
+                        Collection::Map(key, value) => {
+                            let added = self.leaf(value, typed, scope);
                             let key = self.key(key, &vec![], 0);
                             format!("{held}.insert({key}, {added}); ")
+                        }
+                        Collection::Set(member) => {
+                            format!("{held}.insert({}); ", self.key(member, &vec![], 0))
                         }
                     }
                 }
@@ -7886,7 +8007,7 @@ impl Generator {
         let vectors = COLLECTIONS.iter().enumerate();
         let vectors = vectors.filter_map(|(id, collection)| match collection {
             Collection::Vec(element) => Some((id, *element)),
-            Collection::Map(..) => None,
+            Collection::Map(..) | Collection::Set(_) => None,
         });
         let vectors: Vec<(usize, Type)> = vectors.collect();
         self.one_of(&vectors)
@@ -8727,12 +8848,22 @@ impl Generator {
             }
             (19, Type::Bool) => {
                 let id = self.below(COLLECTIONS.len());
+                let places = self.places(scope, Type::Collection(id));
+                if let (Collection::Set(member), [(_, place), ..]) = (COLLECTIONS[id], &places[..])
+                    && self.below(2) == 0
+                {
+                    return self.answer_of_set(member, place, &while_borrowed(scope), depth);
+                }
                 let from = self.whole(id, scope, depth);
                 match COLLECTIONS[id] {
                     Collection::Vec(_) => format!("{from}.is_empty()"),
                     Collection::Map(key, _) => {
                         let key = self.key(key, &while_borrowed(scope), depth);
                         format!("{from}.contains_key(&{key})")
+                    }
+                    Collection::Set(member) => {
+                        let member = self.key(member, &while_borrowed(scope), depth);
+                        format!("{from}.contains(&{member})")
                     }
                 }
             }
@@ -9844,6 +9975,7 @@ impl Generator {
                     }
                     Collection::Vec(_) => "vec![]".to_string(),
                     Collection::Map(..) => "HashMap::new()".to_string(),
+                    Collection::Set(_) => "HashSet::new()".to_string(),
                 };
                 match literals {
                     Literals::WithSuffix => format!("{{ let value: {suffix} = {literal}; value }}"),
@@ -9989,7 +10121,7 @@ fn main() -> Result<(), Error> {
     generator.structs.extend(HELD.map(|value| {
         let of_value = |collection: &Collection| match collection {
             Collection::Vec(element) => *element == value,
-            Collection::Map(..) => false,
+            Collection::Map(..) | Collection::Set(_) => false,
         };
         let items = COLLECTIONS.iter().position(of_value).unwrap_or(BYTES);
         vec![("value", value), ("items", Type::Collection(items))]
@@ -10104,7 +10236,7 @@ fn main() -> Result<(), Error> {
             reads.collect::<String>()
         )
     });
-    let imports = "use std::collections::HashMap;\n".to_string();
+    let imports = "use std::collections::{HashMap, HashSet};\n".to_string();
     let shared = imports
         + &tuples.collect::<String>()
         + &known.collect::<String>()
@@ -10127,7 +10259,7 @@ fn main() -> Result<(), Error> {
         is_item.then_some(name)
     });
     let names = names.collect::<Vec<_>>().join(", ");
-    let names = format!("use std::collections::HashMap;\nuse super::{{{names}}};\n");
+    let names = format!("use std::collections::{{HashMap, HashSet}};\nuse super::{{{names}}};\n");
     let room = BYTES_OF_PROGRAM.saturating_sub(shared.len() + names.len());
     let functions = generator.functions_within(room);
     let modules = functions

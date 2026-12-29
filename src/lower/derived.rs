@@ -143,7 +143,7 @@ impl Support<'_> {
                     RangeKind::Excluded => HelperName::DebugRanges,
                     RangeKind::Included => HelperName::DebugInclusiveRanges,
                 };
-                go::Derivation::Range(helper, Box::new(self.passed(derived, end)))
+                go::Derivation::Shown(helper, Box::new(self.passed(derived, end)))
             }
             (Type::Tuple(parts), _) => {
                 let functions = parts.borrowed();
@@ -177,6 +177,13 @@ impl Support<'_> {
                     go::Derivation::Map(key, value)
                 }
             },
+            (Type::HashSet(member), Derived::Debug) => {
+                let member = self.passed(derived, member);
+                go::Derivation::Shown(HelperName::DebugSets, Box::new(member))
+            }
+            (Type::HashSet(member), _) => {
+                go::Derivation::Map(ty(self.named, member), go::Type::Empty)
+            }
         };
         match &by {
             go::Derivation::Defined { .. }
@@ -195,7 +202,7 @@ impl Support<'_> {
             go::Derivation::Parts(whole) => {
                 self.helpers.insert(whole.helper(derived));
             }
-            go::Derivation::Range(helper, _) => {
+            go::Derivation::Shown(helper, _) => {
                 self.helpers.insert(*helper);
             }
         }
@@ -245,6 +252,7 @@ impl Support<'_> {
                 | Type::Slice(_)
                 | Type::Vec(_)
                 | Type::HashMap(..)
+                | Type::HashSet(_)
                 | Type::Option(_)
                 | Type::Result(..)
                 | Type::Box(_)
@@ -653,6 +661,10 @@ mod tests {
                 _ = b"),
             ("HashMap<String, Option<Vec<u8>>>", "var b map[string]Option[[]uint8] = cloneMaps[string](cloneOptions(slices.Clone[[]uint8]))(a)
                 _ = b"),
+            ("HashSet<u8>", "var b map[uint8]struct{} = maps.Clone(a)
+                _ = b"),
+            ("Vec<HashSet<U>>", "var b []map[U]struct{} = cloneSlices(maps.Clone[map[U]struct{}])(a)
+                _ = b"),
             ("Option<HashMap<u8, bool>>", "var b Option[map[uint8]bool] = cloneOptions(maps.Clone[map[uint8]bool])(a)
                 _ = b"),
             ("Option<&'static Vec<u8>>", "var b Option[[]uint8] = a
@@ -672,7 +684,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; use std::ops::Range; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} trait T {{}} fn f(a: {body}) {{ let b = a.clone(); }}"
+                "use std::collections::{{HashMap, HashSet}}; use std::ops::Range; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} trait T {{}} fn f(a: {body}) {{ let b = a.clone(); }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -780,6 +792,16 @@ mod tests {
                 _ = c",
             ),
             (
+                "HashSet<String>",
+                "var c bool = maps.Equal(a, b)
+                _ = c",
+            ),
+            (
+                "HashMap<u8, HashSet<u8>>",
+                "var c bool = equalMaps[uint8](maps.Equal[map[uint8]struct{}, map[uint8]struct{}])(a, b)
+                _ = c",
+            ),
+            (
                 "Option<&'static Vec<u8>>",
                 "var c bool = equalOptions(slices.Equal[[]uint8])(a, b)
                 _ = c",
@@ -802,7 +824,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; use std::ops::Range; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
+                "use std::collections::{{HashMap, HashSet}}; use std::ops::Range; #[derive(Clone, PartialEq)] struct S {{ v: Vec<u8> }} #[derive(Clone, PartialEq)] enum U {{ A, B }} fn f(a: {body}, b: {body}) {{ let c = a == b; }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
@@ -1128,6 +1150,15 @@ mod tests {
             ("Vec<char>", "debugSlices(debugChar)"),
             ("&'static [Vec<()>]", "debugSlices(debugSlices(debugUnit))"),
             ("HashMap<U, S>", "debugMaps(U.debug, S.debug)"),
+            ("HashSet<U>", "debugSets(U.debug)"),
+            (
+                "HashSet<Option<char>>",
+                "debugSets(debugOptions(debugChar))",
+            ),
+            (
+                "HashMap<u8, ()>",
+                "debugMaps(debugInteger[uint8], debugUnit)",
+            ),
             ("(char,)", "debugTuple1(debugChar)"),
             ("(bool, S)", "debugTuple2(debugBool, S.debug)"),
             ("T", "debugT"),

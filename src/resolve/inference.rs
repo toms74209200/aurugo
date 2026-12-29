@@ -1294,6 +1294,10 @@ impl<'a> Inference<'a> {
                 construct: "calculation with",
                 name: self.parameters[id.0].name.written().to_string(),
             },
+            (_, Value::HashSet(_)) => Reason::Meaning {
+                construct: "calculation with",
+                name: "HashSet".to_string(),
+            },
             _ => Reason::Types,
         };
         Err(Error { line, reason })
@@ -1887,6 +1891,13 @@ impl<'a> Inference<'a> {
                     let kind = Kind::EmptyMap;
                     return Ok(Expr { ty, kind });
                 }
+                (NamedItem::Library(library), "new" | "default", []) if library == "HashSet" => {
+                    let written = self.written((&item, &of.name), &of.arguments)?;
+                    let member = self.unknowns.hash_set(line, written.or(expected));
+                    let ty = Inferred::Value(Value::HashSet(member));
+                    let kind = Kind::EmptyMap;
+                    return Ok(Expr { ty, kind });
+                }
                 (NamedItem::Library(library), "new", []) if library == "String" => {
                     let ty = Inferred::Value(Value::String);
                     let kind = Kind::Text(String::new());
@@ -2263,6 +2274,7 @@ impl<'a> Inference<'a> {
                     | Value::Vec(_)
                     | Value::Slice(_)
                     | Value::HashMap(..)
+                    | Value::HashSet(_)
                     | Value::Unit
                     | Value::Tuple(_)
                     | Value::Function(..)
@@ -2466,6 +2478,7 @@ impl<'a> Inference<'a> {
                     Value::Vec(_) => "field of a Vec",
                     Value::Slice(_) => "field of a slice",
                     Value::HashMap(..) => "field of a HashMap",
+                    Value::HashSet(_) => "field of a HashSet",
                     Value::Unit => "field of a tuple",
                     Value::Function(..) => "field of a closure",
                     Value::Iterator(..) => "field of an iterator",

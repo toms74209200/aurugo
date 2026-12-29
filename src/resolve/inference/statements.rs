@@ -61,7 +61,14 @@ pub(super) fn discarded(value: OpenExpr) -> OpenStatement {
         }
         Kind::Taking {
             place,
-            taking: Taking::Library(Method::With(taking::With::Entry, key)),
+            taking: Taking::Library(Method::With(taking::With::Added, member)),
+        } => {
+            let change = Change::Library(Method::With(changing::With::AddMember, member));
+            Statement::Change { place, change }
+        }
+        Kind::Taking {
+            place,
+            taking: Taking::Library(Method::With(taking::With::Entry | taking::With::Member, key)),
         } => {
             let change = Change::Library(Method::With(changing::With::DeleteKey, key));
             Statement::Change { place, change }
@@ -729,6 +736,10 @@ impl<'a> Inference<'a> {
                 let (local, taken_apart) = variable(pattern, part(element))?;
                 let parts = Parts::Listed(Listed::Element(local));
                 return Ok((parts, taken_apart.into_iter().collect()));
+            }
+            (Value::HashSet(member), 0 | 1, pattern) => {
+                let (local, taken_apart) = variable(pattern, part(member))?;
+                return Ok((Parts::Member(local), taken_apart.into_iter().collect()));
             }
             (Value::HashMap(key, value), 0 | 1, pattern) => {
                 let entry = [key, value].map(part);
@@ -1796,11 +1807,12 @@ mod tests {
             "fn f(a: S) { let\nS = a; }",
             "fn f(a: Vec<S>) { for\nS in a {} }",
             "fn f(a: HashMap<S, u8>) { for (\nS, b) in a {} }",
+            "fn f(a: HashSet<S>) { for\nS in a {} }",
             "fn f(a: HashMap<u8, S>) { for (b,\nS) in a {} }",
         ];
         for function in cases {
             let source = format!(
-                "use std::collections::HashMap; #[derive(PartialEq, Eq, Hash)] struct S; {function}"
+                "use std::collections::{{HashMap, HashSet}}; #[derive(PartialEq, Eq, Hash)] struct S; {function}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let locals = &program.functions[0].locals;
@@ -1816,9 +1828,11 @@ mod tests {
             "fn f() { for\nS in 0..1 {} }",
             "fn f(a: Vec<u8>) { for\nS in a {} }",
             "fn f(a: HashMap<u8, u8>) { for (b,\nS) in a {} }",
+            "fn f(a: HashSet<u8>) { for\nS in a {} }",
         ];
         for function in cases {
-            let source = format!("use std::collections::HashMap; struct S; {function}");
+            let source =
+                format!("use std::collections::{{HashMap, HashSet}}; struct S; {function}");
             let line = 2;
             let reason = Reason::Types;
             assert_eq!(
@@ -2327,13 +2341,15 @@ mod tests {
             ),
             ("(b, _)", "m", vec![byte()]),
             ("(_, c)", "m", vec![Type::Bool]),
+            ("b", "h", vec![byte()]),
+            ("b", "&h", vec![reference(byte())]),
         ];
         for (variables, items, expected) in cases {
             let source = format!(
-                "fn f(v: Vec<u8>, s: &[u8], m: HashMap<u8, bool>) {{ for {variables} in {items} {{}} }}"
+                "fn f(v: Vec<u8>, s: &[u8], m: HashMap<u8, bool>, h: HashSet<u8>) {{ for {variables} in {items} {{}} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-            let locals = &program.functions[0].locals[3..];
+            let locals = &program.functions[0].locals[4..];
             let found: Vec<Type> = locals.iter().map(|local| local.ty.clone()).collect();
             assert_eq!(found, expected, "{variables} in {items}");
         }

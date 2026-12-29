@@ -12,6 +12,7 @@ mod go;
 mod integers;
 mod library;
 mod lower;
+mod maps;
 mod method;
 mod modules;
 mod names;

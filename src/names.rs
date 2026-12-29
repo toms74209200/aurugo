@@ -358,6 +358,8 @@ names_of_go!(
         RetainElements "retainElements",
         InsertValue "insertValue",
         RemoveKey "removeKey",
+        InsertMember "insertMember",
+        RemoveMember "removeMember",
         UnwrapOption "unwrapOption",
         UnwrapResult "unwrapResult",
         ExpectOption "expectOption",
@@ -400,6 +402,7 @@ names_of_go!(
         DebugResults "debugResults",
         DebugSlices "debugSlices",
         DebugMaps "debugMaps",
+        DebugSets "debugSets",
         DebugBoxes "debugBoxes",
         DebugRanges "debugRanges",
         DebugInclusiveRanges "debugInclusiveRanges",
@@ -639,6 +642,8 @@ impl HelperName {
             | HelperName::RetainElements
             | HelperName::InsertValue
             | HelperName::RemoveKey
+            | HelperName::InsertMember
+            | HelperName::RemoveMember
             | HelperName::UnwrapOption
             | HelperName::UnwrapResult
             | HelperName::ExpectOption
@@ -680,6 +685,7 @@ impl HelperName {
             | HelperName::DebugResults
             | HelperName::DebugSlices
             | HelperName::DebugMaps
+            | HelperName::DebugSets
             | HelperName::DebugBoxes
             | HelperName::DebugRanges
             | HelperName::DebugInclusiveRanges
@@ -788,6 +794,7 @@ impl HelperName {
             | HelperName::UnwrapErr
             | HelperName::ExpectErr => &[HelperName::DebugFormat],
             HelperName::DebugMaps => &[HelperName::DebugFormat, HelperName::InOrder],
+            HelperName::DebugSets => &[HelperName::DebugFormat, HelperName::KeysOf],
             HelperName::EqualMaps | HelperName::CloneMaps => &[HelperName::InOrder],
             HelperName::InOrder => &[HelperName::KeysOf],
             HelperName::KeysOf => &[HelperName::CompareKeys],
@@ -952,6 +959,8 @@ impl HelperName {
             | HelperName::RetainElements
             | HelperName::InsertValue
             | HelperName::RemoveKey
+            | HelperName::InsertMember
+            | HelperName::RemoveMember
             | HelperName::UnwrapOption
             | HelperName::ExpectOption
             | HelperName::UnwrapOptionOr

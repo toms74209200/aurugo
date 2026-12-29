@@ -159,12 +159,18 @@ impl Lowering<'_, '_> {
                     self.turns(enclosing, |lowering| match *parts {
                         Parts::Listed(listed) => lowering.listed(listed, body),
                         Parts::Entry { key, value } => lowering.each([key, value], body),
+                        Parts::Member(member) => {
+                            let ([member], body) = lowering.each([member], body);
+                            ([member, None], body)
+                        }
                     });
-                let items = match (parts, &key, &value) {
-                    (Parts::Listed(_), ..) | (Parts::Entry { .. }, None, None) => items,
-                    (Parts::Entry { .. }, Some(_), _) | (Parts::Entry { .. }, None, Some(_)) => {
-                        self.helped(HelperName::InOrder, None, vec![items])
-                    }
+                let shows_order = match parts {
+                    Parts::Listed(_) => false,
+                    Parts::Entry { .. } | Parts::Member(_) => key.is_some() || value.is_some(),
+                };
+                let items = match shows_order {
+                    true => self.helped(HelperName::InOrder, None, vec![items]),
+                    false => items,
                 };
                 let clause = go::Clause::Each { key, value, items };
                 let turns = go::Statement::For {
@@ -1552,6 +1558,31 @@ mod tests {
                 }",
             ),
             (
+                "for b in &s { a = *b; }",
+                "for b := range inOrder(s) {
+                a = b
+                }",
+            ),
+            (
+                "for mut b in s { b = 1; }",
+                "for b := range inOrder(s) {
+                _ = b
+                b = 1
+                }",
+            ),
+            (
+                "for (b, _) in p { a = b; }",
+                "for value := range inOrder(p) {
+                var b uint8 = value.Field0
+                a = b
+                }",
+            ),
+            (
+                "for _ in &s {}",
+                "for range s {
+                }",
+            ),
+            (
                 "for (_, _) in &m {}",
                 "for range m {
                 }",
@@ -1609,7 +1640,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, Vec<u8>>, mut a: u8, t: Vec<(u8, u8)>) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(v: Vec<u8>, m: HashMap<u8, Vec<u8>>, s: HashSet<u8>, p: HashSet<(u8, u8)>, mut a: u8, t: Vec<(u8, u8)>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

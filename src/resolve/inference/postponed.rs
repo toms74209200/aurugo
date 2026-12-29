@@ -331,6 +331,7 @@ impl Inference<'_> {
             }
             Value::Slice(_) => "[_]",
             Value::HashMap(..)
+            | Value::HashSet(_)
             | Value::Object(_)
             | Value::Function(..)
             | Value::Iterator(..)
@@ -577,6 +578,8 @@ mod tests {
             ("b << 1", "1.5", Reason::Types),
             ("n << b", "true", Reason::Types),
             ("b >> 1", "p", refused("calculation with", "T")),
+            ("b | b", "&h", refused("calculation with", "HashSet")),
+            ("&h - b", "&h", refused("calculation with", "HashSet")),
             ("b < b", "true", refused("ordering of", "bool")),
             ("(1, b) < (1, b)", "true", refused("ordering of", "bool")),
             ("((b,),) >= ((b,),)", "p", refused("ordering of", "T")),
@@ -605,7 +608,7 @@ mod tests {
         ];
         for (value, later, reason) in cases {
             let source = format!(
-                "fn f<T>(n: u8, s: &str, t: String, p: T) {{ let mut a = None; match a {{ Some(b) => {{ let c =\n{value}; }}, None => {{}} }}\na = Some({later}); }}"
+                "fn f<T>(n: u8, s: &str, t: String, p: T, h: std::collections::HashSet<u8>) {{ let mut a = None; match a {{ Some(b) => {{ let c =\n{value}; }}, None => {{}} }}\na = Some({later}); }}"
             );
             assert_eq!(
                 resolve(&parse(0, &source).unwrap().items.into()),

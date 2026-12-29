@@ -2,7 +2,7 @@ mod calls;
 #[path = "sample.rs"]
 mod sample;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, set_hook};
 
 trait Show {
@@ -134,6 +134,16 @@ impl<K: Show + Ord, V: Show> Show for HashMap<K, V> {
         let entries = entries.into_iter();
         let entries = entries.map(|(key, value)| format!("{}:{}", key.show(), value.show()));
         format!("map[{}]", entries.collect::<Vec<_>>().join(" "))
+    }
+}
+
+impl<T: Show + Ord> Show for HashSet<T> {
+    fn show(&self) -> String {
+        let mut members: Vec<&T> = self.iter().collect();
+        members.sort();
+        let members = members.into_iter();
+        let members = members.map(|member| format!("{}:{}", member.show(), ().show()));
+        format!("map[{}]", members.collect::<Vec<_>>().join(" "))
     }
 }
 

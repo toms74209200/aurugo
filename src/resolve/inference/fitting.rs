@@ -108,6 +108,7 @@ impl Inference<'_> {
             | (Inferred::Value(Value::Box(found)), Type::Box(ty))
             | (Inferred::Value(Value::Option(found)), Type::Option(ty))
             | (Inferred::Value(Value::Vec(found)), Type::Vec(ty))
+            | (Inferred::Value(Value::HashSet(found)), Type::HashSet(ty))
             | (Inferred::Value(Value::Slice(found)), Type::Slice(ty)) => slot(found, ty),
             (Inferred::Value(Value::Range(found, end)), Type::Range(kind, ty))
                 if found == *kind =>
@@ -177,7 +178,10 @@ impl Inference<'_> {
                 Copy,
             )
             | (Inferred::Value(Value::Range(..)), Ord | PartialOrd)
-            | (Inferred::Value(Value::HashMap(..)), Copy | Hash | Ord | PartialOrd)
+            | (
+                Inferred::Value(Value::HashMap(..) | Value::HashSet(_)),
+                Copy | Hash | Ord | PartialOrd,
+            )
             | (Inferred::Value(Value::ExitCode), Eq | Hash | Ord | PartialOrd)
             | (Inferred::Value(Value::ParseError(_)), Copy | Hash | Ord | PartialOrd)
             | (Inferred::Value(Value::IntErrorKind), Ord | PartialOrd)

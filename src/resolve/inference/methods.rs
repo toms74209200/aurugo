@@ -2,11 +2,12 @@ use std::cmp::Reverse;
 
 use crate::at_least_one::AtLeastOne;
 use crate::chars::{self, Case, CharOrByte};
-use crate::collections::{self, Changing, Reading, changing, reading, taking};
+use crate::collections::{Changing, changing};
 use crate::error::{Error, Reason};
 use crate::floats;
 use crate::integers;
 use crate::library::KIND;
+use crate::maps;
 use crate::parsed::ParseError;
 use crate::primitive::{Arithmetic, Derived, Float, Integer, Presentation};
 use crate::program::{
@@ -355,10 +356,14 @@ impl<'a> Inference<'a> {
             (Value::String | Value::Str, "get", [sought]) => {
                 return self.found_at(line, (receiver, Searched::Text), sought);
             }
-            (Value::Vec(_) | Value::HashMap(..) | Value::String, "clear", []) => {
+            (
+                Value::Vec(_) | Value::HashMap(..) | Value::HashSet(_) | Value::String,
+                "clear",
+                [],
+            ) => {
                 let ty = receiver.ty;
                 let kind = match value {
-                    Value::HashMap(..) => Kind::EmptyMap,
+                    Value::HashMap(..) | Value::HashSet(_) => Kind::EmptyMap,
                     Value::String => Kind::Text(String::new()),
                     _ => Kind::List(Vec::new()),
                 };
@@ -383,52 +388,13 @@ impl<'a> Inference<'a> {
                 let change = Change::Library(method);
                 return Ok(Statement::Change { place, change }.into());
             }
-            (Value::HashMap(key, value), "insert", [new_key, new_value]) => {
-                let place = changed(self, receiver)?;
-                let entry = [
-                    Box::new(self.typed(new_key, open(key))?),
-                    Box::new(self.typed(new_value, open(value))?),
-                ];
-                let method = collections::Taking::WithTwo(taking::WithTwo::Replaced, entry);
-                let taking = Taking::Library(method);
-                let kind = Kind::Taking { place, taking };
-                (Returned::OptionOf(open(value)), kind)
+            (Value::HashMap(key, value), _, _) => {
+                let receiver = (receiver, maps::Receiver::MapTo(value), key);
+                return self.method_of_map(&method.name, receiver, arguments);
             }
-            (Value::HashMap(key, value), "remove", [removed]) => {
-                let place = changed(self, receiver)?;
-                let removed = Box::new(self.key(removed, key)?);
-                let method = collections::Taking::With(taking::With::Entry, removed);
-                let taking = Taking::Library(method);
-                let kind = Kind::Taking { place, taking };
-                (Returned::OptionOf(open(value)), kind)
-            }
-            (Value::HashMap(..), "len", []) => {
-                let receiver = Box::new(receiver);
-                let method = Reading::Alone(reading::Alone::Len);
-                let kind = Kind::Read { receiver, method };
-                (Returned::Value(Value::USIZE), kind)
-            }
-            (Value::HashMap(..), "is_empty", []) => {
-                let receiver = Box::new(receiver);
-                let method = Reading::Alone(reading::Alone::IsEmpty);
-                let kind = Kind::Read { receiver, method };
-                (Returned::Value(Value::Bool), kind)
-            }
-            (Value::HashMap(key, value), "get", [sought]) => {
-                let sought = Box::new(self.key(sought, key)?);
-                let kind = Kind::Read {
-                    receiver: Box::new(receiver),
-                    method: Reading::With(reading::With::Value, sought),
-                };
-                (Returned::OptionOf(Inferred::Reference(value)), kind)
-            }
-            (Value::HashMap(key, _), "contains_key", [sought]) => {
-                let sought = Box::new(self.key(sought, key)?);
-                let kind = Kind::Read {
-                    receiver: Box::new(receiver),
-                    method: Reading::With(reading::With::HasKey, sought),
-                };
-                (Returned::Value(Value::Bool), kind)
+            (Value::HashSet(member), _, _) => {
+                let receiver = (receiver, maps::Receiver::Set, member);
+                return self.method_of_map(&method.name, receiver, arguments);
             }
             (Value::Vec(element) | Value::Slice(element), "iter" | "into_iter", [])
                 if !self.is_mutable(receiver.ty) =>
@@ -451,7 +417,6 @@ impl<'a> Inference<'a> {
                 let receiver = (receiver, vectors::Receiver::Slice, element);
                 return self.method_of_vector(&method.name, receiver, arguments);
             }
-            (Value::HashMap(..), _, _) => return Err(unsupported("method of a HashMap")),
             (Value::Defined(id, _), _, _) => {
                 let construct = match self.items.declarations[id.0].inside {
                     Inside::Struct(_) => "method of a struct",
@@ -908,6 +873,22 @@ mod tests {
             ("m.insert(\"a\".to_string(), k.clone())", "Option<String>"),
             ("m.remove(\"a\")", "Option<String>"),
             ("m.clone()", "HashMap<String, String>"),
+            ("h.len()", "usize"),
+            ("h.is_empty()", "bool"),
+            ("h.contains(\"a\")", "bool"),
+            ("h.contains(&k)", "bool"),
+            ("h.contains(k)", "bool"),
+            ("h.insert(\"a\".to_string())", "bool"),
+            ("h.remove(\"a\")", "bool"),
+            ("h.remove(k)", "bool"),
+            ("h.clone()", "HashSet<String>"),
+            ("HashSet::new()", "HashSet<String>"),
+            ("HashSet::default()", "HashSet<String>"),
+            ("HashSet::<String>::new()", "HashSet<String>"),
+            (
+                "{ let a: HashSet<String> = Default::default(); a }",
+                "HashSet<String>",
+            ),
             ("k.clone()", "String"),
             ("1u8.clone()", "u8"),
             ("1.to_string()", "String"),
@@ -919,8 +900,8 @@ mod tests {
         for (value, ty) in cases {
             for (written, is_resolved) in [(ty, true), ("Option<Vec<bool>>", false)] {
                 let source = format!(
-                    "use std::collections::HashMap;
-                    fn f(v: Vec<String>, s: &[String], m: HashMap<String, String>, k: &String) -> {written} {{ {value} }}"
+                    "use std::collections::{{HashMap, HashSet}};
+                    fn f(v: Vec<String>, s: &[String], m: HashMap<String, String>, h: HashSet<String>, k: &String) -> {written} {{ {value} }}"
                 );
                 let program = resolve(&parse(0, &source).unwrap().items.into());
                 assert_eq!(
@@ -1740,11 +1721,16 @@ mod tests {
             "m.get(\n1);",
             "m.remove(\n&true);",
             "m.contains_key(\nv);",
+            "h.contains(\n&true);",
+            "h.contains(\n1);",
+            "h.insert(\ntrue);",
+            "h.insert(\n&1);",
+            "h.remove(\n1);",
             "{ let mut a = HashMap::new(); a.get(\n&true); a.insert(1u8, 1u8); }",
         ];
         for body in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, t: String) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(v: Vec<u8>, m: HashMap<u8, u8>, h: HashSet<u8>, t: String) {{ {body} }}"
             );
             let reason = Reason::Types;
             let expected = Err(Error { line: 2, reason });
@@ -1765,6 +1751,9 @@ mod tests {
             ("m.clone().insert(1, 1);", "insert"),
             ("m.clone().remove(&1);", "remove"),
             ("m.clone().clear();", "clear"),
+            ("h.clone().insert(1);", "insert"),
+            ("h.clone().remove(&1);", "remove"),
+            ("h.clone().clear();", "clear"),
             ("t.clone().push_str(\"a\");", "push_str"),
             ("t.clone().push('a');", "push"),
             ("t.clone().clear();", "clear"),
@@ -1773,7 +1762,7 @@ mod tests {
         ];
         for (body, name) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(v: Vec<u8>, m: HashMap<u8, u8>, t: String, r: &String) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}}; fn f(v: Vec<u8>, m: HashMap<u8, u8>, h: HashSet<u8>, t: String, r: &String) {{ {body} }}"
             );
             let construct = "target of the method";
             let name = name.to_string();
