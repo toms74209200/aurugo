@@ -15,7 +15,7 @@ use crate::program::{
 use crate::resolve::at_end::Asks;
 use crate::resolve::constants::values::Initializer;
 use crate::resolve::constants::{DeclaredConstant, Initialized};
-use crate::resolve::flow::Point;
+use crate::resolve::flow::{Left, Point};
 use crate::resolve::from_end::{FromEnd, Order};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
@@ -122,13 +122,13 @@ pub(super) enum End<V> {
     Value(V),
     #[default]
     Unit,
-    Never,
+    Never(Left),
 }
 
 pub(super) struct Enclosing {
     label: Option<String>,
     expected: Option<Inferred>,
-    end: End<Inferred>,
+    end: Option<End<Inferred>>,
     pub(super) again: Point,
     pub(super) after: Point,
     pub(super) used_before: usize,
@@ -154,9 +154,9 @@ impl Evaluated {
                 statements: vec![Statement::Control(control)],
                 end: End::Unit,
             },
-            End::Never => Evaluated {
+            End::Never(left) => Evaluated {
                 statements: vec![Statement::Leaving(control)],
-                end: End::Never,
+                end: End::Never(left),
             },
         }
     }
@@ -172,7 +172,7 @@ impl Evaluated {
             return self;
         }
         let end = match self.end {
-            End::Never => End::Never,
+            End::Never(left) => End::Never(left),
             End::Value(_) | End::Unit => End::Unit,
         };
         Evaluated {
@@ -185,7 +185,7 @@ impl Evaluated {
         let (value, end) = match self.end {
             End::Value(value) => (Some(discarded(value)), End::Unit),
             End::Unit => (None, End::Unit),
-            End::Never => (None, End::Never),
+            End::Never(left) => (None, End::Never(left)),
         };
         Evaluated {
             statements: self.statements.into_iter().chain(value).collect(),
@@ -193,15 +193,15 @@ impl Evaluated {
         }
     }
 
-    fn leaving(self, leave: impl FnOnce(Option<OpenExpr>) -> OpenStatement) -> Self {
+    fn leaving(self, leave: impl FnOnce(Option<OpenExpr>) -> OpenStatement, left: Left) -> Self {
         let last = match self.end {
             End::Value(value) => Some(leave(Some(value))),
             End::Unit => Some(leave(None)),
-            End::Never => None,
+            End::Never(_) => None,
         };
         Evaluated {
             statements: self.statements.into_iter().chain(last).collect(),
-            end: End::Never,
+            end: End::Never(left),
         }
     }
 
@@ -218,7 +218,7 @@ impl Evaluated {
                 Some(Statement::Change { place, .. } | Statement::Calculate { place, .. }),
                 End::Unit,
             ) => Some(place),
-            (_, End::Value(_) | End::Unit | End::Never) => None,
+            (_, End::Value(_) | End::Unit | End::Never(_)) => None,
         }
     }
 
@@ -226,7 +226,7 @@ impl Evaluated {
         match &self.end {
             End::Value(value) => End::Value(value.ty),
             End::Unit => End::Unit,
-            End::Never => End::Never,
+            End::Never(left) => End::Never(*left),
         }
     }
 }
@@ -244,7 +244,7 @@ impl From<Evaluated> for Block<Inferred, Unknown> {
     fn from(evaluated: Evaluated) -> Self {
         let value = match evaluated.end {
             End::Value(value) => Some(Box::new(value)),
-            End::Unit | End::Never => None,
+            End::Unit | End::Never(_) => None,
         };
         Block {
             statements: evaluated.statements,
@@ -405,7 +405,7 @@ impl<'a> Inference<'a> {
         mut before: Evaluated,
         next: impl FnOnce(&mut Self) -> Result<Evaluated, Error>,
     ) -> Result<Evaluated, Error> {
-        if let End::Never = before.end {
+        if let End::Never(_) = before.end {
             let reads = std::mem::take(&mut self.reads);
             next(self)?;
             self.reads = reads;
@@ -526,7 +526,7 @@ impl<'a> Inference<'a> {
                 self.coerce(line, second, ty)?;
                 Ok(End::Value(ty))
             }
-            (End::Never, end) | (end, End::Never) => Ok(end),
+            (End::Never(_), end) | (end, End::Never(_)) => Ok(end),
             (End::Unit, End::Unit) => Ok(End::Unit),
             (End::Value(ty), End::Unit) | (End::Unit, End::Value(ty)) => {
                 self.coerce(line, ty, Inferred::UNIT)?;
@@ -554,7 +554,7 @@ impl<'a> Inference<'a> {
                 kind: Kind::Done(found.in_block().statements),
             }
             .into(),
-            End::Value(_) | End::Never => found,
+            End::Value(_) | End::Never(_) => found,
         };
         if let End::Value(value) = &found.end {
             self.leaving(line, value)?;
@@ -586,12 +586,12 @@ impl<'a> Inference<'a> {
         };
         let (form, taken_apart) = match form {
             syntax::LoopForm::Endless => {
-                self.loops.push(enclosing(End::Never));
+                self.loops.push(enclosing(None));
                 self.flow.goes_to(again);
                 (LoopForm::Endless, Vec::new())
             }
             syntax::LoopForm::While(conditions) => {
-                self.loops.push(enclosing(End::Unit));
+                self.loops.push(enclosing(Some(End::Unit)));
                 self.flow.goes_to(again);
                 let Tested { conditions, bound } = self.conditions(conditions, after)?;
                 let form = match conditions {
@@ -608,7 +608,7 @@ impl<'a> Inference<'a> {
                     end,
                 } = counted;
                 let (_, [first, last]) = self.counted((start, limit, end))?;
-                self.loops.push(enclosing(End::Unit));
+                self.loops.push(enclosing(Some(End::Unit)));
                 self.flow.goes_to(again);
                 self.flow.may_go_to(after);
                 let pattern = self.pattern(pattern, Matched::new(first.ty), outside)?;
@@ -624,7 +624,7 @@ impl<'a> Inference<'a> {
             }
             syntax::LoopForm::For { pattern, over } => {
                 let items = self.source(over)?;
-                self.loops.push(enclosing(End::Unit));
+                self.loops.push(enclosing(Some(End::Unit)));
                 self.flow.goes_to(again);
                 self.flow.may_go_to(after);
                 self.over(over.line, items, pattern)?
@@ -632,14 +632,14 @@ impl<'a> Inference<'a> {
         };
         let line = body.value.as_ref().map_or(line, |value| value.line);
         let body = self.block(body, None)?;
-        self.flow.may_go_to(again);
+        let left = self.flow.leaves_to(again);
         self.flow.goes_on_at(after);
         self.joined(line, body.ty(), End::Unit)?;
         if let LoopForm::Values { iterator, .. } = &form {
             self.uses.push(iterator.ty);
         }
         self.visible.truncate(outside);
-        let end = self.loops[depth].end;
+        let end = self.loops[depth].end.unwrap_or(End::Never(left));
         self.loops.truncate(depth);
         let body = body.without_value().statements;
         let body = taken_apart.into_iter().chain(body).collect();
@@ -1119,10 +1119,10 @@ impl<'a> Inference<'a> {
                 (LibraryFunction::Exit, [status]) => {
                     let i32 = Value::Integer(Integer::I32);
                     let status = self.typed(status, Inferred::Value(i32))?;
-                    self.flow.stops();
+                    let left = self.flow.stops();
                     Ok(Evaluated {
                         statements: vec![Statement::Exit(status)],
-                        end: End::Never,
+                        end: End::Never(left),
                     })
                 }
                 (LibraryFunction::Arguments | LibraryFunction::Exit, _) => {
@@ -1229,8 +1229,8 @@ impl<'a> Inference<'a> {
                     None => Evaluated::default(),
                 };
                 let returned = self.returned(line, returned)?;
-                self.flow.returns();
-                Ok(returned.leaving(Statement::Return))
+                let left = self.flow.returns();
+                Ok(returned.leaving(Statement::Return, left))
             }
             syntax::Kind::Assign { place, value } if let syntax::Kind::Tuple(_) = place.kind => {
                 let ((target, _), value) = self.evaluated_before(
@@ -1325,18 +1325,21 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Break { label, value } => {
                 let target = self.target(line, "break", label.as_ref())?;
-                let left = match value {
+                let broken = match value {
                     Some(value) => self.evaluated(value, self.loops[target.0].expected)?,
                     None => Evaluated::default(),
                 };
                 let line = value.as_ref().map_or(line, |value| value.line);
-                if let End::Value(value) = &left.end {
+                if let End::Value(value) = &broken.end {
                     self.leaving(line, value)?;
                 }
-                let end = self.loops[target.0].end;
-                self.loops[target.0].end = self.joined(line, end, left.ty())?;
-                self.flow.leaves_to(self.loops[target.0].after);
-                Ok(left.leaving(|value| Statement::Break { target, value }))
+                let end = match self.loops[target.0].end {
+                    Some(end) => self.joined(line, end, broken.ty())?,
+                    None => broken.ty(),
+                };
+                self.loops[target.0].end = Some(end);
+                let left = self.flow.leaves_to(self.loops[target.0].after);
+                Ok(broken.leaving(|value| Statement::Break { target, value }, left))
             }
             syntax::Kind::Macro(syntax::Macro::Print {
                 stream,
@@ -1354,18 +1357,18 @@ impl<'a> Inference<'a> {
             }
             syntax::Kind::Macro(syntax::Macro::Panic(message)) => {
                 let message = self.message(message)?;
-                self.flow.stops();
+                let left = self.flow.stops();
                 Ok(Evaluated {
                     statements: vec![Statement::Panic(message)],
-                    end: End::Never,
+                    end: End::Never(left),
                 })
             }
             syntax::Kind::Continue { label } => {
                 let target = self.target(line, "continue", label.as_ref())?;
-                self.flow.leaves_to(self.loops[target.0].again);
+                let left = self.flow.leaves_to(self.loops[target.0].again);
                 Ok(Evaluated {
                     statements: vec![Statement::Continue(target)],
-                    end: End::Never,
+                    end: End::Never(left),
                 })
             }
             _ => Ok(Evaluated {

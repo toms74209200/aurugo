@@ -21,6 +21,9 @@ pub(crate) enum Event {
     NewValue { of: LocalId },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Left(());
+
 #[derive(Default)]
 struct Reached {
     before: Vec<Point>,
@@ -73,17 +76,18 @@ impl Flow {
         self.goes_on_at(point);
     }
 
-    pub(crate) fn leaves_to(&mut self, point: Point) {
+    pub(crate) fn leaves_to(&mut self, point: Point) -> Left {
         self.may_go_to(point);
-        self.stops();
+        self.stops()
     }
 
-    pub(crate) fn stops(&mut self) {
+    pub(crate) fn stops(&mut self) -> Left {
         self.now = self.point();
+        Left(())
     }
 
-    pub(crate) fn returns(&mut self) {
-        self.leaves_to(self.end);
+    pub(crate) fn returns(&mut self) -> Left {
+        self.leaves_to(self.end)
     }
 
     pub(crate) fn may_return(&mut self) {

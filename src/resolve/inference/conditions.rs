@@ -95,14 +95,14 @@ impl Inference<'_> {
         };
         let Some(conditions) = conditions else {
             return Ok(match then.end {
-                End::Never => Evaluated::of(Control::Block(then.into()), end),
+                End::Never(_) => Evaluated::of(Control::Block(then.into()), end),
                 End::Unit | End::Value(_) => then,
             });
         };
         self.reads.extend(read_otherwise);
         let is_chain = !conditions.more.is_empty();
         let conditions = Box::new(conditions);
-        if let (true, End::Never) = (is_chain, &then.end) {
+        if let (true, End::Never(_)) = (is_chain, &then.end) {
             let left = Statement::Control(Control::If {
                 conditions,
                 then: then.into(),
@@ -133,7 +133,7 @@ impl Inference<'_> {
         let otherwise = self.block(otherwise, None)?;
         self.flow.goes_on_at(after);
         let read_otherwise = std::mem::replace(&mut self.reads, reads);
-        let End::Never = otherwise.end else {
+        let End::Never(_) = otherwise.end else {
             let line = pattern.line;
             let reason = Reason::Types;
             return Err(Error { line, reason });

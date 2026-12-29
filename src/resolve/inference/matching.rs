@@ -547,7 +547,7 @@ impl Inference<'_> {
         let [first, more @ ..] = arms else {
             return Ok(Evaluated {
                 statements: vec![discarded(subject), Statement::Impossible],
-                end: End::Never,
+                end: End::Never(self.flow.stops()),
             });
         };
         let after = self.flow.point();

@@ -2591,7 +2591,7 @@ impl<'a> Inference<'a> {
                     kind: Kind::Done(evaluated.statements),
                 })
             }
-            End::Never => {
+            End::Never(_) => {
                 let construct = "value of type";
                 let name = "!".to_string();
                 let reason = Reason::Meaning { construct, name };
