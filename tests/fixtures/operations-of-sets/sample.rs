@@ -307,7 +307,10 @@ pub fn operands() {
     let near = graph.edges.get(&1).unwrap().union(&graph.edges[&2]);
     println!("{}", near.count());
     println!("{}", graph.edges.entry(7).or_default().union(&a).count());
-    graph.edges.entry(7).or_default().insert(200);
+    let edges = &mut graph.edges;
+    println!("{}", a.union(edges.entry(8).or_default()).count());
+    println!("{}", a.is_subset(edges.get_mut(&1).unwrap()));
+    edges.entry(7).or_default().insert(200);
     println!("{}", (&*graph.edges.entry(7).or_default() - &a).len());
     let mut s = set(vec![1]);
     let counts = (

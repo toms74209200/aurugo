@@ -867,6 +867,11 @@ mod tests {
             ("let c: bool = s.is_subset(r);", true),
             ("let c: bool = r.is_superset(&s);", true),
             ("let c: bool = r.is_disjoint(m);", true),
+            (
+                "let c: usize = s.union(w.entry(1).or_default()).count();",
+                true,
+            ),
+            ("let c: bool = s.is_subset(w.get_mut(&1).unwrap());", true),
             ("let c: Vec<u8> = s.union(r).collect();", false),
             ("s.union(s);", false),
             ("s.union(&t);", false),
@@ -889,8 +894,8 @@ mod tests {
         ];
         for (body, is_valid) in cases {
             let source = format!(
-                "use std::collections::HashSet;
-                fn f(s: HashSet<u8>, r: &HashSet<u8>, m: &mut HashSet<u8>, b: &Box<HashSet<u8>>, t: HashSet<&str>) {{ {body} }}"
+                "use std::collections::{{HashMap, HashSet}};
+                fn f(s: HashSet<u8>, r: &HashSet<u8>, m: &mut HashSet<u8>, b: &Box<HashSet<u8>>, t: HashSet<&str>, mut w: HashMap<u8, HashSet<u8>>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program.is_ok(), is_valid, "{body}: {program:?}");
