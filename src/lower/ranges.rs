@@ -69,7 +69,10 @@ impl Lowering<'_, '_> {
         let range = named.map(|(name, end)| read(self, (name, end, can_stay(end))));
         let value = read(self, ("value", value, is_place(value)));
         let kept = |lowering: &mut Self, (name, ty, lifted, read_at): (_, _, Lifted, _)| {
-            if !lowering.changes.reach(read_at, &lifted.value) {
+            if !lowering
+                .changes
+                .reach(&lowering.scope, read_at, &lifted.value)
+            {
                 return lifted;
             }
             let (name, before) = lowering.stored(name, ty, lifted);

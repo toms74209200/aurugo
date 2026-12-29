@@ -1066,12 +1066,20 @@ struct Introduced {
     base: String,
     numbered_before: Option<usize>,
     content: Content,
+    reached_by: ReachedBy,
 }
 
 #[derive(PartialEq)]
 enum Content {
     MayChange,
     Stays,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ReachedBy {
+    OnlyTheName,
+    WhatTookItFromTheName,
+    OtherNames,
 }
 
 pub(crate) struct Outside(usize);
@@ -1101,6 +1109,7 @@ impl Scope {
             base,
             numbered_before,
             content: Content::MayChange,
+            reached_by: ReachedBy::OtherNames,
         });
         LocalName(name)
     }
@@ -1137,6 +1146,19 @@ impl Scope {
         let mut introduced = self.introduced.iter();
         let introduced = introduced.find(|introduced| introduced.name == name.0);
         introduced.is_none_or(|introduced| introduced.content == Content::MayChange)
+    }
+
+    pub(crate) fn reached(&mut self, name: &LocalName, by: ReachedBy) {
+        let introduced = self.introduced.iter_mut();
+        for introduced in introduced.filter(|introduced| introduced.name == name.0) {
+            introduced.reached_by = by;
+        }
+    }
+
+    pub(crate) fn reached_by(&self, name: &LocalName) -> ReachedBy {
+        let mut introduced = self.introduced.iter();
+        let introduced = introduced.find(|introduced| introduced.name == name.0);
+        introduced.map_or(ReachedBy::OtherNames, |introduced| introduced.reached_by)
     }
 
     pub(crate) fn leave(&mut self, outside: Outside) {
@@ -1298,6 +1320,28 @@ mod tests {
         let next = scope.introduce("x");
         assert_eq!(next, ended);
         assert!(scope.may_change(&next));
+    }
+
+    #[test]
+    fn when_reached_by_with_names_then_returns_what_is_said_of_each_until_its_scope_ends() {
+        let mut scope = Scope::default();
+        let [known, other] = ["x", "y"].map(|name| scope.introduce(name));
+        scope.reached(&known, ReachedBy::OnlyTheName);
+        let outside = scope.enter();
+        let ended = scope.introduce("z");
+        scope.reached(&ended, ReachedBy::WhatTookItFromTheName);
+        let found = [&known, &other, &ended].map(|name| scope.reached_by(name));
+        let expected = [
+            ReachedBy::OnlyTheName,
+            ReachedBy::OtherNames,
+            ReachedBy::WhatTookItFromTheName,
+        ];
+        assert_eq!(found, expected);
+        scope.leave(outside);
+        assert_eq!(scope.reached_by(&ended), ReachedBy::OtherNames);
+        let next = scope.introduce("z");
+        assert_eq!(next, ended);
+        assert_eq!(scope.reached_by(&next), ReachedBy::OtherNames);
     }
 
     #[test]

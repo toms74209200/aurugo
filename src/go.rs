@@ -6025,7 +6025,7 @@ impl Expr {
         self.any(&Expr::is_call)
     }
 
-    fn is_call(&self) -> bool {
+    pub(crate) fn is_call(&self) -> bool {
         match self {
             Expr::Call { callee, .. } => callee.is_function(),
             Expr::Formatted(_) => true,
@@ -6287,7 +6287,7 @@ impl Expr {
         })
     }
 
-    fn reads_behind_a_pointer(&self) -> bool {
+    pub(crate) fn reads_behind_a_pointer(&self) -> bool {
         match self {
             Expr::Pointee(_) | Expr::Unboxed(_) | Expr::Index { .. } | Expr::Rest { .. } => true,
             Expr::Call { callee, .. } => callee.reading() == Reading::BehindPointer,
@@ -6361,6 +6361,11 @@ impl Expr {
     pub(crate) fn any(&self, holds: &impl Fn(&Expr) -> bool) -> bool {
         let mut parts = self.parts().into_iter();
         parts.any(|part| part.any(holds)) || holds(self)
+    }
+
+    pub(crate) fn any_outside_calls(&self, holds: &impl Fn(&Expr) -> bool) -> bool {
+        let mut parts = self.parts().into_iter();
+        !self.is_call() && (parts.any(|part| part.any_outside_calls(holds)) || holds(self))
     }
 
     pub(crate) fn locals(&self) -> Vec<&LocalName> {

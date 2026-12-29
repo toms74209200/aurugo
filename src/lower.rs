@@ -20,12 +20,16 @@ mod tuples;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::identity;
+use std::iter::successors;
+use std::rc::Rc;
 
 use crate::go;
 use crate::library::{
     Back, Constructor, END, LastBy, Length, LibraryType, START, Shared, TupleSize,
 };
-use crate::lower::changes::{Changes, Moment};
+use crate::lower::changes::{
+    Changes, Moment, can_be_changed_by_a_call, parameter_reached_by, reached_by,
+};
 use crate::lower::conditions::form_of_matches;
 use crate::lower::derived::Support;
 use crate::lower::generics::Applied;
@@ -595,7 +599,10 @@ fn function(support: &mut Support<'_>, source: &Function) -> go::Function {
         labels: Scope::default(),
     };
     for (local, name) in names {
-        lowering.named(local, name);
+        lowering.named(local, name.clone());
+        let definitions = lowering.support.named.definitions;
+        let by = parameter_reached_by(definitions, &source.locals[local.0].ty);
+        lowering.scope.reached(&name, by);
     }
     let body = lowering.whole_body(&source.body, result.as_ref());
     go::Function {
@@ -934,6 +941,9 @@ impl Lowering<'_, '_> {
         if self.locals[local.0].changed_by == ChangedBy::Nothing {
             self.scope.never_changes(&name);
         }
+        let definitions = self.support.named.definitions;
+        let by = reached_by(definitions, &self.locals[local.0].ty);
+        self.scope.reached(&name, by);
         self.names.insert(local, name);
     }
 
@@ -997,12 +1007,53 @@ impl Lowering<'_, '_> {
     }
 
     fn kept(&mut self, ty: &Type, lifted: Lifted, read_at: Moment) -> Lifted {
-        if !self.changes.reach(read_at, &lifted.value) {
+        if !self.changes.reach(&self.scope, read_at, &lifted.value) {
             return lifted;
         }
         let (name, before) = self.stored(name_of_value(ty), ty, lifted);
         let value = go::Expr::Local(name);
         Lifted { before, value }
+    }
+
+    fn may_change_while_lent(&self, place: &Expr<Type>, value: &go::Expr) -> Option<go::Expr> {
+        let mut parts = successors(Some(place), |part| part.reached().through());
+        let reference =
+            parts.find(|part| matches!(part.ty, Type::Reference(_) | Type::MutableReference(_)))?;
+        match reference.kind {
+            Kind::Local(local) => self.names.get(&local).cloned().map(go::Expr::Local),
+            _ => Some(value.clone()),
+        }
+    }
+
+    fn read_before(
+        &mut self,
+        source: &Expr<Type>,
+        lifted: Lifted,
+        read_at: Moment,
+        later: Form,
+    ) -> Lifted {
+        let changing = match &source.kind {
+            Kind::Borrow(place) => self.may_change_while_lent(place, &lifted.value),
+            _ => Some(lifted.value.clone()),
+        };
+        let Some(changing) = changing else {
+            return lifted;
+        };
+        let (changes, scope) = (&self.changes, &self.scope);
+        match later {
+            Form::ExpressionAfterStatements | Form::Statements
+                if changes.reach(scope, read_at, &changing) =>
+            {
+                let (name, before) = self.stored(name_of_value(&source.ty), &source.ty, lifted);
+                let value = go::Expr::Local(name);
+                Lifted { before, value }
+            }
+            Form::Expression if changes.reach_outside_calls(scope, read_at, &changing) => Lifted {
+                before: lifted.before,
+                value: self.helped(HelperName::Itself, None, vec![lifted.value]),
+            },
+            Form::Expression | Form::ExpressionAfterStatements | Form::Statements => lifted,
+        }
     }
 
     fn before_call(&mut self, lifted: Lifted) -> Lifted {
@@ -1045,7 +1096,11 @@ impl Lowering<'_, '_> {
                 (true, None) => self.before_call(lifted),
                 (false, _) => lifted,
             };
-            let lifted = self.kept(&source.ty, lifted, read_at);
+            let later = match last {
+                Some(last) if index < last => Form::ExpressionAfterStatements,
+                _ => Form::Expression,
+            };
+            let lifted = self.read_before(source, lifted, read_at, later);
             let Lifted { before, value } =
                 match index < last_shared && form(source) > Form::Expression {
                     true => self.settled(&source.ty, lifted),
@@ -1114,9 +1169,17 @@ impl Lowering<'_, '_> {
         }
     }
 
+    fn calling<'t>(&mut self, mut parameters: impl Iterator<Item = &'t Type>) {
+        let definitions = self.support.named.definitions;
+        if parameters.any(|parameter| can_be_changed_by_a_call(definitions, parameter)) {
+            self.changes.add_behind_pointers();
+        }
+    }
+
     fn call(&mut self, source: &Call<Type>) -> Called {
         let ((before, mut arguments), after) =
             self.with_after(|lowering| lowering.operands(source.operands()));
+        self.calling(source.operands().into_iter().map(|operand| &operand.ty));
         let (receiver, invoked) = match &source.callee {
             Callee::Function(function) => (None, function),
             Callee::Method { receiver, method } => {
@@ -1171,12 +1234,13 @@ impl Lowering<'_, '_> {
             Form::ExpressionAfterStatements | Form::Statements => self.fixed(left),
         };
         let read_at = self.changes.now();
+        let later = form(right);
         let right = self.value(right);
         let lifted = match right.value.runs_before_indexes() {
             true => self.before_call(lifted),
             false => lifted,
         };
-        let lifted = self.kept(&left.ty, lifted, read_at);
+        let lifted = self.read_before(left, lifted, read_at, later);
         let left = match self.is_shared(&right.value) && form(left) > Form::Expression {
             true => self.settled(&left.ty, lifted),
             false => lifted,
@@ -1445,6 +1509,9 @@ impl Lowering<'_, '_> {
             before: Vec::new(),
             value,
         };
+        if let Type::Function { parameters, .. } = &source.ty {
+            self.calling(parameters.iter().map(Rc::as_ref));
+        }
         match &source.kind {
             Kind::Bool(value) => plain(go::Expr::Bool(*value)),
             Kind::Integer {
@@ -6063,6 +6130,297 @@ mod tests {
             let source = format!(
                 "struct S {{ n: u8 }}
                 fn n(s: &mut S) -> &mut u8 {{ &mut s.n }} fn g(a: &mut u8) -> u8 {{ *a }} fn h(a: u8, b: u8) -> u8 {{ a }} fn u(a: &mut u8) {{}}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_operand_that_changes_what_is_behind_a_pointer_then_returns_reads_before_it()
+    {
+        let cases = [
+            (
+                "mut b: Box<S>",
+                "let x = &b; h(x.n, { b.n = 7; 3 });",
+                "var x *S = b
+                var value2 uint8 = x.N
+                var value uint8
+                {
+                    b.N = 7
+                    value = 3
+                }
+                H(value2, value)",
+            ),
+            (
+                "mut b: Box<S>",
+                "let x = &b; h(x.n, change(&mut b));",
+                "var x *S = b
+                var value2 uint8 = x.N
+                var value uint8 = Change(b)
+                H(value2, value)",
+            ),
+            (
+                "mut b: Box<S>, mut m: HashMap<u8, u8>",
+                "let x = &b; m.insert(x.n, { b.n = 7; 3 });",
+                "var x *S = b
+                var value2 uint8 = x.N
+                var value uint8
+                {
+                    b.N = 7
+                    value = 3
+                }
+                m[value2] = value",
+            ),
+            (
+                "mut b: Box<S>, mut v: Vec<u8>",
+                "let x = &b; v.insert(x.k, { b.k = 0; 3 });",
+                "var x *S = b
+                var value2 uint = x.K
+                var value uint8
+                {
+                    b.K = 0
+                    value = 3
+                }
+                insertElement(&v, value2, value)",
+            ),
+            (
+                "mut b: P",
+                "let P { b: x, .. } = &b; h(x.n, { b.b.n = 7; 3 });",
+                "var x *S = b.B
+                var value2 uint8 = x.N
+                var value uint8
+                {
+                    b.B.N = 7
+                    value = 3
+                }
+                H(value2, value)",
+            ),
+            (
+                "mut b: Box<S>, mut v: Vec<char>",
+                "let x = &v; let a = (x.iter().collect::<String>(), { v[0] = b.n as char; 3 }); b.n = 1; a.1;",
+                "var x []rune = v
+                var value2 string = string(x)
+                var value int32
+                {
+                    v[0] = rune(b.N)
+                    value = 3
+                }
+                var a Tuple2[string, int32] = Tuple2[string, int32]{Field0: value2, Field1: value}
+                b.N = 1
+                _ = a.Field1",
+            ),
+            (
+                "mut v: Vec<u8>",
+                "let x = &v; let a = (x.contains(&1), { v[0] = 1; 3 }); a.1;",
+                "var x []uint8 = v
+                var value2 bool = slices.Contains(x, 1)
+                var value int32
+                {
+                    v[0] = 1
+                    value = 3
+                }
+                var a Tuple2[bool, int32] = Tuple2[bool, int32]{Field0: value2, Field1: value}
+                _ = a.Field1",
+            ),
+            (
+                "b: &mut P",
+                "h(b.b.n, { let P { b: x, .. } = b; x.n = 7; 3 });",
+                "var value2 uint8 = b.B.N
+                var value uint8
+                {
+                    var value2 P = *b
+                    var x *S = value2.B
+                    x.N = 7
+                    value = 3
+                }
+                H(value2, value)",
+            ),
+            (
+                "b: Box<S>",
+                "h(b.n, { let mut x = b; x.n = 7; 3 });",
+                "var value2 uint8 = b.N
+                var value uint8
+                {
+                    var x *S = b
+                    x.N = 7
+                    value = 3
+                }
+                H(value2, value)",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} fn change(&mut self) -> u8 {{ self.n += 1; self.n }} }}
+                struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
+                fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_operand_that_moves_a_box_then_returns_reads_before_the_call() {
+        let cases = [
+            (
+                "b: Box<S>",
+                "h(b.n, take(b));",
+                "H(itself(b.N), Take(b))",
+            ),
+            (
+                "b: Box<S>, c: u8",
+                "h(b.n, h(c, take(b)));",
+                "H(itself(b.N), H(c, Take(b)))",
+            ),
+            (
+                "b: Box<S>, c: u8",
+                "c == 1 && b.n == take(b);",
+                "_ = c == 1 && itself(b.N) == Take(b)",
+            ),
+            (
+                "b: Box<S>",
+                "let a = b.plus(1) + take(b);",
+                "var a uint8 = add(b.Plus(1), Take(b))
+                _ = a",
+            ),
+            (
+                "o: Option<Box<S>>",
+                "let x = o.as_ref().unwrap(); let a = (x.n, o.map(take)); a.0;",
+                "var x *S = unwrapOption(o)
+                var a Tuple2[uint8, Option[uint8]] = Tuple2[uint8, Option[uint8]]{Field0: itself(x.N), Field1: mapOption(o, Take)}
+                _ = a.Field0",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} fn change(&mut self) -> u8 {{ self.n += 1; self.n }} }}
+                struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
+                fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_operand_that_changes_something_else_then_returns_reads_in_place() {
+        let cases = [
+            (
+                "b: Box<S>, c: Box<S>",
+                "h(b.n, take(c));",
+                "H(b.N, Take(c))",
+            ),
+            (
+                "b: &Box<S>, c: Box<S>",
+                "h(b.n, h(b.n, take(c)));",
+                "H(b.N, H(b.N, Take(c)))",
+            ),
+            (
+                "b: Box<S>, c: Box<S>",
+                "let x = &b; r(&x.n, take(c));",
+                "var x *S = b
+                R(x.N, Take(c))",
+            ),
+            (
+                "b: Box<S>, c: Box<S>",
+                "let x = &b; x.plus(take(c));",
+                "var x *S = b
+                x.Plus(Take(c))",
+            ),
+            (
+                "mut b: Box<S>, c: u8",
+                "h(c, { b.n = 7; 3 });",
+                "var value uint8
+                {
+                    b.N = 7
+                    value = 3
+                }
+                H(c, value)",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} fn change(&mut self) -> u8 {{ self.n += 1; self.n }} }}
+                struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
+                fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_lent_part_whose_reference_is_replaced_then_returns_it_read_before() {
+        let cases = [
+            (
+                "b: Box<S>, c: Box<S>",
+                "let mut x = &b; r(&x.n, { x = &c; 3 }); h(x.n, 1);",
+                "var x *S = b
+                var value2 uint8 = x.N
+                var value uint8
+                {
+                    x = c
+                    value = 3
+                }
+                R(value2, value)
+                H(x.N, 1)",
+            ),
+            (
+                "b: Box<S>, c: Box<S>",
+                "let mut x = Box::new((&b, 1)); r(&x.0.n, { x.0 = &c; 3 }); h(x.0.n, 1);",
+                "var x *Tuple2[*S, int32] = new(Tuple2[*S, int32]{Field0: b, Field1: 1})
+                var value2 uint8 = x.Field0.N
+                var value uint8
+                {
+                    x.Field0 = c
+                    value = 3
+                }
+                R(value2, value)
+                H(x.Field0.N, 1)",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap;
+                struct S {{ n: u8, k: usize }} impl S {{ fn plus(&self, a: u8) -> u8 {{ self.n + a }} fn change(&mut self) -> u8 {{ self.n += 1; self.n }} }}
+                struct P {{ b: Box<S>, v: Vec<Box<S>>, c: u8 }}
+                fn h(a: u8, b: u8) -> u8 {{ a + b }} fn r(a: &u8, b: u8) -> u8 {{ *a + b }} fn take(mut b: Box<S>) -> u8 {{ b.n = 7; 3 }} fn change(b: &mut S) -> u8 {{ b.n = 7; 3 }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

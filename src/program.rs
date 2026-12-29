@@ -218,7 +218,7 @@ pub(crate) enum Storage {
 }
 
 impl Content {
-    fn fold<A>(&self, start: A, add: &impl Fn(A, &Type) -> A) -> A {
+    pub(crate) fn fold<A>(&self, start: A, add: &impl Fn(A, &Type) -> A) -> A {
         match self {
             Content::Struct { fields, .. } => {
                 let fields = fields.iter();

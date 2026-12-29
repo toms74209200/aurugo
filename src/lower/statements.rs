@@ -172,9 +172,6 @@ impl Lowering<'_, '_> {
                 };
                 self.named(*local, name.clone());
                 self.closing.insert(*local, closing);
-                if self.is_pointer(*local) {
-                    self.changes.pointing(name.clone());
-                }
                 let discard = match usage {
                     Usage::Read => None,
                     Usage::OnlyChanged | Usage::NeverRead => {

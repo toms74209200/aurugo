@@ -436,7 +436,9 @@ impl Lowering<'_, '_> {
         let body = self.statements(body);
         self.scope.leave(inside);
         let is_read = source.is_some_and(|Local { usage, .. }| *usage == Usage::Read);
-        let is_changed = self.changes.reach(started, &go::Expr::Local(name.clone()));
+        let is_changed = self
+            .changes
+            .reach(&self.scope, started, &go::Expr::Local(name.clone()));
         let discard =
             (is_changed && !is_read).then(|| go::Statement::Discard(go::Expr::Local(name.clone())));
         CountedBody {
@@ -467,7 +469,7 @@ impl Lowering<'_, '_> {
     }
 
     fn count_end(&mut self, started: Moment, name: &str, end: go::Expr) -> go::CountOperand {
-        match end.is_path() && !self.changes.reach(started, &end) {
+        match end.is_path() && !self.changes.reach(&self.scope, started, &end) {
             true => go::CountOperand::InPlace(end),
             false => go::CountOperand::Saved(self.scope.introduce(name), end),
         }
