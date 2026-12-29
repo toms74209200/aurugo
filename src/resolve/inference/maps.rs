@@ -919,6 +919,10 @@ mod tests {
                 "b.extend(v.iter().map(|x| (x, x))); b.insert(&1, &2); b",
                 "HashMap<&'a u8, &'a u8>",
             ),
+            (
+                "b.insert(1, 'a'); let c = Vec::new(); b.extend(c.iter().zip(&vec!['a'])); b",
+                "HashMap<u8, char>",
+            ),
             ("b.extend(m); b", "HashMap<u8, char>"),
             ("b.extend(m); b.insert(1, 'a'); b", "HashMap<u8, char>"),
         ];

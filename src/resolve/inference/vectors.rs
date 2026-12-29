@@ -424,6 +424,10 @@ mod tests {
                 "let mut b = Vec::new(); a.extend(b.clone()); b.push(1u8); g(&a);",
                 true,
             ),
+            (
+                "let mut b = Vec::new(); a.extend(b.clone()); g(&a); b.push(&1);",
+                true,
+            ),
             ("a.extend(&w);", false),
             ("a.extend(w.iter().map(|x| *x)); g(&a);", true),
         ];

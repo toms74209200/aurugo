@@ -585,8 +585,8 @@ mod tests {
             ("m.extend(t);", "insertEntries(m, iterSlice(keysOf(t)))"),
             ("s.extend(&v);", "insertMembers(s, iterSlice(v))"),
             (
-                "s.extend(v.iter().map(|x| x + 1));",
-                "insertMembers(s, mapIter(iterSlice(v), func(x uint8) uint8 { return add(x, 1) }))",
+                "s.extend(v.iter().map(|y| y + 1));",
+                "insertMembers(s, mapIter(iterSlice(v), func(y uint8) uint8 { return add(y, 1) }))",
             ),
             (
                 "w[g(i)].extend(vec![a]);",
@@ -606,6 +606,12 @@ mod tests {
                 insertMembers(w[value2], iterSlice(value))",
             ),
             (
+                "x[g(i)].extend(p);",
+                "var index uint = G(i)
+                _ = x[index]
+                insertEntries(x[index], iterSlice(p))",
+            ),
+            (
                 "o.entry(a).or_default().extend(&s);",
                 "var value map[uint8]struct{} = orInsert(o, a, map[uint8]struct{}{})
                 maps.Copy(value, s)",
@@ -620,7 +626,7 @@ mod tests {
             let source = format!(
                 "use std::collections::{{HashMap, HashSet}}; fn g(a: usize) -> usize {{ a }}
                 fn f(mut m: HashMap<u8, u8>, n: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut s: HashSet<u8>, p: Vec<(u8, u8)>, t: HashSet<(u8, u8)>,
-                    v: Vec<u8>, mut w: Vec<HashSet<u8>>, mut o: HashMap<u8, HashSet<u8>>, a: u8, mut i: usize) {{ {body} }}"
+                    v: Vec<u8>, mut w: Vec<HashSet<u8>>, mut x: Vec<HashMap<u8, u8>>, mut o: HashMap<u8, HashSet<u8>>, a: u8, mut i: usize) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
