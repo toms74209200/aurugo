@@ -54,7 +54,7 @@ use crate::resolve::inference::parsed::parse_into;
 use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::ranges::{end_of_range, without_numbers};
-use crate::resolve::inference::references::{Bound, Provenance, StillOpen, dereference, unboxed};
+use crate::resolve::inference::references::{Bound, Provenance, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated, First};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{
@@ -294,7 +294,7 @@ struct Inference<'a> {
     replaced: Vec<Replaced>,
     bound: Vec<Bound>,
     copied: HashMap<LocalId, Provenance>,
-    still_open: Vec<StillOpen>,
+    still_open: HashSet<LocalId>,
     borrowed: Vec<LocalId>,
     uses: Vec<Inferred>,
     captured: Vec<Captured>,
@@ -472,7 +472,7 @@ fn inferred<'a>(
         replaced: Vec::new(),
         bound: Vec::new(),
         copied: HashMap::new(),
-        still_open: Vec::new(),
+        still_open: HashSet::new(),
         borrowed: Vec::new(),
         uses: Vec::new(),
         captured: Vec::new(),

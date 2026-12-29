@@ -96,11 +96,6 @@ pub(super) struct Bound {
     pub(super) provenance: Provenance,
 }
 
-pub(super) struct StillOpen {
-    pub(super) local: LocalId,
-    pub(super) changes_before: usize,
-}
-
 pub(super) fn dereference(to: Slot, operand: OpenExpr) -> OpenExpr {
     Expr {
         ty: Inferred::Value(Value::Open(to)),
@@ -562,17 +557,6 @@ impl Inference<'_> {
         let visible = self.visible.iter();
         let opened = visible.flat_map(|local| self.opened_through(*local));
         let opened = opened.filter(|local| self.opened_behind(*local) == Some(reference));
-        let opened = opened.map(|local| {
-            let mut loops = self.loops.iter();
-            let changes_before = match loops.any(|enclosing| local < enclosing.outside) {
-                true => 0,
-                false => self.changes.len(),
-            };
-            StillOpen {
-                local,
-                changes_before,
-            }
-        });
         let opened: Vec<_> = opened.collect();
         self.still_open.extend(opened);
     }

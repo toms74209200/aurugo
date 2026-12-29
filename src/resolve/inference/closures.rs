@@ -247,10 +247,9 @@ impl Inference<'_> {
     }
 
     pub(super) fn opened_before_a_new_target(&self) -> HashSet<LocalId> {
-        let still_open = self.still_open.iter().filter(|opened| {
-            let changes = opened.changes_before..self.changes.len();
-            self.is_changed_in(changes, opened.local)
-        });
+        let still_open = self.still_open.iter().copied();
+        let still_open =
+            still_open.filter(|local| self.is_changed_in(0..self.changes.len(), *local));
         let captured = self.captured.iter().filter(|captured| {
             self.is_changed_in(captured.changes_inside.clone(), captured.copied.of)
         });
@@ -267,7 +266,6 @@ impl Inference<'_> {
                 })
             })
         });
-        let still_open = still_open.map(|opened| opened.local);
         still_open.chain(opened).collect()
     }
 
@@ -853,19 +851,21 @@ mod tests {
                 vec![],
             ),
             ("if let A(n) = &mut p.i.0 { p = q; *n += 1; }", vec!["n"]),
-            ("if let A(n) = &mut p.i.0 { *n += 1; p = q; }", vec![]),
+            ("if let A(n) = &mut p.i.0 { *n += 1; p = q; }", vec!["n"]),
             (
                 "if let N(a) = &mut p.i.0 { let P(n) = a else { return }; p = q; *n += 1; }",
                 vec!["a"],
             ),
             (
-                "if let A(n) = &mut p.i.0 { loop { *n += 1; p = q; break; } }",
+                "if let A(n) = &mut p.i.0 { bump(n, { p = q; 4 }); }",
                 vec!["n"],
             ),
             (
-                "loop { if let A(n) = &mut p.i.0 { *n += 1; p = q; } break; }",
-                vec![],
+                "if let V(w) = &mut p.i.0 { w.push({ p = q; 4 }); }",
+                vec!["w"],
             ),
+            ("if let A(n) = &mut p.i.0 { p = q; p.f = *n; }", vec![]),
+            ("if let A(n) = &mut p.i.0 { *n += 1; } p = q;", vec![]),
             (
                 "let mut d = move || if let A(n) = o { *n += 1; }; o = h; d();",
                 vec![],
@@ -873,12 +873,12 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "enum I {{ P(u8), L(Box<I>), Q }} enum E {{ A(u8), N(I), B }} use E::*; use I::*; struct S {{ e: E, b: Box<E>, i: Box<(E, u8)>, f: u8 }}
-                fn same<F: FnMut()>(f: F) -> F {{ f }}
+                "enum I {{ P(u8), L(Box<I>), Q }} enum E {{ A(u8), N(I), V(Vec<u8>), B }} use E::*; use I::*; struct S {{ e: E, b: Box<E>, i: Box<(E, u8)>, f: u8 }}
+                fn same<F: FnMut()>(f: F) -> F {{ f }} fn bump(n: &mut u8, k: u8) {{ *n += k; }}
                 fn f<'a>(mut o: &'a mut E, h: &'a mut E, mut p: &'a mut S, q: &'a mut S, v: &'a [u8]) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
-            let locals = program.functions[1].locals.iter();
+            let locals = program.functions[2].locals.iter();
             let opened = locals.filter(|local| local.changed_by == ChangedBy::AfterANewTarget);
             let opened: Vec<&str> = opened.map(|local| local.name.as_str()).collect();
             assert_eq!(opened, expected, "{body}");
