@@ -9799,6 +9799,7 @@ func F() {
             (Expr::Bool(true), "true"),
             (called(Callee::Len), "len(elementAt(a, b))"),
             (called(Callee::NewBox), "NewBox(elementAt(a, b))"),
+            (called(Callee::CopyEntries), "maps.Copy(a[b])"),
             (
                 called(Callee::Item(ExportedName::from("f").into())),
                 "F(a[b])",
