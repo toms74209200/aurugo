@@ -5,6 +5,9 @@ use crate::error::{Error, Reason};
 use crate::program::{
     Call, Callee, Closure, Copied, Effect, Expr, Kind, LocalId, Root, Statement, Step, Usage,
 };
+use crate::resolve::flow::{Event, Held};
+use crate::resolve::generics::LibraryTrait;
+use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::matching::Matched;
 use crate::resolve::inference::references::OpenPlace;
 use crate::resolve::inference::statements::Evaluated;
@@ -47,6 +50,12 @@ pub(super) struct Replaced {
     used_before: Vec<usize>,
 }
 
+#[derive(PartialEq)]
+enum State {
+    OfLocal(LocalId),
+    OfClosure(Identity),
+}
+
 type OpenClosure = Closure<Inferred, Unknown>;
 
 impl Inference<'_> {
@@ -57,34 +66,72 @@ impl Inference<'_> {
         visible.find(|id| self.locals[id.0].0 == name).copied()
     }
 
-    pub(super) fn read(&mut self, line: usize, id: LocalId) -> Result<OpenExpr, Error> {
-        if self.moved.contains(&id) {
-            return Err(self.second_state(line, id));
-        }
+    pub(super) fn read(&mut self, line: usize, id: LocalId) -> OpenExpr {
+        self.flow.takes(Event::Read {
+            line,
+            of: Held::Local(id),
+        });
+        self.used(id)
+    }
+
+    pub(super) fn copied(&mut self, line: usize, id: LocalId) -> OpenExpr {
+        self.flow.takes(Event::Copied {
+            line,
+            of: Held::Local(id),
+        });
+        self.used(id)
+    }
+
+    pub(super) fn used(&mut self, id: LocalId) -> OpenExpr {
         self.reads.push(id);
         let ty = self.locals[id.0].1;
         self.uses.push(ty);
         let kind = Kind::Local(id);
-        Ok(Expr { ty, kind })
+        Expr { ty, kind }
     }
 
-    fn second_state(&self, line: usize, id: LocalId) -> Error {
-        let construct = "copy of a closure that changes what it captured";
-        let name = self.locals[id.0].0.clone();
-        let reason = Reason::Meaning { construct, name };
-        Error { line, reason }
+    pub(super) fn copied_from_behind(&mut self, line: usize, ty: Inferred) {
+        let of = Held::BehindReference(ty);
+        self.flow.takes(Event::Copied { line, of });
     }
 
-    pub(super) fn moved(&mut self, line: usize, id: LocalId) -> Result<OpenExpr, Error> {
-        let read = self.read(line, id)?;
-        if let (_, Value::Function(_, Effect::OnlyItself)) = self.unknowns.behind(read.ty) {
-            let innermost = self.loops.last();
-            if id < innermost.map_or(self.outside, |enclosing| enclosing.outside) {
-                return Err(self.second_state(line, id));
+    pub(super) fn second_state(&self) -> Option<Error> {
+        let (line, of) = self.flow.used_after_a_copy(|held| match held {
+            Held::Local(local) => {
+                let (_, value) = self.unknowns.behind(self.locals[local.0].1);
+                let closure = self.with_its_own_state(value);
+                closure.map(|_| State::OfLocal(local))
             }
-            self.moved.insert(id);
-        }
-        Ok(read)
+            Held::BehindReference(ty) => match self.unknowns.found(ty) {
+                Inferred::Reference(_) | Inferred::MutableReference(_) => None,
+                Inferred::Value(value) => self.with_its_own_state(value).map(State::OfClosure),
+            },
+        })?;
+        let construct = "copy of a closure that changes what it captured";
+        let name = match of {
+            Held::Local(local) => self.locals[local.0].0.clone(),
+            Held::BehindReference(_) => "closure".to_string(),
+        };
+        let reason = Reason::Meaning { construct, name };
+        Some(Error { line, reason })
+    }
+
+    fn with_its_own_state(&self, value: Value) -> Option<Identity> {
+        let Value::Function(slots, Effect::OnlyItself) = value else {
+            return None;
+        };
+        let closure = self.unknowns.last_identity(slots.identity);
+        let captured = self.captured.iter();
+        let mut captured =
+            captured.filter(|captured| self.unknowns.last_identity(captured.closure) == closure);
+        let is_copy = captured.all(|captured| match captured.capturing {
+            Capturing::AsUsed => false,
+            Capturing::ByMove => {
+                let ty = self.locals[captured.copied.of.0].1;
+                self.has(ty, LibraryTrait::Copy) != Fit::No
+            }
+        });
+        is_copy.then_some(closure)
     }
 
     pub(super) fn called_value(
@@ -189,7 +236,7 @@ impl Inference<'_> {
                 if slots.result.is_some() != expected.result.is_some())
         });
         let Some(called) = called else {
-            let read = self.moved(line, id)?;
+            let read = self.copied(line, id);
             let is_shared = expected.is_some_and(|expected| self.expects_shared(expected));
             return Ok(match found {
                 Inferred::MutableReference(_) if is_shared => {
@@ -207,7 +254,7 @@ impl Inference<'_> {
         let text = name.to_string();
         let path = syntax::Path::from(syntax::Name { line, text });
         let calling = self.item(&path, called)?;
-        self.moved(line, id)?;
+        self.copied(line, id);
         Ok(calling)
     }
 
@@ -312,6 +359,10 @@ impl Inference<'_> {
     pub(super) fn replaced(&mut self, place: &OpenPlace) {
         self.changing(place);
         let mut steps = place.steps.iter();
+        if let (Root::Itself(local), []) = (place.root, &place.steps[..]) {
+            let of = Held::Local(local);
+            self.flow.takes(Event::NewValue { of });
+        }
         if steps.all(|step| matches!(step, Step::Field(..) | Step::Unboxed(_))) {
             let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
             self.replaced.push(Replaced {
@@ -380,7 +431,7 @@ impl Inference<'_> {
         let changes_before = self.changes.len();
         let replaced_before = self.replaced.len();
         let first = LocalId(self.locals.len());
-        let outside = std::mem::replace(&mut self.outside, first);
+        let around = self.flow.enters_closure();
         let due = std::mem::replace(&mut self.due, due);
         let loops = std::mem::take(&mut self.loops);
         let is_in_closure = std::mem::replace(&mut self.is_in_closure, true);
@@ -402,7 +453,7 @@ impl Inference<'_> {
         self.loops = loops;
         self.is_in_closure = is_in_closure;
         let due = std::mem::replace(&mut self.due, due);
-        self.outside = outside;
+        self.flow.leaves_closure(source.capturing, around);
         self.visible.truncate(visible);
 
         let replaced = self.replaced[replaced_before..].iter();
@@ -434,8 +485,9 @@ impl Inference<'_> {
         let (itself, others) = match source.capturing {
             Capturing::AsUsed => (BTreeSet::new(), &changed | &behind),
             Capturing::ByMove => {
-                let mut captured = captured.iter();
-                captured.try_for_each(|local| self.moved(line, *local).map(drop))?;
+                for local in &captured {
+                    self.copied(line, *local);
+                }
                 (changed, behind)
             }
         };

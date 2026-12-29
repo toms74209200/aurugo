@@ -484,6 +484,7 @@ impl<'a> Inference<'a> {
             }
             (Value::Char, _, _) => return Err(unsupported("method of a char")),
             (Value::ExitCode, "exit_process", []) => {
+                self.flow.stops();
                 return Ok(Evaluated {
                     statements: vec![Statement::Exit(receiver)],
                     end: End::Never,
