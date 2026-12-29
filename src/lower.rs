@@ -1121,7 +1121,10 @@ impl Lowering<'_, '_> {
             Callee::Function(function) => (None, function),
             Callee::Method { receiver, method } => {
                 let value = arguments.remove(0);
-                (Some(self.called_on(&receiver.ty, value)), method)
+                (
+                    Some(self.called_on(without_references(&receiver.ty), value)),
+                    method,
+                )
             }
             Callee::Main => {
                 return Called {
