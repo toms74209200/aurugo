@@ -536,15 +536,17 @@ impl Lowering<'_, '_> {
             return (self.value(source), assertions);
         };
         let (lifted, closing) = match operand.kind {
-            _ if let Some(place) = value_of_a_map(operand) => {
-                self.copied_from_map(place, places::Used::Lent)
-            }
+            _ if let Some(place) = value_of_a_map(operand) => self.opening(bound, |lowering| {
+                lowering.copied_from_map(place, places::Used::Lent)
+            }),
             Kind::Local(local) => {
                 let after = self.closing(Root::Behind(local)).statements();
                 (self.pointee(operand), Closing::After(after))
             }
             _ => {
-                let (lifted, after) = self.with_after(|lowering| lowering.pointee(operand));
+                let (lifted, after) = self.opening(bound, |lowering| {
+                    lowering.with_after(|lowering| lowering.pointee(operand))
+                });
                 (lifted, Closing::After(after))
             }
         };
@@ -554,7 +556,10 @@ impl Lowering<'_, '_> {
             closing,
         };
         let has_index = |part: &go::Expr| matches!(part, go::Expr::Index { .. });
-        if !self.is_opened(bound) || !lifted.value.any(&has_index) {
+        let locals = lifted.value.locals();
+        let is_of_program = self.names.iter().any(|(_, name)| locals.contains(&name));
+        let is_replaced = is_of_program && self.is_after_a_new_target(bound);
+        if !self.is_opened(bound) || !(is_replaced || lifted.value.any(&has_index)) {
             return (lifted, assertions);
         }
         let lifted = Lifted {
@@ -2450,6 +2455,257 @@ mod tests {
             let source = format!(
                 "struct P {{ a: u8, b: u8 }} enum One {{ A(u8) }}
                 fn f(p: P, one: One, r: Result<u8, u8>, pair: (One, bool)) -> u8 {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_closure_after_a_new_target_then_returns_a_pointer_to_the_old_one() {
+        let cases = [
+            (
+                "let mut d = { let E::A(n) = o else { return }; move || *n += 1 }; o = h; d();",
+                "var d func()
+                {
+                var value *E = o
+                asEA, isEA := (*value).(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                *value = asEA
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "let mut d = { let E::V(n) = o else { return }; move || n[0] = g() }; o = h; d();",
+                "var d func()
+                {
+                var value *E = o
+                asEV, isEV := (*value).(EV)
+                if !isEV {
+                return
+                }
+                var n *[]uint8 = &asEV.Field0
+                d = func() {
+                var value2 uint8 = G()
+                (*n)[0] = value2
+                *value = asEV
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "let mut d = { let E::A(n) = &mut p.i.0 else { return }; move || *n += 1 }; p = q; d();",
+                "var d func()
+                {
+                var value *E = &p.I.Field0
+                asEA, isEA := (*value).(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                *value = asEA
+                }
+                }
+                p = q
+                d()",
+            ),
+            (
+                "let mut d = { let E::A(n) = &mut *p.b else { return }; move || *n += 1 }; p = q; d();",
+                "var d func()
+                {
+                var value *E = p.B
+                asEA, isEA := (*value).(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                *value = asEA
+                }
+                }
+                p = q
+                d()",
+            ),
+            (
+                "if let E::A(n) = &mut p.i.0 { p = q; *n += 1; }",
+                "var value *E = &p.I.Field0
+                asEA, isEA := (*value).(EA)
+                if isEA {
+                var n *uint8 = &asEA.Field0
+                p = q
+                *n = add(*n, 1)
+                *value = asEA
+                }",
+            ),
+            (
+                "if let E::A(n) = o { let mut d = move || *n += 1; d(); } o = h;",
+                "asEA, isEA := (*o).(EA)
+                if isEA {
+                var n *uint8 = &asEA.Field0
+                var d func() = func() {
+                *n = add(*n, 1)
+                *o = asEA
+                }
+                d()
+                }
+                o = h",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(u8), V(Vec<u8>), B }} struct S {{ b: Box<E>, i: Box<(E, u8)> }}
+                fn f<'a>(mut o: &'a mut E, h: &'a mut E, mut p: &'a mut S, q: &'a mut S) {{ {body} }} fn g() -> u8 {{ 1 }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_value_of_a_map_after_a_new_target_then_returns_a_change_of_the_old_map() {
+        let cases = [
+            (
+                "let mut d = { let E::A(n) = &mut o.m.get_mut(&1).unwrap().0 else { return }; move || *n += 1 }; o = h; d();",
+                "var d func()
+                {
+                var value map[uint8]Tuple2[E, uint8] = o.M
+                var value2 Tuple2[E, uint8] = unwrapOption(getValue(value, 1))
+                asEA, isEA := value2.Field0.(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                value2.Field0 = asEA
+                value[1] = value2
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "let mut d = { let Some((E::A(n), _)) = o.m.get_mut(&1) else { return }; move || *n += 1 }; o = h; d();",
+                "var d func()
+                {
+                var value map[uint8]Tuple2[E, uint8] = o.M
+                var option Option[Tuple2[E, uint8]] = getValue(value, 1)
+                asEA, isEA := option.value.Field0.(EA)
+                if !(option.some && isEA) {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                option.value.Field0 = asEA
+                value[1] = option.value
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "let mut d = { let v = o.m.get_mut(&1).unwrap(); let E::A(n) = &mut v.0 else { return }; move || *n += 1 }; o = h; d();",
+                "var d func()
+                {
+                var value map[uint8]Tuple2[E, uint8] = o.M
+                var v Tuple2[E, uint8] = unwrapOption(getValue(value, 1))
+                asEA, isEA := v.Field0.(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                v.Field0 = asEA
+                value[1] = v
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "let mut d = { let v = &mut o.m.get_mut(&1).unwrap().0; let E::A(n) = v else { return }; move || *n += 1 }; o = h; d();",
+                "var d func()
+                {
+                var value map[uint8]Tuple2[E, uint8] = o.M
+                var value2 Tuple2[E, uint8] = unwrapOption(getValue(value, 1))
+                var v *E = &value2.Field0
+                asEA, isEA := (*v).(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                *v = asEA
+                value[1] = value2
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "let mut d = { let E::A(n) = &mut o.b.get_mut(&1).unwrap().0 else { return }; move || *n += 1 }; o = h; d();",
+                "var d func()
+                {
+                var value *Tuple2[E, uint8] = unwrapOption(getValue(o.B, 1))
+                asEA, isEA := value.Field0.(EA)
+                if !isEA {
+                return
+                }
+                var n *uint8 = &asEA.Field0
+                d = func() {
+                *n = add(*n, 1)
+                value.Field0 = asEA
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
+                "if let E::A(n) = &mut o.m.get_mut(&1).unwrap().0 { *n += 1; } o = h;",
+                "var value Tuple2[E, uint8] = unwrapOption(getValue(o.M, 1))
+                asEA, isEA := value.Field0.(EA)
+                if isEA {
+                var n *uint8 = &asEA.Field0
+                *n = add(*n, 1)
+                value.Field0 = asEA
+                o.M[1] = value
+                }
+                o = h",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; enum E {{ A(u8), B }}
+                struct S {{ m: HashMap<u8, (E, u8)>, b: HashMap<u8, Box<(E, u8)>> }}
+                fn f<'a>(mut o: &'a mut S, h: &'a mut S) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

@@ -150,26 +150,26 @@ impl Lowering<'_, '_> {
                     usage,
                     ..
                 } = &self.locals[local.0];
-                let (name, statements, closing) = match init {
+                let (name, statements, closing) = self.opening(&[*local], |lowering| match init {
                     Some(init) if let Some(place) = value_of_a_map(init) => {
-                        let name = self.scope.introduce(name);
-                        let (copied, closing) = self.copied_from_map(place, Used::Named(&name));
+                        let name = lowering.scope.introduce(name);
+                        let (copied, closing) = lowering.copied_from_map(place, Used::Named(&name));
                         (name, copied.before, closing)
                     }
                     Some(init) => {
                         let ((name, statements), after) =
-                            self.with_after(|lowering| lowering.variable(name, init));
+                            lowering.with_after(|lowering| lowering.variable(name, init));
                         (name, statements, Closing::After(after))
                     }
                     None => {
-                        let name = self.scope.introduce(name);
+                        let name = lowering.scope.introduce(name);
                         let declare = go::Statement::Declare {
                             name: name.clone(),
-                            ty: ty(self.support.named, declared),
+                            ty: ty(lowering.support.named, declared),
                         };
                         (name, vec![declare], Closing::After(Vec::new()))
                     }
-                };
+                });
                 self.named(*local, name.clone());
                 self.closing.insert(*local, closing);
                 let discard = match usage {

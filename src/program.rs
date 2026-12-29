@@ -584,6 +584,7 @@ pub(crate) enum ChangedBy {
     Nothing,
     Statements,
     Closures,
+    AfterANewTarget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

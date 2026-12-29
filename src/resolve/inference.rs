@@ -61,8 +61,8 @@ use crate::resolve::names::{
     BlockNames, FreeConstant, FreeFunction, LibraryFunction, NamedItem, Namespace, Scope,
 };
 use crate::resolve::unknowns::{
-    AtBothEnds, Demand, FunctionSlots, Inferred, Mismatch, Origin, RangeEnds, Slot, Slots,
-    TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
+    AtBothEnds, Demand, FunctionSlots, Identity, Inferred, Mismatch, Origin, RangeEnds, Slot,
+    Slots, TupleSlots, Unknown, Unknowns, Unsolved, Value, Within,
 };
 use crate::resolve::{
     Associated, Belonging, CalledFunction, Conversion, Declaration, DeclaredFunction, Field,
@@ -294,9 +294,11 @@ struct Inference<'a> {
     replaced: Vec<Replaced>,
     bound: Vec<Bound>,
     copied: HashMap<LocalId, Provenance>,
+    still_open: HashSet<LocalId>,
     borrowed: Vec<LocalId>,
     uses: Vec<Inferred>,
     captured: Vec<Captured>,
+    closures: Vec<Identity>,
     shared: HashSet<LocalId>,
     changed_behind_by_closures: HashSet<LocalId>,
     moved: HashSet<LocalId>,
@@ -470,9 +472,11 @@ fn inferred<'a>(
         replaced: Vec::new(),
         bound: Vec::new(),
         copied: HashMap::new(),
+        still_open: HashSet::new(),
         borrowed: Vec::new(),
         uses: Vec::new(),
         captured: Vec::new(),
+        closures: Vec::new(),
         shared: HashSet::new(),
         changed_behind_by_closures: HashSet::new(),
         moved: HashSet::new(),
@@ -684,6 +688,7 @@ pub(super) fn function<'a>(
         ty => solution.ty(ty),
     };
     let copies = inference.copies()?;
+    let opened_before = inference.opened_before_a_new_target();
     let read_in_copies = copies
         .iter()
         .filter(|(_, usage)| *usage == Usage::Read)
@@ -791,12 +796,13 @@ pub(super) fn function<'a>(
             (false, true) => Usage::OnlyChanged,
             (false, false) => Usage::NeverRead,
         },
-        changed_by: match shared.contains(&id) {
-            true => ChangedBy::Closures,
-            false if changed.contains(&id) || changed_also_behind.contains(&id) => {
+        changed_by: match (opened_before.contains(&id), shared.contains(&id)) {
+            (true, _) => ChangedBy::AfterANewTarget,
+            (false, true) => ChangedBy::Closures,
+            (false, false) if changed.contains(&id) || changed_also_behind.contains(&id) => {
                 ChangedBy::Statements
             }
-            false => ChangedBy::Nothing,
+            (false, false) => ChangedBy::Nothing,
         },
     });
     let locals = locals.collect();

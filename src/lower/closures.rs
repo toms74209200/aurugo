@@ -46,7 +46,10 @@ impl Lowering<'_, '_> {
     pub(super) fn is_shared(&self, value: &go::Expr) -> bool {
         let is_shared = |name: &LocalName| {
             let mut named = self.names.iter().filter(|(_, of)| *of == name);
-            named.any(|(local, _)| self.locals[local.0].changed_by == ChangedBy::Closures)
+            named.any(|(local, _)| match self.locals[local.0].changed_by {
+                ChangedBy::Closures | ChangedBy::AfterANewTarget => true,
+                ChangedBy::Nothing | ChangedBy::Statements => false,
+            })
         };
         value.any(&|part| match part {
             go::Expr::Local(name) => is_shared(name),
