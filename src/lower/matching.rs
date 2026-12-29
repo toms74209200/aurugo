@@ -2488,6 +2488,25 @@ mod tests {
                 d()",
             ),
             (
+                "let mut d = { let E::V(n) = o else { return }; move || n[0] = g() }; o = h; d();",
+                "var d func()
+                {
+                var value *E = o
+                asEV, isEV := (*value).(EV)
+                if !isEV {
+                return
+                }
+                var n *[]uint8 = &asEV.Field0
+                d = func() {
+                var value2 uint8 = G()
+                (*n)[0] = value2
+                *value = asEV
+                }
+                }
+                o = h
+                d()",
+            ),
+            (
                 "if let E::A(n) = o { let mut d = move || *n += 1; d(); } o = h;",
                 "asEA, isEA := (*o).(EA)
                 if isEA {
@@ -2503,7 +2522,8 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "enum E {{ A(u8), B }} fn f<'a>(mut o: &'a mut E, h: &'a mut E) {{ {body} }}"
+                "enum E {{ A(u8), V(Vec<u8>), B }}
+                fn f<'a>(mut o: &'a mut E, h: &'a mut E) {{ {body} }} fn g() -> u8 {{ 1 }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
