@@ -872,6 +872,10 @@ mod tests {
                 true,
             ),
             ("let c: bool = s.is_subset(w.get_mut(&1).unwrap());", true),
+            (
+                "let c: bool = s.is_subset(&mut *w.entry(1).or_default());",
+                true,
+            ),
             ("let c: Vec<u8> = s.union(r).collect();", false),
             ("s.union(s);", false),
             ("s.union(&t);", false),
