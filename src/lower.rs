@@ -3024,6 +3024,30 @@ mod tests {
                 },
             ),
             (
+                "use std::collections::HashSet; fn f(a: Vec<u8>) { a.iter().collect::<HashSet<_>>(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::CollectSet,
+                        HelperName::InsertMembers,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([option, iterator]).collect()
+                },
+            ),
+            (
+                "use std::collections::HashMap; fn f(a: Vec<(u8, u8)>) { a.into_iter().collect::<HashMap<_, _>>(); }",
+                {
+                    let helpers = [
+                        HelperName::IterSlice,
+                        HelperName::CollectMap,
+                        HelperName::InsertEntries,
+                    ];
+                    let shared = helpers.map(Shared::Helper).into_iter();
+                    shared.chain([option, iterator, pair]).collect()
+                },
+            ),
+            (
                 "use std::collections::HashMap; fn f(mut a: HashMap<u8, u8>) { a.entry(1).and_modify(|b| *b = 1); }",
                 vec![Shared::Helper(HelperName::ModifyValue)],
             ),

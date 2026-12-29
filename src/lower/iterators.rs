@@ -312,6 +312,8 @@ impl Lowering<'_, '_> {
             Method::Alone(ConsumerAlone::Collect) => match without_stops(into) {
                 Type::Unit => HelperName::ExhaustIter,
                 Type::String => HelperName::CollectText,
+                Type::HashMap(..) => HelperName::CollectMap,
+                Type::HashSet(_) => HelperName::CollectSet,
                 _ => HelperName::CollectIter,
             },
             Method::With(ConsumerWith::Nth, _) => HelperName::NthIter,
@@ -745,6 +747,18 @@ mod tests {
                 "Option<String>",
                 "collect",
                 "untilNone(iterSlice(v), collectText)",
+            ),
+            (
+                "Vec<Option<char>>",
+                "Option<HashSet<char>>",
+                "collect",
+                "untilNone(iterSlice(v), collectSet)",
+            ),
+            (
+                "Vec<Result<(u8, bool), u8>>",
+                "Result<HashMap<u8, bool>, u8>",
+                "collect",
+                "untilErr(iterSlice(v), collectMap)",
             ),
             (
                 "Vec<Result<String, u8>>",

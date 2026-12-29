@@ -362,6 +362,8 @@ names_of_go!(
         InsertValue "insertValue",
         RemoveKey "removeKey",
         InsertMember "insertMember",
+        InsertEntries "insertEntries",
+        InsertMembers "insertMembers",
         RemoveMember "removeMember",
         UnwrapOption "unwrapOption",
         UnwrapResult "unwrapResult",
@@ -494,6 +496,8 @@ names_of_go!(
         NextBack "nextBack",
         CollectIter "collectIter",
         CollectText "collectText",
+        CollectMap "collectMap",
+        CollectSet "collectSet",
         ExhaustIter "exhaustIter",
         UntilNone "untilNone",
         UntilErr "untilErr",
@@ -649,6 +653,8 @@ impl HelperName {
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::InsertMember
+            | HelperName::InsertEntries
+            | HelperName::InsertMembers
             | HelperName::RemoveMember
             | HelperName::UnwrapOption
             | HelperName::UnwrapResult
@@ -770,6 +776,8 @@ impl HelperName {
             | HelperName::ProductFloats
             | HelperName::CollectIter
             | HelperName::CollectText
+            | HelperName::CollectMap
+            | HelperName::CollectSet
             | HelperName::ExhaustIter
             | HelperName::UntilNone
             | HelperName::UntilErr => false,
@@ -805,6 +813,8 @@ impl HelperName {
             | HelperName::CloneMaps
             | HelperName::RetainEntries
             | HelperName::RetainMembers => &[HelperName::InOrder],
+            HelperName::CollectMap => &[HelperName::InsertEntries],
+            HelperName::CollectSet => &[HelperName::InsertMembers],
             HelperName::InOrder => &[HelperName::KeysOf],
             HelperName::KeysOf => &[HelperName::CompareKeys],
             HelperName::CompareKeys => &[HelperName::FromBool],
@@ -970,6 +980,8 @@ impl HelperName {
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::InsertMember
+            | HelperName::InsertEntries
+            | HelperName::InsertMembers
             | HelperName::RemoveMember
             | HelperName::UnwrapOption
             | HelperName::ExpectOption

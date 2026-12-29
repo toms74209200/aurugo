@@ -3470,6 +3470,22 @@ func (it *splitIter) Next() Option[string] {
 	return !found
 }"#,
             ),
+            HelperName::InsertEntries => (
+                "adds each pair of a key with its value. The last value of a key stays.",
+                r#"[K comparable, V any](values map[K]V, it Iterator[Tuple2[K, V]]) {
+	for next := it.Next(); next.some; next = it.Next() {
+		values[next.value.Field0] = next.value.Field1
+	}
+}"#,
+            ),
+            HelperName::InsertMembers => (
+                "adds each member to a set.",
+                r#"[T comparable](members map[T]struct{}, it Iterator[T]) {
+	for next := it.Next(); next.some; next = it.Next() {
+		members[next.value] = struct{}{}
+	}
+}"#,
+            ),
             HelperName::RemoveMember => (
                 "removes a member from a set and returns whether it was there.",
                 r#"[T comparable](members map[T]struct{}, member T) bool {
@@ -4987,6 +5003,22 @@ func (it reversedIter[T]) NextBack() Option[T] {
 		text.WriteString(string(next.value))
 	}
 	return text.String()
+}"#,
+            ),
+            HelperName::CollectMap => (
+                "returns a map of the pairs that are left. The last value of a key stays.",
+                r#"[K comparable, V any](it Iterator[Tuple2[K, V]]) map[K]V {
+	values := map[K]V{}
+	insertEntries(values, it)
+	return values
+}"#,
+            ),
+            HelperName::CollectSet => (
+                "returns a set of the values that are left.",
+                r#"[T comparable](it Iterator[T]) map[T]struct{} {
+	members := map[T]struct{}{}
+	insertMembers(members, it)
+	return members
 }"#,
             ),
             HelperName::ExhaustIter => (
@@ -8495,6 +8527,8 @@ func F() {
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
             (HelperName::InsertMember, "insertMember"),
+            (HelperName::InsertEntries, "insertEntries"),
+            (HelperName::InsertMembers, "insertMembers"),
             (HelperName::RemoveMember, "removeMember"),
             (HelperName::UnwrapOption, "unwrapOption"),
             (HelperName::UnwrapResult, "unwrapResult"),
@@ -8623,6 +8657,8 @@ func F() {
             (HelperName::ProductFloats, "productFloats"),
             (HelperName::CollectIter, "collectIter"),
             (HelperName::CollectText, "collectText"),
+            (HelperName::CollectMap, "collectMap"),
+            (HelperName::CollectSet, "collectSet"),
             (HelperName::ExhaustIter, "exhaustIter"),
             (HelperName::UntilNone, "untilNone"),
             (HelperName::UntilErr, "untilErr"),
