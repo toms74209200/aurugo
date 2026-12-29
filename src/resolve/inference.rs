@@ -301,6 +301,7 @@ struct Inference<'a> {
     captured: Vec<Captured>,
     shared: HashSet<LocalId>,
     changed_behind_by_closures: HashSet<LocalId>,
+    lent_from: Vec<(Inferred, Option<LocalId>)>,
     flow: Flow,
     repeats: Option<Repeats>,
     float_tests: Vec<FloatTest>,
@@ -477,6 +478,7 @@ fn inferred<'a>(
         captured: Vec::new(),
         shared: HashSet::new(),
         changed_behind_by_closures: HashSet::new(),
+        lent_from: Vec::new(),
         flow: Flow::default(),
         repeats: None,
         float_tests: Vec::new(),
@@ -2205,6 +2207,7 @@ impl<'a> Inference<'a> {
                     let ty = self.unknowns.reference(line, ty);
                     return Ok(Expr { ty, kind });
                 }
+                self.lends(&operand);
                 self.asked(Postponed::Borrow {
                     line,
                     operand: operand.ty,

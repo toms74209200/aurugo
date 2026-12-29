@@ -41,6 +41,20 @@ fn moved_behind_a_reference() -> usize {
     let mut other = *lent(&next);
     other() * 10 + other()
 }
+fn moved_behind_a_reference_each_time(starts: &[usize]) -> usize {
+    let mut total = 0;
+    for start in starts {
+        let mut count = *start;
+        let next = same(move || {
+            count += 1;
+            count
+        });
+        let borrowed = vec![lent(&next)];
+        let mut other = *borrowed[0];
+        total = total * 100 + other() * 10 + other();
+    }
+    total
+}
 fn copied_in_one_branch_of_two(first: bool) -> usize {
     let mut count = 1;
     let mut next = same_of_two(move || {
@@ -171,6 +185,7 @@ fn shown_after_a_later_read_with_an_iterator(mut values: Vec<usize>, added: &[us
 
 pub fn run() {
     println!("{} {}", moved_once(), moved_behind_a_reference());
+    println!("{}", moved_behind_a_reference_each_time(&vec![1, 4]));
     println!("{}", copied_in_one_branch_of_two(true));
     println!("{}", copied_in_one_branch_of_two(false));
     println!("{}", copied_before_a_return(None));

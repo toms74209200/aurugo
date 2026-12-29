@@ -11,7 +11,7 @@ use crate::program::{
     Arm, Binding, Case, Constant, Constructed, Control, Ends, Fixed, Inside, Kind, LastArm, Let,
     LocalId, Number, Pattern, Statement, Storage, Tried, Type,
 };
-use crate::resolve::flow::{Event, Held, Point};
+use crate::resolve::flow::{Event, Point};
 use crate::resolve::inference::alternatives::leaves;
 use crate::resolve::inference::references::{Bound, Holding, Provenance};
 use crate::resolve::inference::statements::{End, Evaluated, discarded};
@@ -1350,8 +1350,7 @@ impl Inference<'_> {
         let local = LocalId(self.locals.len());
         self.locals.push((name.to_string(), ty));
         self.visible.push(local);
-        let of = Held::Local(local);
-        self.flow.takes(Event::NewValue { of });
+        self.flow.takes(Event::NewValue { of: local });
         Ok(local)
     }
 }

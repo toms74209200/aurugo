@@ -18,7 +18,7 @@ pub(crate) enum Held {
 pub(crate) enum Event {
     Read { line: usize, of: Held },
     Copied { line: usize, of: Held },
-    NewValue { of: Held },
+    NewValue { of: LocalId },
 }
 
 #[derive(Default)]
@@ -133,27 +133,30 @@ impl Flow {
     pub(crate) fn used_after_a_copy<S: PartialEq>(
         &self,
         state: impl Fn(Held) -> Option<S>,
+        replaced: impl Fn(LocalId) -> Vec<S>,
     ) -> Option<(usize, Held)> {
-        let states = self.points.iter().map(|Reached { event, .. }| {
-            let (Event::Read { of, .. } | Event::Copied { of, .. } | Event::NewValue { of }) =
-                (*event)?;
-            state(of)
+        let states = self.points.iter().map(|Reached { event, .. }| match event {
+            Some(Event::Read { of, .. } | Event::Copied { of, .. }) => {
+                state(*of).into_iter().collect()
+            }
+            Some(Event::NewValue { of }) => replaced(*of),
+            None => Vec::new(),
         });
-        let states: Vec<Option<S>> = states.collect();
+        let states: Vec<Vec<S>> = states.collect();
         let mut points = self.points.iter().zip(&states);
         points.find_map(|(Reached { before, event }, state)| {
             let (line, of) = match (*event)? {
                 Event::Read { line, of } | Event::Copied { line, of } => (line, of),
                 Event::NewValue { .. } => return None,
             };
-            let not_copied = self.not_copied((state.as_ref()?, &states), before, HashSet::new());
+            let not_copied = self.not_copied((state.first()?, &states), before, HashSet::new());
             not_copied.is_break().then_some((line, of))
         })
     }
 
     fn not_copied<S: PartialEq>(
         &self,
-        (sought, states): (&S, &[Option<S>]),
+        (sought, states): (&S, &[Vec<S>]),
         before: &[Point],
         seen: HashSet<Point>,
     ) -> ControlFlow<(), HashSet<Point>> {
@@ -162,7 +165,7 @@ impl Flow {
                 return ControlFlow::Continue(seen);
             }
             let Reached { before, event } = &self.points[point.0];
-            let is_sought = states[point.0].as_ref() == Some(sought);
+            let is_sought = states[point.0].contains(sought);
             match event {
                 Some(Event::Copied { .. }) if is_sought => ControlFlow::Break(()),
                 Some(Event::NewValue { .. }) if is_sought => ControlFlow::Continue(seen),
@@ -268,6 +271,26 @@ mod tests {
             ),
             ("let &b = &own;", None),
             (
+                "for a in v { let d = move || { n += 1; n }; let b = &d; t(*b); }",
+                None,
+            ),
+            (
+                "for a in v { let d = move || { n += 1; n }; let b = vec![&d]; t(*b[0]); }",
+                None,
+            ),
+            (
+                "let a = vec![&own]; for b in v {\nlet d = *a[0]; t(d); }",
+                Some("closure"),
+            ),
+            (
+                "let a = vec![&own]; for b in v {\nlet d = *a[0]; let e = &d; t(*e); }",
+                Some("closure"),
+            ),
+            (
+                "let a = &move || { n += 1; n }; let b = vec![a]; for d in v {\nlet e = *b[0]; t(e); }",
+                Some("closure"),
+            ),
+            (
                 "let a = vec![&own]; \nfor &b in a { t(b); }",
                 Some("closure"),
             ),
@@ -304,7 +327,8 @@ mod tests {
 
     #[test]
     fn when_used_after_a_copy_with_closure_then_returns_whether_the_use_can_follow_the_body() {
-        let of = Held::Local(LocalId(RandomState::new().hash_one("local") as usize));
+        let local = LocalId(RandomState::new().hash_one("local") as usize);
+        let of = Held::Local(local);
         let line = RandomState::new().hash_one("line") as usize;
         let cases = [
             (Capturing::AsUsed, Some((line, of))),
@@ -313,13 +337,13 @@ mod tests {
         for (capturing, expected) in cases {
             let mut flow = Flow::default();
             let around = flow.enters_closure();
-            flow.takes(Event::NewValue { of });
+            flow.takes(Event::NewValue { of: local });
             flow.takes(Event::Copied { line, of });
             flow.returns();
             flow.leaves_closure(capturing, around);
             flow.takes(Event::Read { line, of });
 
-            let found = flow.used_after_a_copy(Some);
+            let found = flow.used_after_a_copy(Some, |local| vec![Held::Local(local)]);
 
             assert_eq!(found, expected, "{capturing:?}");
         }

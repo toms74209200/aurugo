@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::iter;
 use std::ops::Range;
 
 use crate::error::{Error, Reason};
@@ -97,18 +98,37 @@ impl Inference<'_> {
         self.flow.takes(Event::Copied { line, of });
     }
 
+    pub(super) fn lends(&mut self, operand: &OpenExpr) {
+        let from = match operand.kind {
+            Kind::Local(local) => Some(local),
+            _ => None,
+        };
+        self.lent_from.push((operand.ty, from));
+    }
+
     pub(super) fn second_state(&self) -> Option<Error> {
-        let (line, of) = self.flow.used_after_a_copy(|held| match held {
+        let itself = |ty| match self.unknowns.found(ty) {
+            Inferred::Reference(_) | Inferred::MutableReference(_) => None,
+            Inferred::Value(value) => self.with_its_own_state(value),
+        };
+        let state = |held| match held {
             Held::Local(local) => {
                 let (_, value) = self.unknowns.behind(self.locals[local.0].1);
                 let closure = self.with_its_own_state(value);
                 closure.map(|_| State::OfLocal(local))
             }
-            Held::BehindReference(ty) => match self.unknowns.found(ty) {
-                Inferred::Reference(_) | Inferred::MutableReference(_) => None,
-                Inferred::Value(value) => self.with_its_own_state(value).map(State::OfClosure),
-            },
-        })?;
+            Held::BehindReference(ty) => itself(ty).map(State::OfClosure),
+        };
+        let replaced = |local: LocalId| {
+            let closure = itself(self.locals[local.0].1);
+            let lent_only_by_it = closure.filter(|closure| {
+                let mut lent = self.lent_from.iter();
+                lent.all(|(ty, from)| *from == Some(local) || itself(*ty) != Some(*closure))
+            });
+            let behind = lent_only_by_it.map(State::OfClosure);
+            iter::once(State::OfLocal(local)).chain(behind).collect()
+        };
+        let (line, of) = self.flow.used_after_a_copy(state, replaced)?;
         let construct = "copy of a closure that changes what it captured";
         let name = match of {
             Held::Local(local) => self.locals[local.0].0.clone(),
@@ -361,8 +381,7 @@ impl Inference<'_> {
         self.changing(place);
         let mut steps = place.steps.iter();
         if let (Root::Itself(local), []) = (place.root, &place.steps[..]) {
-            let of = Held::Local(local);
-            self.flow.takes(Event::NewValue { of });
+            self.flow.takes(Event::NewValue { of: local });
         }
         if steps.all(|step| matches!(step, Step::Field(..) | Step::Unboxed(_))) {
             let of_loops = self.loops.iter().map(|enclosing| enclosing.used_before);
