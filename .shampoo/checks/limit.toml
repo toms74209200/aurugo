@@ -1,0 +1,2 @@
+command = "scripts/brief.sh scripts/test-limit.sh"
+size = "medium"
