@@ -138,6 +138,12 @@ pub fn passed_on() {
     let mut all = ordered("c", 3);
     let change = |x| (raised(x), 1);
     println!("{:?} {all:?}", change(&mut all));
+    let mut boxed = Box::new(1);
+    let through = |x| x;
+    add_one(through(&mut boxed));
+    let show = |x| println!("{} {x}", &mut 3i32 <= x);
+    show(through(&mut boxed));
+    println!("{boxed}");
 }
 
 pub fn set_later() {
@@ -170,6 +176,9 @@ pub fn set_later() {
     let copy = held.clone();
     advance(held);
     println!("{a} {b} {copy:?} {held:?}");
+    let written: &mut i32;
+    written = &mut b;
+    println!("{written}");
     let mut text = "é".to_string();
     let end: _;
     end = &mut text;
