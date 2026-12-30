@@ -2194,10 +2194,8 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; struct S {{ v: Vec<u8> }}
-                fn g(a: u8) -> usize {{ a as usize }} fn k(a: u8) -> String {{ a.to_string() }}
-                fn t(a: usize, b: &str) -> usize {{ a + b.len() }} fn r(a: usize, b: u8) -> usize {{ a + b as usize }}
-                fn u(a: usize, b: &mut u8) {{ *b = a as u8; }} fn w(a: usize, b: &mut [u8]) {{ b[a] = 1; }}
+                "fn g(a: u8) -> usize {{ a as usize }} fn k(a: u8) -> String {{ a.to_string() }}
+                fn t(a: usize, b: &str) -> usize {{ a + b.len() }}
                 fn f({parameters}) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
@@ -2315,7 +2313,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ v: Vec<u8> }} struct C {{ b: Option<&'static B>, n: Box<u8> }} struct B {{ c: C }}
                 fn g(a: u8) -> usize {{ a as usize }} fn k(a: u8) -> String {{ a.to_string() }}
-                fn t(a: usize, b: &str) -> usize {{ a + b.len() }} fn r(a: usize, b: u8) -> usize {{ a + b as usize }}
+                fn r(a: usize, b: u8) -> usize {{ a + b as usize }}
                 fn u(a: usize, b: &mut u8) {{ *b = a as u8; }} fn w(a: usize, b: &mut [u8]) {{ b[a] = 1; }}
                 fn f({parameters}) {{ {body} }}"
             );
