@@ -44,14 +44,14 @@ impl<'s> Lending<'s> {
     }
 }
 
-pub(super) struct Changing {
+pub(super) struct LentMap {
     map: OpenExpr,
     entry: [Slot; 2],
     item: Item,
 }
 
-pub(super) enum InTurn {
-    Changing(Changing),
+pub(super) enum Over {
+    Map(LentMap),
     Items(OpenExpr),
 }
 
@@ -92,29 +92,29 @@ impl Inference<'_> {
         }
     }
 
-    pub(super) fn in_turn(&mut self, source: &syntax::Expr) -> Result<InTurn, Error> {
+    pub(super) fn in_turn(&mut self, source: &syntax::Expr) -> Result<Over, Error> {
         let line = source.line;
         let items = match Lending::new(source) {
             Some(lending) => match self.lent_in_turn(line, lending)? {
-                InTurn::Items(items) => self.started(line, items)?,
-                changing @ InTurn::Changing(_) => return Ok(changing),
+                Over::Items(items) => self.started(line, items)?,
+                map @ Over::Map(_) => return Ok(map),
             },
             None => self.source(source)?,
         };
         Ok(match self.map_lent(items.ty) {
-            Some(entry) => InTurn::Changing(Changing {
+            Some(entry) => Over::Map(LentMap {
                 map: items,
                 entry,
                 item: Item::Entry,
             }),
-            None => InTurn::Items(items),
+            None => Over::Items(items),
         })
     }
 
     pub(super) fn each_changed(
         &mut self,
         method: &syntax::Segment,
-        map: Changing,
+        map: LentMap,
         arguments: &[syntax::Expr],
     ) -> Result<Evaluated, Error> {
         let line = method.name.line;
@@ -139,7 +139,7 @@ impl Inference<'_> {
         &mut self,
         line: usize,
         Lending { of, method, item }: Lending<'_>,
-    ) -> Result<InTurn, Error> {
+    ) -> Result<Over, Error> {
         let read_before = self.reads.len();
         let of = self.receiver(of)?;
         let entry = self.in_map(&of).filter(|_| {
@@ -149,7 +149,7 @@ impl Inference<'_> {
         });
         let Some(entry) = entry else {
             let called = self.method_on((of, read_before), method, &[], None)?;
-            return Ok(InTurn::Items(self.value_of(line, called)?));
+            return Ok(Over::Items(self.value_of(line, called)?));
         };
         let map = match (self.map_lent(of.expr().ty), &of.expr().kind) {
             (Some(_), kind) if !matches!(kind, Kind::Local(_)) => of.itself(),
@@ -162,7 +162,7 @@ impl Inference<'_> {
                 self.value_of(line, lent)?
             }
         };
-        Ok(InTurn::Changing(Changing { map, entry, item }))
+        Ok(Over::Map(LentMap { map, entry, item }))
     }
 
     fn path(&self, place: &OpenPlace) -> Option<OpenExpr> {
@@ -209,7 +209,7 @@ impl Inference<'_> {
     pub(super) fn turns(
         &mut self,
         line: usize,
-        Changing { map, entry, item }: Changing,
+        LentMap { map, entry, item }: LentMap,
         pattern: AtLeastOne<&syntax::Pattern>,
     ) -> Result<Turns, Error> {
         let outside = self.visible.len();

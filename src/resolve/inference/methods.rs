@@ -15,7 +15,7 @@ use crate::program::{
     Position, Statement, Taking, TraitId, Type, TypeId, Walk,
 };
 use crate::resolve::generics::LibraryTrait;
-use crate::resolve::inference::entries::{InTurn, Lending};
+use crate::resolve::inference::entries::{Lending, Over};
 use crate::resolve::inference::fitting::Fit;
 use crate::resolve::inference::maps::Entry;
 use crate::resolve::inference::parts::Searched;
@@ -181,10 +181,10 @@ impl<'a> Inference<'a> {
                 && let Some(lending) = Lending::new(receiver) =>
             {
                 match self.lent_in_turn(receiver.line, lending)? {
-                    InTurn::Changing(map) => {
+                    Over::Map(map) => {
                         return self.each_changed(method, map, arguments);
                     }
-                    InTurn::Items(items) => items.into(),
+                    Over::Items(items) => items.into(),
                 }
             }
             _ => self.receiver(receiver)?,

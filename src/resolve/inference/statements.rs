@@ -20,7 +20,7 @@ use crate::resolve::flow::{Left, Point};
 use crate::resolve::from_end::{FromEnd, Order};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
-use crate::resolve::inference::entries::{Changing, InTurn, Turns};
+use crate::resolve::inference::entries::{LentMap, Over, Turns};
 use crate::resolve::inference::iterators::{Walked, walked};
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::{OpenPlace, dereference};
@@ -659,8 +659,8 @@ impl<'a> Inference<'a> {
                 self.flow.goes_to(again);
                 self.flow.may_go_to(after);
                 match items {
-                    InTurn::Changing(map) => self.turns(over.line, map, pattern.borrowed())?,
-                    InTurn::Items(items) => {
+                    Over::Map(map) => self.turns(over.line, map, pattern.borrowed())?,
+                    Over::Items(items) => {
                         let (form, taken_apart) = self.over(over.line, items, pattern)?;
                         Turns::of(form, taken_apart)
                     }
@@ -685,7 +685,7 @@ impl<'a> Inference<'a> {
     pub(super) fn for_each(
         &mut self,
         line: usize,
-        map: Changing,
+        map: LentMap,
         (pattern, body): (&syntax::Pattern, &syntax::Expr),
     ) -> Result<Evaluated, Error> {
         let around = self.around();
