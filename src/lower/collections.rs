@@ -678,6 +678,33 @@ mod tests {
     }
 
     #[test]
+    fn when_change_with_sort_of_a_value_in_a_map_then_returns_no_store_as_it_is_sorted_in_place() {
+        let cases = [
+            (
+                "use std::collections::HashMap; fn f(m: &mut HashMap<u8, Vec<u8>>) { m.get_mut(&1).unwrap().sort(); }",
+                "var value []uint8 = unwrapOption(getValue(*m, 1))
+                slices.Sort(value)",
+            ),
+            (
+                "use std::collections::HashMap; struct S { v: Vec<u8> } fn f(m: &mut HashMap<u8, S>) { m.get_mut(&1).unwrap().v.sort(); }",
+                "var value S = unwrapOption(getValue(*m, 1))
+                slices.Sort(value.V)",
+            ),
+        ];
+        for (source, expected) in cases {
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{source}");
+        }
+    }
+
+    #[test]
     fn when_change_with_dedup_in_each_place_then_returns_the_vector_stored_there() {
         let cases = [
             (

@@ -9970,6 +9970,8 @@ func F() {
             (called(Callee::Len), "len(elementAt(a, b))"),
             (called(Callee::NewBox), "NewBox(elementAt(a, b))"),
             (called(Callee::CopyEntries), "maps.Copy(a[b])"),
+            (called(Callee::Sort), "slices.Sort(a[b])"),
+            (called(Callee::Compact), "slices.Compact(a[b])"),
             (
                 called(Callee::Item(ExportedName::from("f").into())),
                 "F(a[b])",
