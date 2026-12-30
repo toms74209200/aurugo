@@ -33,6 +33,21 @@ impl Inference<'_> {
             let kind = Kind::Read { receiver, method };
             return Ok(Expr { ty, kind }.into());
         }
+        let changed = |inference: &mut Self, receiver| {
+            let place = inference.changed_inside(receiver);
+            place.ok_or_else(|| unsupported("target of the method"))
+        };
+        if let ("dedup", Receiver::Vec, []) = (name.text.as_str(), of, arguments) {
+            let place = changed(self, receiver)?;
+            let element = Inferred::Value(Value::Open(element));
+            self.obligations.push(Obligation {
+                line,
+                derived: Derived::Equality,
+                ty: element,
+            });
+            let change = Change::Dedup { element };
+            return Ok(Statement::Change { place, change }.into());
+        }
         let called = vectors::method(&name.text, of);
         let called = called.and_then(|called| called.given(arguments));
         let called = called.ok_or_else(|| {
@@ -53,10 +68,6 @@ impl Inference<'_> {
                 },
             });
         }
-        let changed = |inference: &mut Self, receiver| {
-            let place = inference.changed_inside(receiver);
-            place.ok_or_else(|| unsupported("target of the method"))
-        };
         let (kind, returned) = match called {
             Called::Reading(method, returned) => {
                 let receiver = Box::new(receiver);
@@ -271,6 +282,8 @@ mod tests {
             ("m.sort_unstable()", "()"),
             ("t.sort()", "()"),
             ("w[0][1..].sort()", "()"),
+            ("w.dedup()", "()"),
+            ("m.dedup()", "()"),
             ("s.is_sorted()", "bool"),
             ("q[0].is_sorted()", "bool"),
             ("v.extend(m.clone())", "()"),
@@ -376,6 +389,8 @@ mod tests {
             ("v.clone()\n.truncate(0);", target, "truncate"),
             ("v.clone()\n.reverse();", target, "reverse"),
             ("v.clone()\n.sort();", target, "sort"),
+            ("v.clone()\n.dedup();", target, "dedup"),
+            ("v\n.dedup_by_key(|a| *a / 2);", of_vec, "dedup_by_key"),
             ("v\n.sort_by(|a, b| b.cmp(a));", of_vec, "sort_by"),
             ("s\n.is_sorted_by(|a, b| a < b);", of_slice, "is_sorted_by"),
             ("v.clone()\n.swap(0, 1);", target, "swap"),

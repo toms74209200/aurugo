@@ -357,6 +357,7 @@ names_of_go!(
         SwapElements "swapElements",
         TruncateSlice "truncateSlice",
         MoveElements "moveElements",
+        DedupElements "dedupElements",
         RetainElements "retainElements",
         RetainEntries "retainEntries",
         RetainMembers "retainMembers",
@@ -662,6 +663,7 @@ impl HelperName {
             | HelperName::SwapElements
             | HelperName::TruncateSlice
             | HelperName::MoveElements
+            | HelperName::DedupElements
             | HelperName::RetainElements
             | HelperName::RetainEntries
             | HelperName::RetainMembers
@@ -1015,6 +1017,7 @@ impl HelperName {
             | HelperName::SwapElements
             | HelperName::TruncateSlice
             | HelperName::MoveElements
+            | HelperName::DedupElements
             | HelperName::RetainElements
             | HelperName::TakeEntries
             | HelperName::InsertValue

@@ -591,6 +591,7 @@ pub(crate) enum Callee {
     Repeat,
     Reverse,
     Sort,
+    Compact,
     Backward,
     Contains,
     IsSorted,
@@ -1890,6 +1891,7 @@ impl Callee {
             | Callee::Repeat
             | Callee::Reverse
             | Callee::Sort
+            | Callee::Compact
             | Callee::Strings(
                 StringsFunction::Repeat
                 | StringsFunction::ContainsFunc
@@ -1981,6 +1983,7 @@ impl Callee {
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
             Callee::Sort => write!(f, "{}.Sort", Package::Slices),
+            Callee::Compact => write!(f, "{}.Compact", Package::Slices),
             Callee::Backward => write!(f, "{}.Backward", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
             Callee::IsSorted => write!(f, "{}.IsSorted", Package::Slices),
@@ -3434,6 +3437,19 @@ func (it *splitIter) Next() Option[string] {
 		change(&value)
 		values[key] = value
 	}
+}"#,
+            ),
+            HelperName::DedupElements => (
+                "removes the elements that are equal to the last one before them that is kept.",
+                r#"[T any](values []T, equal func(a, b T) bool) []T {
+	kept := values[:min(1, len(values))]
+	for _, value := range values[len(kept):] {
+		if !equal(value, kept[len(kept)-1]) {
+			kept = append(kept, value)
+		}
+	}
+	clear(values[len(kept):])
+	return kept
 }"#,
             ),
             HelperName::RetainElements => (
@@ -8662,6 +8678,7 @@ func F() {
             (HelperName::SwapElements, "swapElements"),
             (HelperName::TruncateSlice, "truncateSlice"),
             (HelperName::MoveElements, "moveElements"),
+            (HelperName::DedupElements, "dedupElements"),
             (HelperName::RetainElements, "retainElements"),
             (HelperName::RetainEntries, "retainEntries"),
             (HelperName::RetainMembers, "retainMembers"),

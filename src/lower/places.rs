@@ -381,6 +381,15 @@ impl Lowering<'_, '_> {
                 let opened = opened.with_after(after);
                 (reached.before, opened, vec![changed])
             }
+            Change::Dedup { element } => {
+                let steps = self.evaluated(place);
+                let reached = self.reached((place, Used::Calculated), steps, Vec::new(), &[]);
+                let reached = self.without_calls(reached, Again::InTheStatement);
+                self.changed(place.root);
+                let value = self.deduplicated(element, reached.read());
+                let stored = self.store(reached.start, reached.steps, value);
+                return reached.before.into_iter().chain(stored).collect();
+            }
             Change::Call(call) => {
                 let (before, opened, callee, arguments) = self.changing(place, call);
                 let changed = go::Statement::Call { callee, arguments };
