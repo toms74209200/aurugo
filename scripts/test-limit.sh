@@ -49,6 +49,10 @@ kill "$(<child.txt)" || fail "child that outlives the program: limit.sh waits fo
 echo unknown >unfinished.txt || exit 2
 LIMIT_UNFINISHED=unfinished.txt expect "missing program" 125 "" "limit.sh: prlimit: failed to execute ./missing: No such file or directory" "$limit" ./missing
 [ "$(<unfinished.txt)" = "prlimit: failed to execute ./missing: No such file or directory" ] || fail "missing program: the reason is \"$(<unfinished.txt)\""
+LIMIT_UNFINISHED=unfinished.txt "$limit" true >&- 2>stderr.txt
+status=$?
+[ "$status" -eq 125 ] || fail "closed standard output: exit status $status, expected 125"
+[ "$(<unfinished.txt)" = "cannot start true" ] || fail "closed standard output: the reason is \"$(<unfinished.txt)\""
 LIMIT_UNFINISHED=unfinished.txt expect "program that ran" 255 "" "" "$limit" sh -c 'exit 255'
 [ ! -e unfinished.txt ] || fail "program that ran: the file for a reason stays"
 

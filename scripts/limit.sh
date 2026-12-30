@@ -25,8 +25,8 @@ echo 2>/dev/null >"$errors" || fail "$(echo 2>&1 >"$errors")"
 exec 3>&1
 # the status comes from a pipeline, as bash can lose that of a process substitution: a child that
 # ends before bash has noted it is never found again, and `wait` then gives 255
-(exec 5>&1 >&3 3>&- && echo "$BASHPID" >&5 && exec setpriv --pdeathsig KILL \
-	prlimit --core=1 --data=$((memory_mib << 20)) --fsize=$((file_mib << 20)) "$@" 2>"$errors") | {
+(exec 5>&1 >&3 3>&- 2>"$errors" && echo "$BASHPID" >&5 && exec setpriv --pdeathsig KILL \
+	prlimit --core=1 --data=$((memory_mib << 20)) --fsize=$((file_mib << 20)) "$@") | {
 	# bash would report there a program that a signal ends
 	exec 4>&2 2>/dev/null
 	read -r program
@@ -36,6 +36,7 @@ exec 3>&1
 }
 status=$?
 exec 2>&4 4>&-
+[ -n "$program" ] || fail "cannot start $1"
 if [ "$status" -ne 0 ] && read -r first <"$errors"; then
 	case $first in
 	"$0: "* | "setpriv: "* | "prlimit: "*) fail "$first" ;;
