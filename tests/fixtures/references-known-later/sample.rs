@@ -142,6 +142,7 @@ pub fn passed_on() {
     let through = |x| x;
     add_one(through(&mut boxed));
     let show = |x| println!("{} {x}", &mut 3i32 <= x);
+    let through = |x| x;
     show(through(&mut boxed));
     println!("{boxed}");
 }
