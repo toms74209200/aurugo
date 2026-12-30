@@ -1287,10 +1287,11 @@ enum Feature {
     Sets,
     CollectedMaps,
     ChangedElements,
+    Sorts,
 }
 
 impl Feature {
-    const ALL: [Feature; 37] = [
+    const ALL: [Feature; 38] = [
         Feature::Scopes,
         Feature::LibraryNames,
         Feature::ChosenImpls,
@@ -1328,6 +1329,7 @@ impl Feature {
         Feature::Sets,
         Feature::CollectedMaps,
         Feature::ChangedElements,
+        Feature::Sorts,
     ];
 }
 
@@ -1857,6 +1859,70 @@ impl Element {
             Element::Tuple => "(u8, String)",
             Element::Option => "Option<Vec<u8>>",
             Element::Watched => "Watched",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Order {
+    Total,
+    Partial,
+    Missing,
+}
+
+#[derive(Clone, Copy)]
+struct Repeated {
+    written: &'static str,
+    made: &'static str,
+    order: Order,
+}
+
+impl Repeated {
+    const ALL: [Repeated; 17] = [
+        Repeated::new("u8", "n", Order::Total),
+        Repeated::new("i8", "(n * 50) as i8", Order::Total),
+        Repeated::new("i64", "2 - n as i64", Order::Total),
+        Repeated::new("usize", "n as usize", Order::Total),
+        Repeated::new("char", "(n * 40 + 40) as char", Order::Total),
+        Repeated::new("String", "\"é\".repeat(n as usize)", Order::Total),
+        Repeated::new(
+            "&'static str",
+            "match n { 0 => \"b\", 1 => \"\", 2 => \"é\", 3 => \"ab\", _ => \"B\" }",
+            Order::Total,
+        ),
+        Repeated::new(
+            "f64",
+            "match n { 0 => -0.0, 1 => 0.0, 2 => f64::NAN, _ => n as f64 }",
+            Order::Partial,
+        ),
+        Repeated::new("f32", "n as f32 / 2.0", Order::Partial),
+        Repeated::new("bool", "n > 1", Order::Missing),
+        Repeated::new("Vec<u8>", "vec![n / 2]", Order::Missing),
+        Repeated::new("Box<u8>", "Box::new(n / 2)", Order::Missing),
+        Repeated::new(
+            "Held<u8>",
+            "Held { value: n / 2, items: vec![n / 3] }",
+            Order::Missing,
+        ),
+        Repeated::new(
+            "Way<Vec<u8>, u8>",
+            "if n < 2 { Way::V0 } else { Way::V1(vec![n / 2]) }",
+            Order::Missing,
+        ),
+        Repeated::new("(u8, String)", "(n / 2, String::new())", Order::Missing),
+        Repeated::new("Watched", "Watched { value: n / 2 }", Order::Missing),
+        Repeated::new(
+            "Option<Watched>",
+            "Some(Watched { value: n / 2 })",
+            Order::Missing,
+        ),
+    ];
+
+    const fn new(written: &'static str, made: &'static str, order: Order) -> Self {
+        Repeated {
+            written,
+            made,
+            order,
         }
     }
 }
@@ -4632,6 +4698,62 @@ impl Generator {
             Feature::Sets => self.changed_sets(),
             Feature::CollectedMaps => self.collected_maps(scope),
             Feature::ChangedElements => self.changed_elements(scope),
+            Feature::Sorts => self.sorted_vectors(),
+        }
+    }
+
+    fn sorted_vectors(&mut self) -> String {
+        let Repeated {
+            written,
+            made,
+            order,
+        } = self.one_of(&Repeated::ALL);
+        let [length, seed] = [71, 65_537].map(|limit| self.below(limit));
+        let kinds = 1 + self.below(6);
+        let steps = (0..2 + self.below(4)).map(|_| {
+            let step = self.step_of_sorts(order);
+            self.calls += 1;
+            let call = self.calls;
+            format!("{{ {step} }} trace_owned({call}, format!(\"{{first:?}} {{rows:?}}\"));")
+        });
+        let steps: Vec<String> = steps.collect();
+        format!(
+            "{{ let mut last = {seed}usize; let mut first: Vec<{written}> = Vec::new(); \
+             while first.len() < {length} {{ last = (last * 75 + 74) % 65_537; \
+             let n = (last / 7 % {kinds}) as u8; first.push({made}); }} \
+             let mut rows = vec![first[{length} / 2..].to_vec(), first.clone()]; {} }}",
+            steps.join(" ")
+        )
+    }
+
+    fn step_of_sorts(&mut self, order: Order) -> String {
+        self.calls += 1;
+        let call = self.calls;
+        let row = self.below(2);
+        let traced = format!("rows[trace_usize({call}, {row})]");
+        let place = self.one_of(&["first", &traced, "row", "lent"]);
+        let part = match self.below(3) {
+            0 => "",
+            1 => "[len / 3..]",
+            _ => "[len / 4..len / 2]",
+        };
+        let equal = format!("{place}.dedup();");
+        let rising = format!("trace_bool({call}, {place}{part}.is_sorted());");
+        let sorted = format!("{place}{part}.sort();");
+        let step = match (order, self.below(4)) {
+            (Order::Total, 0) => sorted,
+            (Order::Total, 1) => format!("{place}{part}.sort_unstable(); {rising}"),
+            (Order::Total, 2) => format!("{sorted} {equal}"),
+            (Order::Total | Order::Partial, _) => format!("{rising} {equal}"),
+            (Order::Missing, _) => equal,
+        };
+        match place {
+            "row" => format!("for row in &mut rows {{ let len = row.len(); {step} }}"),
+            "lent" => format!(
+                "let len = first.len(); let mut lent: Vec<_> = first.iter().collect(); {step} \
+                 trace_owned({call}, format!(\"{{lent:?}}\"));"
+            ),
+            _ => format!("let len = {place}.len(); {step}"),
         }
     }
 
