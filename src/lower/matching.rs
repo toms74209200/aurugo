@@ -88,7 +88,7 @@ impl<'a> Selection<'a> {
 
 pub(super) struct Assertion {
     subject: go::Expr,
-    read: go::Expr,
+    asserted_on: go::Expr,
     variant: go::Instance,
     value: LocalName,
     used: Used,
@@ -132,7 +132,7 @@ impl Assertions {
                 Used::OnlyWhetherItHolds => None,
             },
             holds: assertion.holds,
-            subject: assertion.read,
+            subject: assertion.asserted_on,
             variant: assertion.variant,
         });
         made.collect()
@@ -1204,10 +1204,10 @@ impl Lowering<'_, '_> {
         let index = same.unwrap_or(next);
         if index == next {
             known.push(next);
-            let read = self.read_if_any(subject);
+            let asserted_on = self.read_if_any(subject);
             assertions.made.push(Assertion {
                 subject: subject.clone(),
-                read,
+                asserted_on,
                 value: self.scope.introduce(&format!("as{}", variant.name)),
                 used: Used::OnlyWhetherItHolds,
                 holds: self.scope.introduce(&format!("is{}", variant.name)),
