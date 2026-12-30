@@ -357,6 +357,7 @@ impl<'a> Inference<'a> {
                     _ => *operand,
                 }
             }
+            Kind::Dereference(operand) if self.unknowns.is_lent(self.locals[local.0].1) => *operand,
             kind => Expr { ty, kind },
         });
         Let { local, init }
@@ -938,7 +939,7 @@ impl<'a> Inference<'a> {
         match pattern.whole() {
             Whole::Unnamed => (None, None),
             Whole::Named(local)
-                if self.is_mutable(ty) == self.is_mutable(self.locals[local.0].1) =>
+                if self.unknowns.is_lent(ty) == self.unknowns.is_lent(self.locals[local.0].1) =>
             {
                 if self.is_mutable(ty) {
                     self.changes.push(Root::Behind(local));

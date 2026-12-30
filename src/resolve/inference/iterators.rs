@@ -2144,26 +2144,6 @@ mod tests {
     fn when_resolve_with_elements_that_change_then_returns_what_is_refused_with_its_line() {
         let cases = [
             (
-                "for x in v.iter_mut()\n.filter(|x| **x > 1) {}",
-                "mutable reference inside",
-                "&",
-            ),
-            (
-                "v.iter_mut()\n.inspect(|x| {}).count();",
-                "mutable reference inside",
-                "&",
-            ),
-            (
-                "v.iter_mut()\n.skip_while(|x| true).count();",
-                "mutable reference inside",
-                "&",
-            ),
-            (
-                "v.iter_mut()\n.take_while(|x| true).count();",
-                "mutable reference inside",
-                "&",
-            ),
-            (
                 "v.iter_mut()\n.find(|x| true);",
                 "mutable reference inside",
                 "Option",
@@ -2171,10 +2151,60 @@ mod tests {
             (
                 "v.iter_mut()\n.max_by_key(|x| **x);",
                 "mutable reference inside",
+                "Option",
+            ),
+            (
+                "v.iter_mut().filter(|x| {\nlet q = Some(x); true }).count();",
+                "mutable reference inside",
+                "Some",
+            ),
+            (
+                "v.iter_mut().filter(|x| {\nlet q = vec![x]; true }).count();",
+                "mutable reference inside",
+                "Vec",
+            ),
+            (
+                "v.iter_mut().filter(|x| {\nlet q = (x, 1); true }).count();",
+                "mutable reference inside",
+                "(..)",
+            ),
+            (
+                "v.iter_mut().filter(|ref x| {\nlet q = Some(x); true }).count();",
+                "mutable reference inside",
+                "Some",
+            ),
+            (
+                "v.iter_mut().filter(|x| { let a = vec![1];\na.iter().map(|_| x).enumerate().count() > 0 }).count();",
+                "mutable reference inside",
+                "enumerate",
+            ),
+            (
+                "v.iter_mut().filter(|x| { let a = vec![1];\na.iter().map(|_| x).zip(1..).count() > 0 }).count();",
+                "mutable reference inside",
+                "zip",
+            ),
+            (
+                "v.iter_mut().filter(|x| { let c = |y:\n&_| true; c(x) }).count();",
+                "mutable reference inside",
                 "&",
             ),
             (
-                "v.iter_mut().enumerate()\n.filter(|p| true).count();",
+                "v.iter_mut().filter(|x| {\nlet q = &*x; true }).count();",
+                "operator on a reference",
+                "&",
+            ),
+            (
+                "v.iter_mut().filter(|x| {\nlet q = vec![x, &5]; true }).count();",
+                "shared reference beside one to",
+                "&mut",
+            ),
+            (
+                "v.iter_mut().filter(|x| {\nlet q = vec![&5, x]; true }).count();",
+                "shared reference beside one to",
+                "&mut",
+            ),
+            (
+                "let c = |x:\n&_| true; v.iter_mut().filter(c).count();",
                 "mutable reference inside",
                 "&",
             ),

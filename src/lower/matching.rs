@@ -577,6 +577,11 @@ impl Lowering<'_, '_> {
         place: go::Expr,
         closing: impl FnOnce() -> Closing,
     ) -> go::Expr {
+        if let Type::Reference(to) = &self.locals[local.0].ty
+            && pointee(to).is_some()
+        {
+            return place.address();
+        }
         if !self.is_pointer(local) {
             return place;
         }

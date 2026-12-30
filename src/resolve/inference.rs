@@ -1383,16 +1383,17 @@ impl<'a> Inference<'a> {
                 Value::Vec(_) | Value::Slice(_),
                 syntax::Kind::Path { .. } | syntax::Kind::Method { .. },
             ) => None,
-            _ => Some(left.ty),
+            _ => Some(self.unknowns.read(line, type_of_left)),
         };
         let right = self.unsettled(right, expected)?;
+        let type_of_right = right.expr().ty;
         let right = self.as_shared(line_of_right, right);
         self.asked(Postponed::Comparison(Comparison {
             line,
             line_of_right,
             by,
             left: type_of_left,
-            right: right.ty,
+            right: type_of_right,
         }))?;
         Ok((left, right))
     }
@@ -1405,6 +1406,12 @@ impl<'a> Inference<'a> {
         if self.elements_lent(found, expected).is_some() {
             let construct = "mutable reference to a slice beside one to";
             let name = "Vec".to_string();
+            let reason = Reason::Meaning { construct, name };
+            return Err(Error { line, reason });
+        }
+        if self.is_shown_beside_shared(found, expected) {
+            let construct = "shared reference beside one to";
+            let name = "&mut".to_string();
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
         }
@@ -1713,7 +1720,7 @@ impl<'a> Inference<'a> {
         let Some(expected) = expected else {
             return Ok(expr);
         };
-        let expr = self.behind_fewer_boxes(line, expr, expected)?;
+        let expr = self.behind_fewer_layers(line, expr, expected)?;
         if let Some(element) = self.elements_lent(expr.ty, expected) {
             return Ok(self.as_slice(line, element, expr));
         }

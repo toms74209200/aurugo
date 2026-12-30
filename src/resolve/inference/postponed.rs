@@ -325,7 +325,7 @@ impl Inference<'_> {
         if let Inferred::Value(Value::Open(_)) = self.unknowns.found(right) {
             self.same(line_of_right, right, left)?;
         }
-        let [left, right] = [left, right].map(|ty| self.unknowns.read(ty));
+        let [left, right] = [left, right].map(|ty| self.unknowns.read(line, ty));
         match (by, [left, right].map(|ty| self.unknowns.behind(ty))) {
             (
                 Compared::Equality,

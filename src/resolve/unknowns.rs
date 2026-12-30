@@ -519,6 +519,21 @@ enum Kept {
     Closure,
     Iterator,
     Lent,
+    Shown,
+}
+
+impl Kept {
+    fn of(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Function { .. } => Some(Kept::Closure),
+            Type::Iterator(..) => Some(Kept::Iterator),
+            Type::Reference(to) => match Kept::of(to) {
+                Some(Kept::Lent | Kept::Shown) => Some(Kept::Shown),
+                Some(Kept::Closure | Kept::Iterator) | None => None,
+            },
+            ty => ty.lends_to_change().then_some(Kept::Lent),
+        }
+    }
 }
 
 impl<'a> SlotOf<'a> {
@@ -542,11 +557,16 @@ impl<'a> SlotOf<'a> {
 
     fn keeps(self, kept: Kept) -> bool {
         let all: &[Kept] = match self {
-            SlotOf::Let | SlotOf::Omitted => &[Kept::Closure, Kept::Iterator, Kept::Lent],
+            SlotOf::Let | SlotOf::Omitted => {
+                &[Kept::Closure, Kept::Iterator, Kept::Lent, Kept::Shown]
+            }
             SlotOf::Reference => &[Kept::Closure],
             SlotOf::MutableReference | SlotOf::FlatMap => &[Kept::Iterator],
-            SlotOf::Closure | SlotOf::Iterator | SlotOf::Map => &[Kept::Iterator, Kept::Lent],
-            SlotOf::Call | SlotOf::For | SlotOf::Enumerate | SlotOf::Zip => &[Kept::Lent],
+            SlotOf::Closure | SlotOf::Iterator | SlotOf::Map => {
+                &[Kept::Iterator, Kept::Lent, Kept::Shown]
+            }
+            SlotOf::Call | SlotOf::For => &[Kept::Lent, Kept::Shown],
+            SlotOf::Enumerate | SlotOf::Zip => &[Kept::Lent],
             SlotOf::BuiltIn(_) | SlotOf::Parameter(_) => &[],
         };
         all.contains(&kept)
@@ -556,6 +576,7 @@ impl<'a> SlotOf<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Lending {
     Itself,
+    Shown(Box<Lending>),
     Parts(Box<AtLeastOne<Option<Lending>>>),
 }
 
@@ -563,6 +584,7 @@ impl Lending {
     fn by(ty: &Type) -> Option<Self> {
         match ty {
             Type::MutableReference(_) => Some(Lending::Itself),
+            Type::Reference(to) => Lending::by(to).map(|to| Lending::Shown(Box::new(to))),
             Type::Tuple(parts) if ty.lends_to_change() => {
                 let parts = parts.borrowed();
                 Some(Lending::Parts(Box::new(
@@ -665,6 +687,10 @@ impl<'a> Unknowns<'a> {
                 let of = SlotOf::MutableReference;
                 let line = origin.line;
                 Inferred::MutableReference(self.slot(Origin { line, of }, None))
+            }
+            Lending::Shown(to) => {
+                let to = self.lending(origin, *to);
+                Inferred::Reference(self.slot(origin, Some(to)))
             }
             Lending::Parts(parts) => {
                 let parts = parts.map(|part| part.map(|part| self.lending(origin, part)));
@@ -1257,9 +1283,21 @@ impl<'a> Unknowns<'a> {
         }
     }
 
-    pub(crate) fn read(&self, ty: Inferred) -> Inferred {
+    pub(crate) fn is_lent(&self, ty: Inferred) -> bool {
+        match self.found(ty) {
+            Inferred::MutableReference(_) => true,
+            Inferred::Reference(to) => self.is_lent(Inferred::Value(Value::Open(to))),
+            Inferred::Value(_) => false,
+        }
+    }
+
+    pub(crate) fn read(&mut self, line: usize, ty: Inferred) -> Inferred {
         match self.found(ty) {
             Inferred::MutableReference(to) => Inferred::Reference(to),
+            Inferred::Reference(to) if self.is_lent(ty) => {
+                let to = self.read(line, Inferred::Value(Value::Open(to)));
+                self.reference(line, to)
+            }
             ty => ty,
         }
     }
@@ -1576,24 +1614,11 @@ impl<'a> Unknowns<'a> {
         let slots = slots.map(|slot| {
             let ty = self.closed(&known, &mut closed, slot, Type::MOST_PARTS)?;
             let origin = self.slots[slot.0].origin;
-            match *ty {
-                Type::Function { .. } if !origin.of.keeps(Kept::Closure) => {
-                    Err(Unsolved::Closure(origin))
-                }
-                Type::Iterator(..) if !origin.of.keeps(Kept::Iterator) => {
-                    Err(Unsolved::Iterator(origin))
-                }
-                Type::Reference(ref to) if to.lends_to_change() => {
-                    let line = origin.line;
-                    Err(Unsolved::MutableReference(Origin {
-                        line,
-                        of: SlotOf::Reference,
-                    }))
-                }
-                ref ty if ty.lends_to_change() && !origin.of.keeps(Kept::Lent) => {
-                    Err(Unsolved::MutableReference(origin))
-                }
-                _ => Ok(ty),
+            match Kept::of(&ty).filter(|kept| !origin.of.keeps(*kept)) {
+                None => Ok(ty),
+                Some(Kept::Closure) => Err(Unsolved::Closure(origin)),
+                Some(Kept::Iterator) => Err(Unsolved::Iterator(origin)),
+                Some(Kept::Lent | Kept::Shown) => Err(Unsolved::MutableReference(origin)),
             }
         });
         let slots = slots.collect::<Result<_, _>>()?;
