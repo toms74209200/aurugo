@@ -480,7 +480,7 @@ impl Context<'_> {
                 construct: "total ordering of",
                 name: self.name(ty),
             }),
-            Type::Reference(to) => self.without_total_order(to),
+            Type::Reference(to) | Type::MutableReference(to) => self.without_total_order(to),
             _ => {
                 let ability = Ability::Ordered;
                 let traits = BTreeSet::new();

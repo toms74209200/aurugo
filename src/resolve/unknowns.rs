@@ -510,6 +510,7 @@ pub(crate) enum SlotOf<'a> {
     FlatMap,
     Enumerate,
     Zip,
+    Found,
     BuiltIn(&'static str),
     Parameter(&'a str),
 }
@@ -551,6 +552,7 @@ impl<'a> SlotOf<'a> {
             SlotOf::FlatMap => "flat_map",
             SlotOf::Enumerate => "enumerate",
             SlotOf::Zip => "zip",
+            SlotOf::Found => "Option",
             SlotOf::BuiltIn(name) | SlotOf::Parameter(name) => name,
         }
     }
@@ -566,7 +568,7 @@ impl<'a> SlotOf<'a> {
                 &[Kept::Iterator, Kept::Lent, Kept::Shown]
             }
             SlotOf::Call | SlotOf::For => &[Kept::Lent, Kept::Shown],
-            SlotOf::Enumerate | SlotOf::Zip => &[Kept::Lent],
+            SlotOf::Enumerate | SlotOf::Zip | SlotOf::Found => &[Kept::Lent],
             SlotOf::BuiltIn(_) | SlotOf::Parameter(_) => &[],
         };
         all.contains(&kept)

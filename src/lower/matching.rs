@@ -5,7 +5,7 @@ use crate::go;
 use crate::lower::places::{self, Closing, value_of_a_map};
 use crate::lower::statements::Destination;
 use crate::lower::{Form, Lifted, Lowering, Named, form, item, member, name_of_value, pointee, ty};
-use crate::names::{ExportedName, LocalName};
+use crate::names::{ExportedName, HelperName, LocalName};
 use crate::primitive::{Equality, Limit, Logical, Operator, Ordering, Range};
 use crate::program::{
     Arm, Binding, Block, Case, Constant, Constructed, Ends, Expr, Fixed, Inside, Inward, Kind,
@@ -88,6 +88,7 @@ impl<'a> Selection<'a> {
 
 pub(super) struct Assertion {
     subject: go::Expr,
+    read: go::Expr,
     variant: go::Instance,
     value: LocalName,
     used: Used,
@@ -131,7 +132,7 @@ impl Assertions {
                 Used::OnlyWhetherItHolds => None,
             },
             holds: assertion.holds,
-            subject: assertion.subject,
+            subject: assertion.read,
             variant: assertion.variant,
         });
         made.collect()
@@ -1167,6 +1168,26 @@ impl Lowering<'_, '_> {
         Test { parts, bindings }
     }
 
+    fn read_if_any(&mut self, place: &go::Expr) -> go::Expr {
+        let is_of_case = |part: &go::Expr| {
+            let go::Expr::Field { field, .. } = part else {
+                return false;
+            };
+            matches!(field, go::Member::Value | go::Member::Error)
+        };
+        match place {
+            go::Expr::Field { receiver, field } => go::Expr::Field {
+                receiver: Box::new(self.read_if_any(receiver)),
+                field: field.clone(),
+            },
+            go::Expr::Pointee(pointer) if pointer.any(&is_of_case) => {
+                let pointer = self.read_if_any(pointer);
+                self.helped(HelperName::ValueBehind, None, vec![pointer])
+            }
+            place => place.clone(),
+        }
+    }
+
     fn asserted(
         &mut self,
         assertions: &mut Assertions,
@@ -1183,8 +1204,10 @@ impl Lowering<'_, '_> {
         let index = same.unwrap_or(next);
         if index == next {
             known.push(next);
+            let read = self.read_if_any(subject);
             assertions.made.push(Assertion {
                 subject: subject.clone(),
+                read,
                 value: self.scope.introduce(&format!("as{}", variant.name)),
                 used: Used::OnlyWhetherItHolds,
                 holds: self.scope.introduce(&format!("is{}", variant.name)),
@@ -3778,6 +3801,130 @@ mod tests {
         for (body, expected) in cases {
             let source = format!(
                 "fn f(mut v: Vec<i32>, mut w: Vec<i32>, mut o: Vec<Option<i32>>, mut g: Vec<Vec<i32>>) {{ {body} }} fn h(a: i32, b: i32) -> i32 {{ a + b }} fn add(x: &mut i32) {{ *x += 1; }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_option_of_an_element_that_changes_then_returns_the_place_behind_it() {
+        let cases = [
+            (
+                "if let Some(E::A(n)) = v.iter_mut().next() { *n = 1; }",
+                "var option Option[*E] = iterPointers(*v).Next()
+                asEA, isEA := valueBehind(option.value).(EA)
+                if option.some && isEA {
+                var n *int32 = &asEA.Field0
+                *n = 1
+                *option.value = asEA
+                }",
+            ),
+            (
+                "match v.iter_mut().next() { Some(E::A(n)) if *n > 1 => *n = 0, Some(e) => *e = E::B, None => {} }",
+                "var option Option[*E] = iterPointers(*v).Next()
+                asEA, isEA := valueBehind(option.value).(EA)
+                switch {
+                case option.some && isEA && asEA.Field0 > 1:
+                var n *int32 = &asEA.Field0
+                *n = 0
+                *option.value = asEA
+                case option.some:
+                var e *E = option.value
+                *e = EB{}
+                case !option.some:
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "if let Some((i, E::A(n))) = v.iter_mut().enumerate().last() { *n = i as i32; }",
+                "var option Option[Tuple2[uint, *E]] = lastIter(enumerateIter(iterPointers(*v)))
+                asEA, isEA := valueBehind(option.value.Field1).(EA)
+                if option.some && isEA {
+                var i uint = option.value.Field0
+                var n *int32 = &asEA.Field0
+                *n = int32(i)
+                *option.value.Field1 = asEA
+                }",
+            ),
+            (
+                "if let Ok(E::A(n)) = v.iter_mut().next().ok_or(1) { *n = 1; }",
+                "var option Option[*E] = iterPointers(*v).Next()
+                var result Result[*E, int32] = okOr(option, int32(1))
+                asEA, isEA := valueBehind(result.value).(EA)
+                if result.ok && isEA {
+                var n *int32 = &asEA.Field0
+                *n = 1
+                *result.value = asEA
+                }",
+            ),
+            (
+                "if let Some(P { e: E::A(n), .. }) = w.iter_mut().next() { *n = 1; }",
+                "var option Option[*P] = iterPointers(*w).Next()
+                asEA, isEA := valueBehind(option.value).E.(EA)
+                if option.some && isEA {
+                var n *int32 = &asEA.Field0
+                *n = 1
+                option.value.E = asEA
+                }",
+            ),
+            (
+                "if let Some(P { x, .. }) = w.iter_mut().next() { *x = 1; }",
+                "var option Option[*P] = iterPointers(*w).Next()
+                if option.some {
+                var x *int32 = &option.value.X
+                *x = 1
+                }",
+            ),
+            (
+                "let mut i = v.iter_mut(); let mut o = i.next(); if let Some(E::A(n)) = o { o = i.next(); *n = 1; } if let Some(e) = o { *e = E::B; }",
+                "var i Iterator[*E] = iterPointers(*v)
+                var o Option[*E] = i.Next()
+                var option Option[*E] = o
+                asEA, isEA := valueBehind(option.value).(EA)
+                if option.some && isEA {
+                var n *int32 = &asEA.Field0
+                o = i.Next()
+                *n = 1
+                *option.value = asEA
+                }
+                if o.some {
+                var e *E = o.value
+                *e = EB{}
+                }",
+            ),
+            (
+                "let mut i = v.iter_mut().enumerate(); let mut p = i.next().unwrap(); if let (_, E::A(n)) = p { p = i.next().unwrap(); *n = 1; } *p.1 = E::B;",
+                "var i Iterator[Tuple2[uint, *E]] = enumerateIter(iterPointers(*v))
+                var option Option[Tuple2[uint, *E]] = i.Next()
+                var p Tuple2[uint, *E] = unwrapOption(option)
+                var value Tuple2[uint, *E] = p
+                asEA, isEA := (*value.Field1).(EA)
+                if isEA {
+                var n *int32 = &asEA.Field0
+                var option2 Option[Tuple2[uint, *E]] = i.Next()
+                p = unwrapOption(option2)
+                *n = 1
+                *value.Field1 = asEA
+                }
+                {
+                var value2 E = EB{}
+                var value3 *E = p.Field1
+                *value3 = value2
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(i32), B }} struct P {{ e: E, x: i32 }} fn f(v: &mut Vec<E>, w: &mut Vec<P>) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));

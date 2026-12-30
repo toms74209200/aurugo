@@ -5,7 +5,7 @@ use crate::go;
 use crate::library::LastBy;
 use crate::lower::integers::typed;
 use crate::lower::loops::may_reach_surrogates;
-use crate::lower::{Lifted, Lowering, converted, ty, type_argument};
+use crate::lower::{Lifted, Lowering, converted, pointee, ty, type_argument};
 use crate::method::Method;
 use crate::names::{ExportedName, HelperName};
 use crate::primitive::{Cut, Derived, Extreme, Integer, Limit};
@@ -274,6 +274,19 @@ impl Lowering<'_, '_> {
         }
     }
 
+    fn read_behind(&mut self, pointer: &Type, behind: &Type) -> go::Expr {
+        let outside = self.scope.enter();
+        let name = self.scope.introduce("value");
+        self.scope.leave(outside);
+        let read = go::Expr::Pointee(Box::new(go::Expr::Local(name.clone())));
+        let named = self.support.named;
+        go::Expr::Closure(go::Closure {
+            parameters: vec![(name, ty(named, pointer))],
+            result: Some(ty(named, behind)),
+            body: vec![go::Statement::Return(Some(read))],
+        })
+    }
+
     pub(super) fn consumed(
         &mut self,
         into: &Type,
@@ -301,6 +314,19 @@ impl Lowering<'_, '_> {
                 HelperName::LenOf
             }
             Method::Alone(ConsumerAlone::Last) => HelperName::LastIter,
+            Method::Alone(ConsumerAlone::Extreme(extreme))
+                if let Type::Iterator(item, _) = &iterator.ty
+                    && let Some(behind) = pointee(item) =>
+            {
+                let helper = match extreme {
+                    Extreme::Min => HelperName::MinByKeyIter,
+                    Extreme::Max => HelperName::MaxByKeyIter,
+                };
+                let Lifted { before, value } = self.value(iterator);
+                let read = self.read_behind(item, behind);
+                let value = self.helped(helper, None, vec![value, read]);
+                return Lifted { before, value };
+            }
             Method::Alone(ConsumerAlone::Extreme(Extreme::Min)) => HelperName::MinIter,
             Method::Alone(ConsumerAlone::Extreme(Extreme::Max)) => HelperName::MaxIter,
             Method::Alone(ConsumerAlone::Total(total)) => match (total, without_stops(into)) {
@@ -2008,6 +2034,130 @@ mod tests {
         ];
         for (items, parameters, body, expected) in cases {
             let source = format!("fn f({parameters}) {{ {body} }} {items}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_lower_with_option_of_an_element_that_changes_then_returns_its_pointer() {
+        let cases = [
+            (
+                "*v.iter_mut().max().unwrap() = 0;",
+                "{
+                var value int32 = 0
+                var option Option[*int32] = maxByKeyIter(iterPointers(*v), func(value2 *int32) int32 { return *value2 })
+                var value2 *int32 = unwrapOption(option)
+                *value2 = value
+                }",
+            ),
+            (
+                "*v.iter_mut().rev().min().unwrap() = 0;",
+                "{
+                var value int32 = 0
+                var option Option[*int32] = minByKeyIter(revIter(iterPointers(*v)), func(value2 *int32) int32 { return *value2 })
+                var value2 *int32 = unwrapOption(option)
+                *value2 = value
+                }",
+            ),
+            (
+                "if let Some(value) = w.iter_mut().max() { value.push('a'); }",
+                "var option Option[*string] = maxByKeyIter(iterPointers(*w), func(value *string) string { return *value })
+                if option.some {
+                var value *string = option.value
+                *value += \"a\"
+                }",
+            ),
+            (
+                "if let Some((x, y)) = v.iter_mut().zip(u.iter_mut()).last() { *x = *y; }",
+                "var option Option[Tuple2[*int32, *int32]] = lastIter(zipIndexed(iterPointers(*v), iterPointers(*u)))
+                if option.some {
+                var x *int32 = option.value.Field0
+                var y *int32 = option.value.Field1
+                *x = *y
+                }",
+            ),
+            (
+                "if let Some(x) = v.iter_mut().find(|x| **x > 1) { *x = 0; }",
+                "var option Option[*int32] = findIter(iterPointers(*v), func(x *int32) bool { return *x > 1 })
+                if option.some {
+                var x *int32 = option.value
+                *x = 0
+                }",
+            ),
+            (
+                "if let Some((i, x)) = v.iter_mut().enumerate().max_by_key(|(_, x)| **x) { *x = i as i32; }",
+                "var option Option[Tuple2[uint, *int32]] = maxByKeyIter(enumerateIter(iterPointers(*v)), func(value Tuple2[uint, *int32]) int32 {
+                var x *int32 = value.Field1
+                return *x
+                })
+                if option.some {
+                var i uint = option.value.Field0
+                var x *int32 = option.value.Field1
+                *x = int32(i)
+                }",
+            ),
+            (
+                "let mut i = v.iter_mut(); while let Some(x) = i.next() { *x += 1; }",
+                "var i Iterator[*int32] = iterPointers(*v)
+                for {
+                var option Option[*int32] = i.Next()
+                if !option.some {
+                break
+                }
+                var x *int32 = option.value
+                *x = add(*x, 1)
+                }",
+            ),
+            (
+                "let mut i = v.iter_mut(); let a = i.next().unwrap(); let b = i.next_back().unwrap(); *a += *b;",
+                "var i Iterator[*int32] = iterPointers(*v)
+                var option Option[*int32] = i.Next()
+                var a *int32 = unwrapOption(option)
+                var option2 Option[*int32] = nextBack(i)
+                var b *int32 = unwrapOption(option2)
+                *a = add(*a, *b)",
+            ),
+            (
+                "let Some(x) = v.iter_mut().nth(1) else { return; }; *x = 0;",
+                "var option Option[*int32] = nthIter(iterPointers(*v), 1)
+                if !option.some {
+                return
+                }
+                var x *int32 = option.value
+                *x = 0",
+            ),
+            (
+                "let o = v.iter_mut().last().and_then(|x| Some(x)); if let Some(x) = o { *x = 0; }",
+                "var option Option[*int32] = lastIter(iterPointers(*v))
+                var o Option[*int32] = andThenOption(option, func(x *int32) Option[*int32] { return Some(x) })
+                if o.some {
+                var x *int32 = o.value
+                *x = 0
+                }",
+            ),
+            (
+                "let mut d = 5; *v.iter_mut().next().unwrap_or(&mut d) = 0;",
+                "var d int32 = 5
+                {
+                var value int32 = 0
+                var option Option[*int32] = iterPointers(*v).Next()
+                var value2 *int32 = unwrapOptionOr(option, &d)
+                *value2 = value
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "fn f(v: &mut Vec<i32>, u: &mut Vec<i32>, w: &mut Vec<String>) {{ {body} }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());

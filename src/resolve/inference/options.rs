@@ -99,7 +99,7 @@ impl<'a> Inference<'a> {
                 let kind = Kind::ExtractedWith {
                     extraction: ExtractionWith::UnwrapOptionOr,
                     receiver,
-                    argument: Box::new(self.typed(other, Inferred::Value(value))?),
+                    argument: Box::new(self.kept(other, Inferred::Value(value))?),
                 };
                 (Returned::Value(value), kind)
             }
@@ -150,20 +150,20 @@ impl<'a> Inference<'a> {
                 let changed = self.unknowns.slot(
                     Origin {
                         line,
-                        of: SlotOf::BuiltIn("Option"),
+                        of: SlotOf::Found,
                     },
                     None,
                 );
                 let with = (ExtractionWith::MapOption, receiver);
                 let types = (Some(open(inside)), Value::Open(changed));
                 let kind = self.extracted_by(with, change, types)?;
-                (Returned::OptionOf(open(changed)), kind)
+                (Returned::Value(Value::Option(changed)), kind)
             }
             ("and_then", [next], _) => {
                 let found = self.unknowns.slot(
                     Origin {
                         line,
-                        of: SlotOf::BuiltIn("Option"),
+                        of: SlotOf::Found,
                     },
                     None,
                 );
@@ -270,7 +270,7 @@ impl<'a> Inference<'a> {
                 let kind = Kind::ExtractedWith {
                     extraction: ExtractionWith::UnwrapResultOr,
                     receiver,
-                    argument: Box::new(self.typed(other, Inferred::Value(value))?),
+                    argument: Box::new(self.kept(other, Inferred::Value(value))?),
                 };
                 (Returned::Value(value), kind)
             }

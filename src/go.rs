@@ -3511,6 +3511,16 @@ func (it *splitIter) Next() Option[string] {
 	return found
 }"#,
             ),
+            HelperName::ValueBehind => (
+                "returns the value behind the pointer, or the zero value if the pointer is nil.",
+                r#"[T any](pointer *T) T {
+	if pointer == nil {
+		var zero T
+		return zero
+	}
+	return *pointer
+}"#,
+            ),
             HelperName::UnwrapOption => (
                 "returns the value, or panics if there is none.",
                 r#"[T any](o Option[T]) T {
@@ -8643,6 +8653,7 @@ func F() {
             (HelperName::InsertEntries, "insertEntries"),
             (HelperName::InsertMembers, "insertMembers"),
             (HelperName::RemoveMember, "removeMember"),
+            (HelperName::ValueBehind, "valueBehind"),
             (HelperName::UnwrapOption, "unwrapOption"),
             (HelperName::UnwrapResult, "unwrapResult"),
             (HelperName::ExpectOption, "expectOption"),

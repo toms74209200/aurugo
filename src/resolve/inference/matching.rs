@@ -1287,7 +1287,7 @@ impl Inference<'_> {
                     ..behind.in_case()
                 };
                 let tests_before = self.float_tests.len();
-                let pattern = self.pattern(alternatives, payload, outside)?;
+                let pattern = self.pattern_of_part(payload, alternatives, outside)?;
                 for test in &mut self.float_tests[tests_before..] {
                     test.place.push(ExportedName::from(name));
                 }
