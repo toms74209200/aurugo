@@ -14,11 +14,27 @@ trap 'exit 2' INT TERM
 take target/debug/aurugo
 scripts/go-cache.sh "$work/go-build" || exit 2
 export GOCACHE="$work/go-build"
+touch "$work/library_cached" || exit 2
 # not in a Go module: rustc removes directories next to its output, and go vet fails when one vanishes
 mkdir "$work/rust" || exit 2
 result=0
 panicked=101
 declare -A vetting
+# to be called when what is vetted is compared too and no go build runs
+remove_vetted() {
+	local name
+	for name in "${!vetting[@]}"; do
+		if ! wait "${vetting[$name]}"; then
+			echo "FAIL $name: go vet reports the Go"
+			cat "$work/$name/vet.txt" || exit 2
+			result=1
+		fi
+		rm -r "${work:?}/$name" || exit 2
+	done
+	vetting=()
+	# what the cache got after the library is of no use to another package
+	find "$GOCACHE" -type f -newer "$work/library_cached" -delete || exit 2
+}
 for fixture in tests/fixtures/*/; do
 	name=$(basename "$fixture")
 	dir="$work/$name"
@@ -45,6 +61,7 @@ for fixture in tests/fixtures/*/; do
 		echo "$unformatted"
 		result=1
 	fi
+	remove_vetted
 	go build -C "$dir" -ldflags='-s -w' -o actual . 2>"$dir/actual_errors.txt"
 	built=$?
 	go vet -C "$dir" ./... >"$dir/vet.txt" 2>&1 &
@@ -91,6 +108,7 @@ for program in tests/programs/*/; do
 		echo "$unformatted"
 		result=1
 	fi
+	remove_vetted
 	if ! go build -C "$dir" -ldflags='-s -w' -o actual ./My-Program; then
 		echo "FAIL $name: the Go program does not build"
 		result=1
@@ -125,13 +143,7 @@ for program in tests/programs/*/; do
 	done <"$program/arguments.txt"
 	[ "$runs" -gt 0 ] || { echo "test-behavior: $name has no runs" >&2; exit 2; }
 done
-for name in "${!vetting[@]}"; do
-	if ! wait "${vetting[$name]}"; then
-		echo "FAIL $name: go vet reports the Go"
-		cat "$work/$name/vet.txt" || exit 2
-		result=1
-	fi
-done
+remove_vetted
 for source in tests/refusals/*.rs; do
 	name=$(basename "$source" .rs)
 	expected=$(<"${source%.rs}.txt") || exit 2
