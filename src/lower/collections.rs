@@ -342,6 +342,7 @@ impl Lowering<'_, '_> {
         let (helper, arguments) = match method {
             Taking::Alone(taking::Alone::Last) => (HelperName::PopLast, vec![read.address()]),
             Taking::Alone(taking::Alone::LastChar) => (HelperName::PopChar, vec![read.address()]),
+            Taking::Alone(taking::Alone::Entries) => (HelperName::TakeEntries, vec![read]),
             Taking::With(taking::With::Char, (_, index)) => {
                 (HelperName::RemoveChar, vec![read.address(), index])
             }
@@ -731,6 +732,56 @@ mod tests {
             let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
             let found: Vec<&str> = lines.skip(1).take_while(|line| *line != "}").collect();
             assert_eq!(found, [format!("\t{expected}")], "{body}");
+        }
+    }
+
+    #[test]
+    fn when_taken_by_with_entries_of_a_map_then_returns_them_in_their_order_after_it_is_empty() {
+        let cases = [
+            (
+                "a = m.drain().count();",
+                "var value map[uint8]uint8 = takeEntries(m)
+                a = countIter(iterSlice(entriesOf(value)))",
+            ),
+            (
+                "for (k, v) in r.drain() { a = g(k, v); }",
+                "var value map[uint8]uint8 = takeEntries(*r)
+                for k, v := range inOrder(value) {
+                a = G(k, v)
+                }",
+            ),
+            (
+                "n.entry(1).or_default().drain();",
+                "var value map[uint8]uint8 = orInsert(n, 1, map[uint8]uint8{})
+                var value2 map[uint8]uint8 = takeEntries(value)
+                iterSlice(entriesOf(value2))",
+            ),
+            (
+                "for (k, mut v) in m.into_iter() { v += 1; a = g(k, v); }",
+                "for k, v := range inOrder(m) {
+                v = add(v, 1)
+                a = G(k, v)
+                }",
+            ),
+            (
+                "a = m.into_keys().count() + n.into_values().count();",
+                "a = add(countIter(iterSlice(keysOf(m))), countIter(iterSlice(valuesOfMap(n))))",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn g(k: u8, v: u8) -> usize {{ 1 }}
+                fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>, mut n: HashMap<u8, HashMap<u8, u8>>, mut a: usize) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
         }
     }
 

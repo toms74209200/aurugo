@@ -832,6 +832,7 @@ pub(crate) enum Access<A> {
     },
     Unwrapped(Option<A>),
     IfAny,
+    Present,
 }
 
 #[derive(Debug, PartialEq)]
@@ -848,7 +849,7 @@ impl<A> Access<A> {
                 inserted: Inserted::Value(argument) | Inserted::MadeBy(argument),
             } => (&modified_by[..], Some(argument)),
             Access::Unwrapped(message) => (&[][..], message.as_ref()),
-            Access::IfAny => (&[][..], None),
+            Access::IfAny | Access::Present => (&[][..], None),
         };
         modified_by.iter().chain(last)
     }
@@ -867,6 +868,7 @@ impl<A> Access<A> {
             },
             Access::Unwrapped(message) => Access::Unwrapped(message.as_ref()),
             Access::IfAny => Access::IfAny,
+            Access::Present => Access::Present,
         }
     }
 
@@ -884,6 +886,7 @@ impl<A> Access<A> {
             },
             Access::Unwrapped(message) => Access::Unwrapped(message.map(change)),
             Access::IfAny => Access::IfAny,
+            Access::Present => Access::Present,
         }
     }
 }

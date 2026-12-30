@@ -41,8 +41,11 @@ pub(super) fn walked(unknowns: &Unknowns, iterator: OpenExpr, item: Slot) -> Wal
                         },
                     ..
                 },
-            ) if let Value::HashMap(key, value) = unknowns.steps(receiver.ty).value => {
-                Walked::Entries([key, value].map(Inferred::Reference), receiver)
+            ) if let Inferred::Value(Value::Tuple(parts)) =
+                unknowns.found(Inferred::Value(Value::Open(item)))
+                && let Ok(entry) = parts.types().into_iter().collect::<Vec<_>>().try_into() =>
+            {
+                Walked::Entries(entry, receiver)
             }
             (walk, items) => Walked::Listed(Order::FromStart, walk, Box::new(items)),
         },
@@ -2246,8 +2249,11 @@ mod tests {
                 "reference to a value of a HashMap that is returned, stored or the value of a branch",
                 "&mut",
             ),
-            ("for x in\n&mut m {}", "loop over", "&mut HashMap"),
-            ("for (a, b) in\n&mut m {}", "loop over", "&mut HashMap"),
+            (
+                "for\nx in &mut m { *x.1 += 1; }",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
             ("for x in\n&mut o {}", "loop over", "Option"),
             ("for x in\n&mut e {}", "loop over", "Result"),
             (

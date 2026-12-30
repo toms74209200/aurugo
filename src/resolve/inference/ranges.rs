@@ -383,14 +383,22 @@ impl Inference<'_> {
     }
 
     pub(super) fn source(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
-        let value = self.source_of_adapter(source)?;
+        let value = self.as_written(source, None)?;
+        self.started(source.line, value)
+    }
+
+    pub(super) fn started(&mut self, line: usize, value: OpenExpr) -> Result<OpenExpr, Error> {
+        let value = self.with_numbers(line, value)?;
         self.uses.push(value.ty);
         Ok(value)
     }
 
     pub(super) fn source_of_adapter(&mut self, source: &syntax::Expr) -> Result<OpenExpr, Error> {
-        let line = source.line;
         let value = self.as_written(source, None)?;
+        self.with_numbers(source.line, value)
+    }
+
+    fn with_numbers(&mut self, line: usize, value: OpenExpr) -> Result<OpenExpr, Error> {
         match self.unknowns.behind(value.ty) {
             (0, Value::Range(kind, end)) => self.numbers_of(line, value, (kind, end)),
             (1, Value::Range(kind, end)) if self.is_mutable(value.ty) => {
