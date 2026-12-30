@@ -26,4 +26,5 @@ func main() {
 	sample.Holders()
 	sample.Generics()
 	sample.Names()
+	sample.Retargeted()
 }

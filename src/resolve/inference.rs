@@ -1453,6 +1453,12 @@ impl<'a> Inference<'a> {
         Ok(expr)
     }
 
+    fn kept(&mut self, source: &syntax::Expr, expected: Inferred) -> Result<OpenExpr, Error> {
+        let expr = self.typed(source, expected)?;
+        self.leaving(source.line, &expr)?;
+        Ok(expr)
+    }
+
     fn value_or_function(
         &mut self,
         source: &syntax::Expr,
@@ -1550,7 +1556,7 @@ impl<'a> Inference<'a> {
         values: &[syntax::Expr],
     ) -> Result<Kind<Inferred, Unknown>, Error> {
         let open = |slot| Inferred::Value(Value::Open(slot));
-        let mut boxed = |value, slot| Ok(Box::new(self.typed(value, open(slot))?));
+        let mut boxed = |value, slot| Ok(Box::new(self.kept(value, open(slot))?));
         let constructed = match (constructed, values) {
             (Constructed::Some(slot), [value]) => Constructed::Some(boxed(value, slot)?),
             (Constructed::None(missing), []) => Constructed::None(open(missing)),

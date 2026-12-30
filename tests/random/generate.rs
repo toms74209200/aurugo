@@ -4651,9 +4651,10 @@ impl Generator {
             last,
         ] = values;
         let steps = (0..3 + self.below(6)).map(|_| {
-            let step = match self.below(4) {
+            let step = match self.below(6) {
                 0 => self.chain_over_places(element),
                 1 => self.closure_over_places(element),
+                2 | 3 => self.found_place(element),
                 _ => self.loop_over_places(element),
             };
             self.calls += 1;
@@ -4958,6 +4959,85 @@ impl Generator {
                 "let mut later = || {chain}; let number = later(); trace_usize({call}, number + later());"
             ),
         }
+    }
+
+    fn found_place(&mut self, element: Element) -> String {
+        let row = format!("rows[{}]", self.below(3));
+        let places = self.shuffled(&["first", "second", row.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        let (adapters, pattern) = self.places_given_in_turn();
+        let shown = self.closure_over_shown_places(element, pattern);
+        let places = format!("r.iter_mut(){adapters}{shown}");
+        self.calls += 1;
+        let call = self.calls;
+        let turn = self.below(3);
+        let traced = format!("trace_owned({call}, format!(\"{{x:?}}\"));");
+        let key = "format!(\"{x:?}\").len()";
+        let is_from_both_ends = shown.is_empty() && !adapters.contains("chain");
+        let is_ordered = match element {
+            Element::Byte | Element::Text | Element::String => pattern == "x",
+            Element::Float
+            | Element::Bytes
+            | Element::Struct
+            | Element::Enum
+            | Element::Tuple
+            | Element::Option
+            | Element::Watched => false,
+        };
+        let one = match self.below(8) {
+            0 => format!(".nth({turn})"),
+            1 => ".last()".to_string(),
+            2 => format!(".find(|{pattern}| {{ {traced} {key} > {turn} + 1 }})"),
+            3 => format!(".max_by_key(|{pattern}| {{ {traced} {key} }})"),
+            4 => format!(".min_by_key(|{pattern}| {{ {traced} {key} }})"),
+            5 if is_from_both_ends => ".next_back()".to_string(),
+            6 if is_ordered => self.one_of(&[".max()", ".min()"]).to_string(),
+            _ => ".next()".to_string(),
+        };
+        let [body, second] = [(); 2].map(|()| self.body_over_places(element, pattern));
+        let inside = match (element, pattern) {
+            (Element::Enum, "x") => Some("Some(Way::V1(all))"),
+            (Element::Option, "x") => Some("Some(Some(all))"),
+            _ => None,
+        };
+        let none = format!("trace_usize({call}, 0);");
+        let step = match (self.below(9), inside) {
+            (0 | 1, Some(inside)) => {
+                format!("if let {inside} = {places}{one} {{ all.push(3); }} else {{ {none} }}")
+            }
+            (2, Some(inside)) => format!(
+                "let mut left = {places}; let mut kept = left.next(); \
+                 while let {inside} = kept {{ kept = left.next(); all.push(4); }} {none}"
+            ),
+            (0 | 1, None) => {
+                format!("if let Some({pattern}) = {places}{one} {{ {body} }} else {{ {none} }}")
+            }
+            (2 | 3, _) => format!(
+                "let mut left = {places}; let mut kept = left.next(); \
+                 while let Some({pattern}) = kept {{ kept = left.next(); {body} }}"
+            ),
+            (4, _) => format!(
+                "let mut left = {places}; while let Some({pattern}) = left.next() {{ {body} \
+                 if turns % 3 == {turn} {{ break; }} }} if let Some({pattern}) = left{one} {{ {second} }}"
+            ),
+            (5, _) => format!(
+                "match {places}{one} {{ Some({pattern}) if {key} % 3 == {turn} => {{ {body} }} \
+                 Some({pattern}) => {{ {second} }} None => {{ {none} }} }}"
+            ),
+            (6, _) => format!(
+                "let found = {places}{one}; if found.is_some() {{ {none} }} \
+                 let Some({pattern}) = found else {{ break 'found; }}; {body}"
+            ),
+            (7, _) => format!(
+                "let number = {places}{one}.map(|{pattern}| {{ {body} turns }}); \
+                 trace_usize({call}, number.unwrap_or(9));"
+            ),
+            _ => format!(
+                "let mut change = || -> Option<usize> {{ let {pattern} = {places}{one}?; {body} Some(turns) }}; \
+                 let number = change(); trace_usize({call}, number.unwrap_or(9));"
+            ),
+        };
+        format!("'found: loop {{ let r = &mut {place}; let other = &mut {other}; {step} break; }}")
     }
 
     fn compared_place(&mut self, element: Element) -> String {

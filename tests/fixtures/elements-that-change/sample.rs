@@ -717,3 +717,25 @@ pub fn names() {
     }
     println!("{index:?} {items:?} {value:?}");
 }
+
+pub fn retargeted() {
+    let mut first = vec![Token::Number(1), Token::End, Token::Number(5)];
+    let mut second = vec![Token::End, Token::Number(100)];
+    let mut third = second.clone();
+    for mut pair in first.iter_mut().enumerate() {
+        for other in second.iter_mut().enumerate() {
+            if let (at, Token::Number(n)) = pair {
+                pair = other;
+                *n = 7 + at as i32;
+            }
+        }
+        for other in third.iter_mut().enumerate() {
+            if let Token::Number(n) = pair.1 {
+                pair = other;
+                *n *= 2;
+            }
+        }
+        *pair.1 = Token::Number(3);
+    }
+    println!("{first:?} {second:?} {third:?}");
+}

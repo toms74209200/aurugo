@@ -513,7 +513,7 @@ impl Inference<'_> {
             }
             ("last", [], []) => {
                 self.at_once((line, name), unasked, Asks::AtOnce)?;
-                let of = SlotOf::BuiltIn("Option");
+                let of = SlotOf::Found;
                 let last = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(last));
                 (ty, Method::Alone(ConsumerAlone::Last))
@@ -521,7 +521,7 @@ impl Inference<'_> {
             (_, [], []) if let Some(extreme) = Extreme::named(name) => {
                 self.at_once((line, name), unasked, Asks::NextThenAtOnce)?;
                 self.totally_ordered.push((line, open(item)));
-                let of = SlotOf::BuiltIn("Option");
+                let of = SlotOf::Found;
                 let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(found));
                 (ty, Method::Alone(ConsumerAlone::Extreme(extreme)))
@@ -539,7 +539,7 @@ impl Inference<'_> {
                 let taken = vec![Inferred::Reference(item)];
                 let function = self.function(line, function, (taken, Some(key)))?;
                 self.totally_ordered.push((line, key));
-                let of = SlotOf::BuiltIn("Option");
+                let of = SlotOf::Found;
                 let found = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(found));
                 let with = ConsumerWith::ExtremeByKey(extreme);
@@ -548,7 +548,7 @@ impl Inference<'_> {
             ("nth" | "nth_back", [], [number]) => {
                 let number = self.typed(number, Inferred::Value(Value::USIZE))?;
                 unasked.by((line, name), Asks::ByNumber(passed(&number)))?;
-                let of = SlotOf::BuiltIn("Option");
+                let of = SlotOf::Found;
                 let nth = self.unknowns.slot(Origin { line, of }, Some(open(item)));
                 let ty = Inferred::Value(Value::Option(nth));
                 (ty, Method::With(ConsumerWith::Nth, Box::new(number)))
@@ -764,7 +764,7 @@ impl Inference<'_> {
         };
         unasked.by(by, asks)?;
         let (line, _) = by;
-        let of = SlotOf::BuiltIn("Option");
+        let of = SlotOf::Found;
         let item = Inferred::Value(Value::Open(item));
         let one = self.unknowns.slot(Origin { line, of }, Some(item));
         Ok(Inferred::Value(Value::Option(one)))
@@ -779,7 +779,7 @@ impl Inference<'_> {
         let given = Inferred::Value(Value::Open(item));
         let bool = Inferred::Value(Value::Bool);
         let mut option = |inside| {
-            let of = SlotOf::BuiltIn("Option");
+            let of = SlotOf::Found;
             let inside = self.unknowns.slot(Origin { line, of }, inside);
             Inferred::Value(Value::Option(inside))
         };
@@ -2144,16 +2144,6 @@ mod tests {
     fn when_resolve_with_elements_that_change_then_returns_what_is_refused_with_its_line() {
         let cases = [
             (
-                "v.iter_mut()\n.find(|x| true);",
-                "mutable reference inside",
-                "Option",
-            ),
-            (
-                "v.iter_mut()\n.max_by_key(|x| **x);",
-                "mutable reference inside",
-                "Option",
-            ),
-            (
                 "v.iter_mut().filter(|x| {\nlet q = Some(x); true }).count();",
                 "mutable reference inside",
                 "Some",
@@ -2209,31 +2199,6 @@ mod tests {
                 "&",
             ),
             (
-                "v.iter_mut()\n.next();",
-                "mutable reference inside",
-                "Option",
-            ),
-            (
-                "v.iter_mut()\n.last();",
-                "mutable reference inside",
-                "Option",
-            ),
-            (
-                "v.iter_mut()\n.nth(1);",
-                "mutable reference inside",
-                "Option",
-            ),
-            (
-                "v.iter_mut()\n.max();",
-                "mutable reference inside",
-                "Option",
-            ),
-            (
-                "v.iter_mut().zip(1..)\n.next();",
-                "mutable reference inside",
-                "Option",
-            ),
-            (
                 "v.iter_mut()\n.filter_map(|x| Some(x)).count();",
                 "mutable reference inside",
                 "filter_map",
@@ -2284,6 +2249,62 @@ mod tests {
                 "reference to a value of a HashMap that is returned, stored or the value of a branch",
                 "&mut",
             ),
+            (
+                "\nvec![v.iter_mut().next()];",
+                "mutable reference inside",
+                "Vec",
+            ),
+            (
+                "\nvec![v.iter_mut().next().ok_or(1)];",
+                "mutable reference inside",
+                "Vec",
+            ),
+            (
+                "\n(v.iter_mut().next(), 1);",
+                "mutable reference inside",
+                "(..)",
+            ),
+            (
+                "let a = v.iter_mut().next(); let b =\n&a;",
+                "mutable reference inside",
+                "&",
+            ),
+            (
+                "let a:\nOption<&mut i32> = v.iter_mut().next();",
+                "mutable reference inside",
+                "Option",
+            ),
+            (
+                "let mut a =\nNone; a = v.iter_mut().next();",
+                "mutable reference inside",
+                "None",
+            ),
+            (
+                "let mut a = v.iter_mut().next(); if let Some(b) = m.get_mut(&1) { a =\nSome(b); }",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
+            (
+                "let mut a = v.iter_mut().next().ok_or(1); if let Some(b) = m.get_mut(&1) { a =\nOk(b); }",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
+            (
+                "let a = m.get_mut(&1).unwrap(); v.iter_mut().next()\n.unwrap_or(a);",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
+            (
+                "let a = m.get_mut(&1).unwrap(); v.iter_mut().next().ok_or(1)\n.unwrap_or(a);",
+                "reference to a value of a HashMap that is returned, stored or the value of a branch",
+                "&mut",
+            ),
+            (
+                "let a = v.iter_mut().next();\nprintln!(\"{a:?}\");",
+                "Debug text of",
+                "&mut",
+            ),
+            ("\nv.iter_mut().max() == None;", "equality of", "&mut"),
             ("for x in\n&mut o {}", "loop over", "Option"),
             ("for x in\n&mut e {}", "loop over", "Result"),
             (

@@ -366,6 +366,7 @@ names_of_go!(
         InsertEntries "insertEntries",
         InsertMembers "insertMembers",
         RemoveMember "removeMember",
+        ValueBehind "valueBehind",
         UnwrapOption "unwrapOption",
         UnwrapResult "unwrapResult",
         ExpectOption "expectOption",
@@ -669,6 +670,7 @@ impl HelperName {
             | HelperName::InsertEntries
             | HelperName::InsertMembers
             | HelperName::RemoveMember
+            | HelperName::ValueBehind
             | HelperName::UnwrapOption
             | HelperName::UnwrapResult
             | HelperName::ExpectOption
@@ -1018,6 +1020,7 @@ impl HelperName {
             | HelperName::InsertEntries
             | HelperName::InsertMembers
             | HelperName::RemoveMember
+            | HelperName::ValueBehind
             | HelperName::UnwrapOption
             | HelperName::ExpectOption
             | HelperName::UnwrapOptionOr

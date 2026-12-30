@@ -391,6 +391,8 @@ impl<P> Type<P> {
         match self {
             Type::MutableReference(_) => true,
             Type::Tuple(parts) => parts.iter().any(|part| part.lends_to_change()),
+            Type::Option(inside) => inside.lends_to_change(),
+            Type::Result(value, _) => value.lends_to_change(),
             _ => false,
         }
     }

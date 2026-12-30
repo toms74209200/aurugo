@@ -57,8 +57,8 @@ fn staying_too_long(line: usize, construct: &'static str) -> Error {
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
-    Own,
-    BehindPart,
+    Own(Option<LocalId>),
+    BehindPart(Option<LocalId>),
     Behind(LocalId),
     InBoxBehind(LocalId),
 }
@@ -67,14 +67,28 @@ impl Source {
     fn root(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) => Some(local),
-            Source::InBoxBehind(_) | Source::BehindPart | Source::Own => None,
+            Source::InBoxBehind(_) | Source::BehindPart(_) | Source::Own(_) => None,
         }
     }
 
     fn reference(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) | Source::InBoxBehind(local) => Some(local),
-            Source::BehindPart | Source::Own => None,
+            Source::BehindPart(_) | Source::Own(_) => None,
+        }
+    }
+
+    fn local(self) -> Option<LocalId> {
+        match self {
+            Source::Own(local) | Source::BehindPart(local) => local,
+            Source::Behind(local) | Source::InBoxBehind(local) => Some(local),
+        }
+    }
+
+    fn pointer(self) -> Option<LocalId> {
+        match self {
+            Source::Own(_) => None,
+            Source::BehindPart(_) | Source::Behind(_) | Source::InBoxBehind(_) => self.local(),
         }
     }
 }
@@ -87,14 +101,16 @@ pub(super) struct Provenance {
 
 impl Provenance {
     pub(super) const OWN: Self = Provenance {
-        source: Source::Own,
+        source: Source::Own(None),
         holding: Holding::InPlace,
     };
 
-    pub(super) const BEHIND_PART: Self = Provenance {
-        source: Source::BehindPart,
-        holding: Holding::InPlace,
-    };
+    pub(super) fn behind_part(self) -> Self {
+        Provenance {
+            source: Source::BehindPart(self.source.local()),
+            holding: Holding::InPlace,
+        }
+    }
 
     pub(super) fn held(self, holding: Holding) -> Self {
         Provenance {
@@ -106,7 +122,7 @@ impl Provenance {
     fn in_box(self) -> Self {
         let source = self.source.reference();
         Provenance {
-            source: source.map_or(Source::Own, Source::InBoxBehind),
+            source: source.map_or(Source::Own(None), Source::InBoxBehind),
             holding: Holding::InPlace,
         }
     }
@@ -200,7 +216,14 @@ impl Inference<'_> {
             Kind::MutableBorrow(Lent::Place(place)) => self.provenance_of_place(place),
             Kind::Dereference(operand) => match operand.kind {
                 Kind::Local(local) => self.provenance_of_local(local),
+                Kind::Field { .. } if self.is_mutable(operand.ty) => {
+                    self.provenance(operand).behind_part()
+                }
                 _ => self.provenance(operand),
+            },
+            Kind::Local(local) => Provenance {
+                source: Source::Own(Some(*local)),
+                holding: Holding::InPlace,
             },
             Kind::Field { receiver, .. }
             | Kind::Lookup { receiver, .. }
@@ -551,10 +574,13 @@ impl Inference<'_> {
         value: OpenExpr,
         bound: &[LocalId],
     ) -> Result<OpenExpr, Error> {
-        let mut changeable = self.bound.iter().filter(|binding| {
-            let source = binding.provenance.source;
-            !matches!(source, Source::BehindPart)
-        });
+        let is_behind_part =
+            |provenance: Provenance| matches!(provenance.source, Source::BehindPart(_));
+        let is_itself_behind_part = is_behind_part(self.provenance(&value));
+        let mut changeable = self
+            .bound
+            .iter()
+            .filter(|binding| is_itself_behind_part || !is_behind_part(binding.provenance));
         if !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
         }
@@ -581,7 +607,7 @@ impl Inference<'_> {
     }
 
     pub(super) fn opened_behind(&self, local: LocalId) -> Option<LocalId> {
-        self.copied.get(&local)?.source.reference()
+        self.copied.get(&local)?.source.pointer()
     }
 
     pub(super) fn reassigned(
@@ -871,6 +897,18 @@ mod tests {
             ),
             (
                 "target of the operator",
+                "ref mut",
+                "a: &mut Vec<S>",
+                "for b in a.iter_mut().enumerate() { match\nb.1.n { ref mut c => *c = 1 } }",
+            ),
+            (
+                "target of the operator",
+                "ref mut",
+                "a: &mut Vec<Box<E>>",
+                "for b in a.iter_mut().enumerate() { match\n**b.1 { E::A(ref mut c) => *c = 1, E::B => {} } }",
+            ),
+            (
+                "target of the operator",
                 "=",
                 "a: &mut S",
                 "let mut b = 1; (\n*t(&mut a.n), b) = (1, 2);",
@@ -896,7 +934,7 @@ mod tests {
         ];
         for (construct, name, parameters, body) in cases {
             let source = format!(
-                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
+                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }} enum E {{ A(u8), B }}
                 struct S {{ n: u8 }} fn t(a: &mut u8) -> &mut u8 {{ a }} fn k(s: &mut S) -> &mut S {{ s }}
                 fn f({parameters}) {{ {body} }}"
             );
