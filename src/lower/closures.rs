@@ -1279,6 +1279,22 @@ mod tests {
                 _ = c",
             ),
             (
+                "let i = |z| z; let c = |x: &mut u8| *x = 2; c(i(&mut d)); c(&mut d); c(&mut Box::new(b));",
+                "var i func(**uint8) **uint8 = func(z **uint8) **uint8 { return z }
+                var c func(*uint8) = func(x *uint8) {
+                    *x = 2
+                }
+                var value *uint8
+                {
+                    var value2 **uint8 = i(&d)
+                    value = *value2
+                }
+                c(value)
+                c(d)
+                var value2 **uint8 = new(new(b))
+                c(new(**value2))",
+            ),
+            (
                 "let c = |(n, x)| x == &n; w.iter_mut().enumerate().all(c);",
                 "var c func(Tuple2[uint, *uint]) bool = func(value Tuple2[uint, *uint]) bool {
                     var n uint = value.Field0
@@ -1299,7 +1315,9 @@ mod tests {
             ),
         ];
         for (body, expected) in cases {
-            let source = format!("fn f(mut a: u8, mut b: u8, mut w: Vec<usize>) {{ {body} }}");
+            let source = format!(
+                "fn f(mut a: u8, mut b: u8, mut d: Box<u8>, mut w: Vec<usize>) {{ {body} }}"
+            );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
