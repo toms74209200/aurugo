@@ -5331,7 +5331,9 @@ impl Generator {
         let (id, key, value) = self.one_of(&maps);
         let (ty, inside) = (Type::Collection(id), Type::Collection(OF_COUNTS));
         let steps = (0..3 + self.below(6)).map(|_| {
-            let change = match self.below(8) {
+            let change = match self.below(11) {
+                8 => self.taken_entries((key, value), "whole"),
+                9 | 10 => self.values_in_turn((key, value), "whole"),
                 0 => self.entry_beside_a_break(scope),
                 5 | 6 => self.counted_modifications((key, value), "whole"),
                 7 => self.retained_entries((key, value), "whole"),
@@ -5428,6 +5430,75 @@ impl Generator {
             }
         };
         format!("{{ let mut runs = 0usize; {retained} trace_usize({last}, runs); }}")
+    }
+
+    fn taken_entries(&mut self, (key, value): (Type, Type), place: &str) -> String {
+        let typed = Literals::TypedByContext;
+        let scope = &Scope::new();
+        let sought = self.key(key, scope, 0);
+        let made = self.leaf(value, typed, scope);
+        self.calls += 3;
+        let (last, name, of_key) = (self.calls, value.in_names(), key.in_names());
+        let (call, before) = (last - 1, last - 2);
+        let entries = self.one_of(&["PLACE.drain()", "PLACE.clone().into_iter()"]);
+        let entries = entries.replace("PLACE", place);
+        let taken = match self.below(7) {
+            0 => format!("{entries};"),
+            1 => format!("trace_bool({call}, {entries}.next().is_some());"),
+            2 => format!("trace_usize({call}, {entries}.take(1).count());"),
+            3 => format!(
+                "trace_usize({call}, {entries}.filter(|(key, held)| *key == {sought} || *held == {made}).count());"
+            ),
+            4 => format!(
+                "for (key, mut held) in {entries} {{ if key == {sought} {{ trace_{of_key}({before}, key); \
+                 let inside = &mut held; {}; trace_{name}({call}, held); break; }} }}",
+                self.change_of_value(value, "inside", scope, 0)
+            ),
+            5 => format!(
+                "trace_bool({call}, {place}.clone().into_keys().any(|key| key == {sought}));"
+            ),
+            _ => format!(
+                "for held in {place}.clone().into_values() {{ if held == {made} {{ trace_{name}({call}, held); break; }} }}"
+            ),
+        };
+        format!("{{ {taken} trace_usize({last}, {place}.len()); }}")
+    }
+
+    fn values_in_turn(&mut self, (key, value): (Type, Type), place: &str) -> String {
+        let typed = Literals::TypedByContext;
+        let scope = &Scope::new();
+        let sought = self.key(key, scope, 0);
+        let made = self.leaf(value, typed, scope);
+        self.calls += 2;
+        let (last, name) = (self.calls, value.in_names());
+        let call = last - 1;
+        let change = self.change_of_value(value, "held", scope, 0);
+        let shown = format!("trace_{name}({call}, held.clone());");
+        let entries = self.one_of(&["PLACE.iter_mut()", "&mut PLACE", "(&mut PLACE).into_iter()"]);
+        let entries = entries.replace("PLACE", place);
+        let alone = format!("{place}.clear(); {place}.insert({sought}, {made});");
+        let changed = match self.below(6) {
+            0 => format!(
+                "for (key, held) in {entries} {{ if *key != {sought} {{ continue; }} {change}; {shown} break; }}"
+            ),
+            1 => format!(
+                "for (_, held) in {entries} {{ runs += 1; if runs > 9 {{ break; }} *held = {made}; }}"
+            ),
+            2 => format!(
+                "{alone} for held in {place}.values_mut() {{ runs += 1; {change}; {shown} }}"
+            ),
+            3 => format!(
+                "{alone} for held in {place}.values_mut() {{ let mut change = || {{ {change}; runs += 1; }}; \
+                 change(); change(); {shown} }}"
+            ),
+            4 => format!(
+                "{alone} {place}.values_mut().for_each(|held| {{ runs += 1; {change}; {shown} }});"
+            ),
+            _ => format!(
+                "{place}.iter_mut().for_each(|(key, held)| {{ runs += 1; if *key == {sought} {{ return; }} *held = {made}; }});"
+            ),
+        };
+        format!("{{ let mut runs = 0usize; {changed} trace_usize({last}, runs); }}")
     }
 
     fn entry_beside_a_break(&mut self, scope: &Scope) -> String {
@@ -6041,12 +6112,26 @@ impl Generator {
             ("table.values()", "size"),
             ("table.iter()", "(name, _)"),
             ("table.iter()", "(_, size)"),
+            ("table.clone().into_keys()", "name"),
+            ("table.clone().into_values()", "size"),
+            ("table.clone().into_iter()", "(name, _)"),
+            ("table.clone().into_iter()", "(_, size)"),
         ]);
-        let place = match item.contains("name") {
-            true => "names.iter().position(|other| other == name)",
-            false => "sizes.iter().position(|other| other == size)",
+        let is_owned = entries.contains("into_");
+        let place = match (item.contains("name"), is_owned) {
+            (true, false) => "names.iter().position(|other| other == name)",
+            (false, false) => "sizes.iter().position(|other| other == size)",
+            (true, true) => "names.iter().position(|other| *other == name)",
+            (false, true) => "sizes.iter().position(|other| *other == size)",
         };
-        self.in_places(call, (entries, item), place)
+        match is_owned {
+            true => Joined::new(entries, Asked::InSteps)
+                .only_forwards()
+                .mapped(&format!(
+                    ".map(|{item}| trace_u8({call}, {place}.unwrap() as u8))"
+                )),
+            false => self.in_places(call, (entries, item), place),
+        }
     }
 
     fn members_in_places(&mut self, call: usize) -> Joined {
