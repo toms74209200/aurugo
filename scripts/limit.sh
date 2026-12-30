@@ -1,5 +1,7 @@
 #!/bin/bash
-set -u
+set -uo pipefail
+# the last part of a pipeline runs in this shell, so what it sets is known after it
+shopt -s lastpipe
 
 seconds=120
 memory_mib=2048
@@ -21,14 +23,19 @@ trap 'rm -f "${done_with[@]}"' EXIT
 # without room for the errors, the reason of a failure to start would be lost
 echo 2>/dev/null >"$errors" || fail "$(echo 2>&1 >"$errors")"
 exec 3>&1
-exec 4< <(exec 5>&1 >&3 3>&- && exec setpriv --pdeathsig KILL \
-	prlimit --core=1 --data=$((memory_mib << 20)) --fsize=$((file_mib << 20)) "$@" 2>"$errors")
-program=$!
-read -r -t "$seconds" -u 4
-ended=$?
-[ "$ended" -le 128 ] || kill -KILL "$program"
-wait "$program"
+# the status comes from a pipeline, as bash can lose that of a process substitution: a child that
+# ends before bash has noted it is never found again, and `wait` then gives 255
+(exec 5>&1 >&3 3>&- && echo "$BASHPID" >&5 && exec setpriv --pdeathsig KILL \
+	prlimit --core=1 --data=$((memory_mib << 20)) --fsize=$((file_mib << 20)) "$@" 2>"$errors") | {
+	# bash would report there a program that a signal ends
+	exec 4>&2 2>/dev/null
+	read -r program
+	read -r -t "$seconds"
+	ended=$?
+	[ "$ended" -le 128 ] || kill -KILL "$program"
+}
 status=$?
+exec 2>&4 4>&-
 if [ "$status" -ne 0 ] && read -r first <"$errors"; then
 	case $first in
 	"$0: "* | "setpriv: "* | "prlimit: "*) fail "$first" ;;
