@@ -2207,6 +2207,110 @@ mod tests {
     }
 
     #[test]
+    fn when_operands_with_a_call_after_an_element_then_returns_what_is_before_it_first() {
+        let cases = [
+            (
+                "mut v: Vec<u8>",
+                "u(g(1), &mut v[g(2)]);",
+                "U(G(1), &v[G(2)])",
+            ),
+            (
+                "mut v: Vec<Vec<u8>>, i: usize",
+                "u(g(1), &mut v[i][i]);",
+                "U(G(1), &v[i][i])",
+            ),
+            (
+                "mut v: Vec<Vec<u8>>, i: usize",
+                "u(g(1), &mut v[i][g(2)]);",
+                "var value uint = G(1)
+                _ = v[i]
+                U(value, &v[i][G(2)])",
+            ),
+            (
+                "mut v: Vec<Vec<u8>>, i: usize",
+                "u(g(1), &mut v[g(2)][i]);",
+                "U(G(1), &v[G(2)][i])",
+            ),
+            (
+                "mut v: Vec<u8>, i: usize",
+                "w(g(1), &mut v[i..g(2)]);",
+                "W(G(1), sliceOf(v, i, G(2)))",
+            ),
+            (
+                "mut v: Vec<u8>",
+                "w(g(1), &mut v[g(2)..g(3)]);",
+                "var value uint = G(1)
+                var index uint = G(2)
+                W(value, sliceOf(v, index, G(3)))",
+            ),
+            (
+                "mut s: Box<S>",
+                "w(g(1), &mut s.v[g(2)..]);",
+                "W(G(1), s.V[G(2):])",
+            ),
+            (
+                "mut v: Vec<u8>, i: usize",
+                "u(g(1), &mut v[i..][g(2)]);",
+                "var value uint = G(1)
+                _ = v[i:]
+                U(value, &v[i:][G(2)])",
+            ),
+            (
+                "mut m: HashMap<String, u8>",
+                "let a = r(g(1), *m.get_mut(&k(2)).unwrap());",
+                "var a uint = R(G(1), unwrapOption(getValue(m, K(2))))
+                _ = a",
+            ),
+            (
+                "mut m: HashMap<String, u8>",
+                "let a = r(g(1), *m.get_mut(&k(2)).expect(&k(3)));",
+                "var value uint = G(1)
+                var key string = K(2)
+                var a uint = R(value, expectOption(getValue(m, key), K(3)))
+                _ = a",
+            ),
+            (
+                "mut v: Vec<HashMap<String, u8>>, i: usize",
+                "let a = r(g(1), *v[i].get_mut(&k(2)).unwrap());",
+                "var value uint = G(1)
+                _ = v[i]
+                var a uint = R(value, unwrapOption(getValue(v[i], K(2))))
+                _ = a",
+            ),
+            (
+                "mut v: Vec<HashMap<String, u8>>, i: usize, b: bool",
+                "let a = b && *v[i].get_mut(&k(2)).unwrap() == 1;",
+                "var a bool
+                if b {
+                _ = v[i]
+                a = unwrapOption(getValue(v[i], K(2))) == 1
+                } else {
+                a = false
+                }
+                _ = a",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ v: Vec<u8> }}
+                fn g(a: u8) -> usize {{ a as usize }} fn k(a: u8) -> String {{ a.to_string() }}
+                fn t(a: usize, b: &str) -> usize {{ a + b.len() }} fn r(a: usize, b: u8) -> usize {{ a + b as usize }}
+                fn u(a: usize, b: &mut u8) {{ *b = a as u8; }} fn w(a: usize, b: &mut [u8]) {{ b[a] = 1; }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_lent_with_boxed_field_then_returns_the_new_box_after_the_call() {
         let source = "struct M { l: Option<&'static L>, m: u8 } struct L { n: M }
             fn u(a: &mut u8) {} fn f(a: &mut L) {}";

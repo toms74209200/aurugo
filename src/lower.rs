@@ -754,9 +754,25 @@ fn form_of_place(place: &Place<Type>) -> Form {
             forms.fold(form(key), Form::max)
         }
     });
+    let one = |operand: &Expr<Type>| usize::from(!is_read_in_place(operand));
+    let calls = |step: &Step<Type>| match step {
+        Step::Field(..) | Step::Unboxed(_) => 0,
+        Step::Element(index) => one(index),
+        Step::Part(cut) => cut.ends().iter().map(|end| one(end)).sum(),
+        Step::Value { key, access, .. } => {
+            let arguments = access.arguments().map(|argument| one(argument));
+            arguments.fold(one(key), |calls, more| calls + more)
+        }
+    };
+    let last_call = place.steps.iter().rposition(|step| calls(step) > 0);
+    let is_read_before_a_call = last_call.is_some_and(|last| {
+        let mut before = place.steps[..last].iter();
+        calls(&place.steps[last]) > 1
+            || before.any(|step| matches!(step, Step::Element(_) | Step::Part(_)))
+    });
     let mut inside = place.steps.iter().rev().skip(1);
     let is_opened = inside.any(|step| matches!(step, Step::Value { .. }));
-    let opened = match is_opened || makes_entry(place) {
+    let opened = match is_opened || makes_entry(place) || is_read_before_a_call {
         true => Form::ExpressionAfterStatements,
         false => Form::Expression,
     };
