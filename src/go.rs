@@ -590,8 +590,11 @@ pub(crate) enum Callee {
     CopyEntries,
     Repeat,
     Reverse,
+    Sort,
+    Compact,
     Backward,
     Contains,
+    IsSorted,
     ConcatSlices,
     ConcatChars,
     Strings(StringsFunction),
@@ -1887,6 +1890,8 @@ impl Callee {
             | Callee::CopyEntries
             | Callee::Repeat
             | Callee::Reverse
+            | Callee::Sort
+            | Callee::Compact
             | Callee::Strings(
                 StringsFunction::Repeat
                 | StringsFunction::ContainsFunc
@@ -1900,6 +1905,7 @@ impl Callee {
             Callee::LenOfMap
             | Callee::Backward
             | Callee::Contains
+            | Callee::IsSorted
             | Callee::ConcatSlices
             | Callee::ConcatChars
             | Callee::Strings(StringsFunction::Join) => Reading::BehindPointer,
@@ -1976,8 +1982,11 @@ impl Callee {
             Callee::CopyEntries => write!(f, "{}.Copy", Package::Maps),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
+            Callee::Sort => write!(f, "{}.Sort", Package::Slices),
+            Callee::Compact => write!(f, "{}.Compact", Package::Slices),
             Callee::Backward => write!(f, "{}.Backward", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
+            Callee::IsSorted => write!(f, "{}.IsSorted", Package::Slices),
             Callee::ConcatSlices => write!(f, "{}.Concat", Package::Slices),
             Callee::ConcatChars => write!(f, "{}", Type::String),
             Callee::Strings(function) => {
@@ -2102,7 +2111,8 @@ impl HelperName {
             HelperName::MinIter
             | HelperName::MaxIter
             | HelperName::MinByKeyIter
-            | HelperName::MaxByKeyIter => "\nimport \"cmp\"\n",
+            | HelperName::MaxByKeyIter
+            | HelperName::IsSorted => "\nimport \"cmp\"\n",
             HelperName::IsInRanges
             | HelperName::RetainElements
             | HelperName::IntersectionOf
@@ -3259,6 +3269,17 @@ func (it *splitIter) Next() Option[string] {
 	return false
 }"#,
             ),
+            HelperName::IsSorted => (
+                "returns whether each element is at most the next one, which no NaN is.",
+                r#"[T cmp.Ordered](values []T) bool {
+	for index := 1; index < len(values); index++ {
+		if !(values[index-1] <= values[index]) {
+			return false
+		}
+	}
+	return true
+}"#,
+            ),
             HelperName::JoinSlices => (
                 "returns the elements of all values with those of separator between them.",
                 r#"[T any](values [][]T, separator []T) []T {
@@ -3416,6 +3437,18 @@ func (it *splitIter) Next() Option[string] {
 		change(&value)
 		values[key] = value
 	}
+}"#,
+            ),
+            HelperName::DedupElements => (
+                "removes the elements that are equal to the last one before them that is kept.",
+                r#"[T any](values []T, equal func(a, b T) bool) []T {
+	kept := values[:min(1, len(values))]
+	for _, value := range values[len(kept):] {
+		if !equal(value, kept[len(kept)-1]) {
+			kept = append(kept, value)
+		}
+	}
+	return kept
 }"#,
             ),
             HelperName::RetainElements => (
@@ -8627,6 +8660,7 @@ func F() {
             (HelperName::GetTextThrough, "getTextThrough"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
+            (HelperName::IsSorted, "isSorted"),
             (HelperName::JoinSlices, "joinSlices"),
             (HelperName::ValueAt, "valueAt"),
             (HelperName::GetValue, "getValue"),
@@ -8643,6 +8677,7 @@ func F() {
             (HelperName::SwapElements, "swapElements"),
             (HelperName::TruncateSlice, "truncateSlice"),
             (HelperName::MoveElements, "moveElements"),
+            (HelperName::DedupElements, "dedupElements"),
             (HelperName::RetainElements, "retainElements"),
             (HelperName::RetainEntries, "retainEntries"),
             (HelperName::RetainMembers, "retainMembers"),
@@ -9578,6 +9613,7 @@ func F() {
             (call(Callee::LenOfMap), true),
             (call(Callee::Backward), true),
             (call(Callee::Contains), true),
+            (call(Callee::IsSorted), true),
             (call(Callee::ConcatSlices), true),
             (call(Callee::ConcatChars), true),
             (call(Callee::Strings(StringsFunction::Join)), true),
@@ -9934,6 +9970,8 @@ func F() {
             (called(Callee::Len), "len(elementAt(a, b))"),
             (called(Callee::NewBox), "NewBox(elementAt(a, b))"),
             (called(Callee::CopyEntries), "maps.Copy(a[b])"),
+            (called(Callee::Sort), "slices.Sort(a[b])"),
+            (called(Callee::Compact), "slices.Compact(a[b])"),
             (
                 called(Callee::Item(ExportedName::from("f").into())),
                 "F(a[b])",

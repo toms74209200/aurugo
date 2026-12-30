@@ -46,6 +46,7 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
         "is_empty" => read(reading::Alone::IsEmpty, Returned::Bool),
         "first" => read(reading::Alone::First, Returned::OptionOfReference),
         "last" => read(reading::Alone::Last, Returned::OptionOfReference),
+        "is_sorted" => read(reading::Alone::IsSorted, Returned::Bool),
         "to_vec" => read(reading::Alone::ToVec, Returned::Cloned),
         "contains" => {
             let method = Reading::With(reading::With::Contains, Parameter::Sought);
@@ -67,6 +68,7 @@ pub(crate) fn method(name: &str, of: Receiver) -> Option<Called<Parameter, Retur
             Called::Changing(method)
         }
         "reverse" => Called::Changing(Changing::Alone(changing::Alone::Reverse)),
+        "sort" | "sort_unstable" => Called::Changing(Changing::Alone(changing::Alone::Sort)),
         "remove" => return taken_at(taking::With::Element),
         "swap_remove" => return taken_at(taking::With::ElementBySwap),
         "pop" => {

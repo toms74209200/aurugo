@@ -896,6 +896,9 @@ impl<A> Access<A> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Change<T, I = Integer> {
     Library(Changing<Box<Expr<T, I>>>),
+    Dedup {
+        element: T,
+    },
     Call(ChangingCall<T, I>),
     ValueIfAny {
         key: Box<Expr<T, I>>,
@@ -1754,6 +1757,7 @@ impl<T, I> Statement<T, I> {
                         let arguments = method.arguments().iter();
                         arguments.fold(found, |found, argument| argument.fold(found, add))
                     }
+                    Change::Dedup { .. } => found,
                     Change::Call(call) => call.fold(found, add),
                     Change::ValueIfAny { key, by } => {
                         let by = by.iter();
@@ -1813,6 +1817,9 @@ impl<T, I> Statement<T, I> {
                     Change::Library(method) => Change::Library(
                         method.map(|argument| Box::new(argument.map(ty, integer, read))),
                     ),
+                    Change::Dedup { element } => Change::Dedup {
+                        element: ty(element),
+                    },
                     Change::Call(call) => Change::Call(call.map(ty, integer, read)),
                     Change::ValueIfAny { key, by } => Change::ValueIfAny {
                         key: Box::new(key.map(ty, integer, read)),

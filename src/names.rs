@@ -340,6 +340,7 @@ names_of_go!(
         GetTextThrough "getTextThrough",
         LastElement "lastElement",
         ContainsElement "containsElement",
+        IsSorted "isSorted",
         JoinSlices "joinSlices",
         ValueAt "valueAt",
         GetValue "getValue",
@@ -356,6 +357,7 @@ names_of_go!(
         SwapElements "swapElements",
         TruncateSlice "truncateSlice",
         MoveElements "moveElements",
+        DedupElements "dedupElements",
         RetainElements "retainElements",
         RetainEntries "retainEntries",
         RetainMembers "retainMembers",
@@ -644,6 +646,7 @@ impl HelperName {
             | HelperName::GetTextThrough
             | HelperName::LastElement
             | HelperName::ContainsElement
+            | HelperName::IsSorted
             | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
@@ -660,6 +663,7 @@ impl HelperName {
             | HelperName::SwapElements
             | HelperName::TruncateSlice
             | HelperName::MoveElements
+            | HelperName::DedupElements
             | HelperName::RetainElements
             | HelperName::RetainEntries
             | HelperName::RetainMembers
@@ -995,6 +999,7 @@ impl HelperName {
             | HelperName::GetSliceOf
             | HelperName::LastElement
             | HelperName::ContainsElement
+            | HelperName::IsSorted
             | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
@@ -1012,6 +1017,7 @@ impl HelperName {
             | HelperName::SwapElements
             | HelperName::TruncateSlice
             | HelperName::MoveElements
+            | HelperName::DedupElements
             | HelperName::RetainElements
             | HelperName::TakeEntries
             | HelperName::InsertValue

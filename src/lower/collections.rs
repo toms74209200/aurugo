@@ -24,7 +24,7 @@ pub(super) fn used_by<A>(method: &Changing<A>) -> Used<'static> {
             changing::With::Push | changing::With::Extend | changing::With::ExtendCloned,
             _,
         ) => Used::Calculated,
-        Changing::Alone(changing::Alone::Reverse)
+        Changing::Alone(changing::Alone::Reverse | changing::Alone::Sort)
         | Changing::With(
             changing::With::AddMember
             | changing::With::DeleteKey
@@ -66,6 +66,11 @@ fn extended(place: go::Target, read: go::Expr, values: go::Expr) -> go::Statemen
         arguments: vec![read, values],
     };
     go::Statement::Assign { place, value }
+}
+
+fn may_hold_nan(ty: &Type) -> bool {
+    let mut inside = ty.inside_of().into_iter();
+    matches!(ty, Type::Float(_) | Type::Parameter(_)) || inside.any(may_hold_nan)
 }
 
 impl Lowering<'_, '_> {
@@ -165,6 +170,16 @@ impl Lowering<'_, '_> {
             reading::Alone::First => self.helped(HelperName::GetElement, None, vec![value, zero]),
             reading::Alone::Last => self.helped(HelperName::LastElement, None, vec![value]),
             reading::Alone::ToVec => self.support.cloned(result, value),
+            reading::Alone::IsSorted if may_hold_nan(of) => {
+                self.helped(HelperName::IsSorted, None, vec![value])
+            }
+            reading::Alone::IsSorted => {
+                self.support.packages.insert(Package::Slices);
+                go::Expr::Call {
+                    callee: go::Callee::IsSorted,
+                    arguments: vec![value],
+                }
+            }
             reading::Alone::ConcatTexts => {
                 let joined = vec![value, go::Expr::Text(String::new())];
                 self.of_strings(go::StringsFunction::Join, joined)
@@ -214,6 +229,23 @@ impl Lowering<'_, '_> {
         }
     }
 
+    pub(super) fn deduplicated(&mut self, element: &Type, values: go::Expr) -> go::Expr {
+        let derived = Derived::Equality;
+        match self.support.derivation(derived, element) {
+            None => {
+                self.support.packages.insert(Package::Slices);
+                go::Expr::Call {
+                    callee: go::Callee::Compact,
+                    arguments: vec![values],
+                }
+            }
+            Some(by) => {
+                let equal = go::Expr::Function { derived, by };
+                self.helped(HelperName::DedupElements, None, vec![values, equal])
+            }
+        }
+    }
+
     pub(super) fn arguments<'s, Alone: Copy, With: Copy, WithTwo: Copy>(
         &mut self,
         method: &'s Method<Alone, With, WithTwo, Box<Expr<Type>>>,
@@ -254,6 +286,13 @@ impl Lowering<'_, '_> {
                 self.support.packages.insert(Package::Slices);
                 go::Statement::Call {
                     callee: go::Callee::Reverse,
+                    arguments: vec![read],
+                }
+            }
+            Changing::Alone(changing::Alone::Sort) => {
+                self.support.packages.insert(Package::Slices);
+                go::Statement::Call {
+                    callee: go::Callee::Sort,
                     arguments: vec![read],
                 }
             }
@@ -403,6 +442,12 @@ mod tests {
                 "s.contains(&S::A)",
                 "containsElement(s, S(SA{}), S.equal)",
             ),
+            ("bool", "v.is_sorted()", "slices.IsSorted(v)"),
+            ("bool", "o.is_sorted()", "slices.IsSorted(o)"),
+            ("bool", "m[1..].is_sorted()", "slices.IsSorted((*m)[1:])"),
+            ("bool", "t.is_sorted()", "slices.IsSorted(t)"),
+            ("bool", "vec![0.5].is_sorted()", "isSorted([]float64{0.5})"),
+            ("bool", "vec![&0.5].is_sorted()", "isSorted([]float64{0.5})"),
             ("Vec<u8>", "v.to_vec()", "slices.Clone(v)"),
             ("Vec<S>", "s.to_vec()", "cloneSlices(S.clone)(s)"),
             ("String", "t.join(\", \")", "strings.Join(t, \", \")"),
@@ -449,6 +494,17 @@ mod tests {
             let expected = format!("\treturn {expected}");
             assert!(file.lines().any(|line| line == expected), "{value}: {file}");
         }
+    }
+
+    #[test]
+    fn when_read_by_with_order_of_a_parameter_then_returns_a_helper_as_it_may_be_a_float() {
+        let source = "fn f<T: PartialOrd>(v: &[T]) -> bool { v.is_sorted() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let mut lines = file.lines();
+        assert!(lines.any(|line| line == "\treturn isSorted(v)"), "{file}");
     }
 
     #[test]
@@ -519,6 +575,27 @@ mod tests {
             ("v.reverse();", "slices.Reverse(v)"),
             ("m.reverse();", "slices.Reverse(*m)"),
             ("w[g(i)].reverse();", "slices.Reverse(w[G(i)])"),
+            ("v.sort();", "slices.Sort(v)"),
+            ("v.sort_unstable();", "slices.Sort(v)"),
+            ("m.sort();", "slices.Sort(*m)"),
+            ("m[1..].sort();", "slices.Sort((*m)[1:])"),
+            ("w[g(i)].sort();", "slices.Sort(w[G(i)])"),
+            (
+                "for r in &mut w { r.sort(); }",
+                "for index := range w {
+                var r *[]uint8 = &w[index]
+                slices.Sort(*r)
+                }",
+            ),
+            (
+                "if let E::V(a, _) = e { a.sort(); }",
+                "asEV, isEV := (*e).(EV)
+                if isEV {
+                var a *[]uint8 = &asEV.Field0
+                slices.Sort(*a)
+                *e = asEV
+                }",
+            ),
             ("v.extend(o);", "v = append(v, o...)"),
             ("m.extend(&o);", "*m = append(*m, o...)"),
             (
@@ -597,6 +674,150 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_change_with_sort_of_a_value_in_a_map_then_returns_no_store_as_it_is_sorted_in_place() {
+        let cases = [
+            (
+                "use std::collections::HashMap; fn f(m: &mut HashMap<u8, Vec<u8>>) { m.get_mut(&1).unwrap().sort(); }",
+                "var value []uint8 = unwrapOption(getValue(*m, 1))
+                slices.Sort(value)",
+            ),
+            (
+                "use std::collections::HashMap; struct S { v: Vec<u8> } fn f(m: &mut HashMap<u8, S>) { m.get_mut(&1).unwrap().v.sort(); }",
+                "var value S = unwrapOption(getValue(*m, 1))
+                slices.Sort(value.V)",
+            ),
+        ];
+        for (source, expected) in cases {
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_change_with_dedup_in_each_place_then_returns_the_vector_stored_there() {
+        let cases = [
+            (
+                "fn f(mut v: Vec<u8>) { v.dedup(); }",
+                "v = slices.Compact(v)",
+            ),
+            (
+                "fn f(v: &mut Vec<u8>) { v.dedup(); }",
+                "*v = slices.Compact(*v)",
+            ),
+            (
+                "fn f(mut v: Box<Vec<u8>>) { v.dedup(); }",
+                "*v = slices.Compact(*v)",
+            ),
+            (
+                "struct S { v: Vec<u8> } fn f(s: &mut S) { s.v.dedup(); }",
+                "s.V = slices.Compact(s.V)",
+            ),
+            (
+                "fn f(mut v: Vec<Vec<u8>>) { v[0].dedup(); }",
+                "v[0] = slices.Compact(v[0])",
+            ),
+            (
+                "fn g() -> usize { 0 } fn f(mut v: Vec<Vec<u8>>) { v[g()].dedup(); }",
+                "var index uint = G()
+                v[index] = slices.Compact(v[index])",
+            ),
+            (
+                "use std::collections::HashMap; fn g() -> u8 { 0 } fn f(m: &mut HashMap<u8, Vec<u8>>) { m.get_mut(&g()).unwrap().dedup(); }",
+                "var key uint8 = G()
+                (*m)[key] = slices.Compact(unwrapOption(getValue(*m, key)))",
+            ),
+            (
+                "fn f(mut o: Option<Vec<u8>>) { if let Some(v) = &mut o { v.dedup(); } }",
+                "if o.some {
+                var v *[]uint8 = &o.value
+                *v = slices.Compact(*v)
+                }",
+            ),
+            (
+                "enum E { A(Vec<u8>), B } fn f(e: &mut E) { match e { E::A(v) => v.dedup(), E::B => {} } }",
+                "switch variant := (*e).(type) {
+                case EA:
+                var v *[]uint8 = &variant.Field0
+                *v = slices.Compact(*v)
+                *e = variant
+                case EB:
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "fn f(mut v: Vec<Vec<u8>>) { for w in &mut v { w.dedup(); } }",
+                "for index := range v {
+                var w *[]uint8 = &v[index]
+                *w = slices.Compact(*w)
+                }",
+            ),
+        ];
+        for (source, expected) in cases {
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_deduplicated_with_each_element_then_returns_a_helper_for_an_equality_of_its_own() {
+        let by_hand = "struct H { n: u8 } impl PartialEq for H { fn eq(&self, other: &H) -> bool { self.n / 2 == other.n / 2 } }";
+        let cases = [
+            ("", "f(v: &mut Vec<f32>)", "slices.Compact(*v)"),
+            ("", "f(v: &mut Vec<()>)", "slices.Compact(*v)"),
+            ("", "f(v: &mut Vec<&(u8, char)>)", "slices.Compact(*v)"),
+            (
+                "",
+                "f(v: &mut Vec<Vec<u8>>)",
+                "dedupElements(*v, slices.Equal[[]uint8])",
+            ),
+            (
+                "",
+                "f(v: &mut Vec<Box<u8>>)",
+                "dedupElements(*v, equalBoxes(same[uint8]))",
+            ),
+            (
+                "",
+                "f<T: PartialEq>(v: &mut Vec<T>)",
+                "dedupElements(*v, equalT)",
+            ),
+            (by_hand, "f(v: &mut Vec<H>)", "dedupElements(*v, H.Eq)"),
+            (by_hand, "f(v: &mut Vec<&H>)", "dedupElements(*v, H.Eq)"),
+            (
+                by_hand,
+                "f(v: &mut Vec<Option<H>>)",
+                "dedupElements(*v, equalOptions(H.Eq))",
+            ),
+        ];
+        for (declared, header, expected) in cases {
+            let source = format!("{declared} fn {header} {{ v.dedup(); }}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let expected = format!("\t*v = {expected}");
+            assert!(
+                file.lines().any(|line| line == expected),
+                "{header}: {file}"
+            );
         }
     }
 
