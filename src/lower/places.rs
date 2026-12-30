@@ -2213,7 +2213,7 @@ mod tests {
     }
 
     #[test]
-    fn when_operands_with_a_call_after_an_element_then_returns_what_is_before_it_first() {
+    fn when_operands_with_a_place_that_needs_statements_then_returns_what_is_before_it_first() {
         let cases = [
             (
                 "mut v: Vec<u8>",
@@ -2253,6 +2253,13 @@ mod tests {
                 "mut s: Box<S>",
                 "w(g(1), &mut s.v[g(2)..]);",
                 "W(G(1), s.V[G(2):])",
+            ),
+            (
+                "mut b: B",
+                "u(g(1), &mut *b.c.n);",
+                "var value uint = G(1)
+                var value2 C = b.C.Get()
+                U(value, value2.N)",
             ),
             (
                 "mut v: Vec<u8>, i: usize",
@@ -2298,7 +2305,7 @@ mod tests {
         ];
         for (parameters, body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; struct S {{ v: Vec<u8> }}
+                "use std::collections::HashMap; struct S {{ v: Vec<u8> }} struct C {{ b: Option<&'static B>, n: Box<u8> }} struct B {{ c: C }}
                 fn g(a: u8) -> usize {{ a as usize }} fn k(a: u8) -> String {{ a.to_string() }}
                 fn t(a: usize, b: &str) -> usize {{ a + b.len() }} fn r(a: usize, b: u8) -> usize {{ a + b as usize }}
                 fn u(a: usize, b: &mut u8) {{ *b = a as u8; }} fn w(a: usize, b: &mut [u8]) {{ b[a] = 1; }}

@@ -795,7 +795,13 @@ fn form(source: &Expr<Type>) -> Form {
         | Kind::Arguments
         | Kind::Default(_) => Form::Expression,
         Kind::Local(_) => form_by_effect(&source.ty),
-        Kind::MutableBorrow(Lent::Place(place)) if place.is_in_map() => {
+        Kind::MutableBorrow(Lent::Place(place))
+            if place.steps.iter().any(|step| match step {
+                Step::Value { .. } => true,
+                Step::Field(field, _) => field.storage == Storage::Boxed,
+                Step::Element(_) | Step::Part(_) | Step::Unboxed(_) => false,
+            }) =>
+        {
             return Form::ExpressionAfterStatements;
         }
         Kind::MutableBorrow(Lent::Place(place)) => form_of_place(place),
