@@ -1295,6 +1295,12 @@ mod tests {
                 c(new(**value2))",
             ),
             (
+                "let c = |x: &_| &a == x && x.is_ascii(); let e = c(&b);",
+                "var c func(uint8) bool = func(x uint8) bool { return a == x && x <= '\\x7f' }
+                var e bool = c(b)
+                _ = e",
+            ),
+            (
                 "let c = |(n, x)| x == &n; w.iter_mut().enumerate().all(c);",
                 "var c func(Tuple2[uint, *uint]) bool = func(value Tuple2[uint, *uint]) bool {
                     var n uint = value.Field0
