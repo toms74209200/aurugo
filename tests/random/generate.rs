@@ -4651,8 +4651,9 @@ impl Generator {
             last,
         ] = values;
         let steps = (0..3 + self.below(6)).map(|_| {
-            let step = match self.below(3) {
+            let step = match self.below(4) {
                 0 => self.chain_over_places(element),
+                1 => self.closure_over_places(element),
                 _ => self.loop_over_places(element),
             };
             self.calls += 1;
@@ -4889,6 +4890,74 @@ impl Generator {
             ),
             _ => format!(
                 "let mut later = || {chain}; let number = later(); trace_usize({call}, number + later());"
+            ),
+        }
+    }
+
+    fn compared_place(&mut self, element: Element) -> String {
+        let value = self.element_of_vector(element);
+        let shared = self.one_of(&["x == &VALUE", "&VALUE != x"]);
+        let ordered = self.one_of(&["x < &mut { VALUE }", "&mut { VALUE } <= x"]);
+        let compared = match element {
+            Element::Text => ordered,
+            Element::Byte | Element::Float | Element::String | Element::Tuple => {
+                self.one_of(&[shared, ordered])
+            }
+            Element::Bytes
+            | Element::Struct
+            | Element::Enum
+            | Element::Option
+            | Element::Watched => shared,
+        };
+        compared.replace("VALUE", &value)
+    }
+
+    fn closure_over_places(&mut self, element: Element) -> String {
+        let row = format!("rows[{}]", self.below(2));
+        let places = self.shuffled(&["first", "second", row.as_str()]);
+        let [place, other] = [places[0], places[1]];
+        self.calls += 1;
+        let call = self.calls;
+        let compared = self.compared_place(element);
+        let changed = match self.below(3) {
+            0 => String::new(),
+            _ => format!("put_in(x, {});", self.element_of_vector(element)),
+        };
+        let one = format!(
+            "let same = {compared}; trace_owned({call}, format!(\"{{x:?}} {{same}}\")); {changed}"
+        );
+        let two = self.one_of(&["x == y", "x != y", "y == x"]);
+        let two =
+            format!("let both = {two}; trace_owned({call}, format!(\"{{y:?}} {{both}}\")); {one}");
+        let lent = match element {
+            Element::Text => "&mut ",
+            _ => self.one_of(&["&mut ", "&"]),
+        };
+        let places = self.one_of(&["iter_mut()", "iter()"]);
+        let run = self.one_of(&[
+            "ITEMS.for_each(seen);",
+            "let all = ITEMS.map(seen).count(); trace_usize(60_008, all);",
+        ]);
+        let run = |items: String| run.replace("ITEMS", &items);
+        match self.below(7) {
+            0 => format!("let seen = |x| {{ {one} }}; seen(&mut {place}[0]);"),
+            1 => format!("let x; x = &mut {place}[0]; {one}"),
+            2 => format!(
+                "let same = |x| x; let x = same(&mut {place}[0]); let mut seen = |y| {{ {two} }}; \
+                 seen({lent}{other}[0]);"
+            ),
+            3 => format!("let seen = |x, y| {{ {two} }}; seen(&mut {place}[0], {lent}{other}[0]);"),
+            4 => format!(
+                "let seen = |x| {{ {one} }}; {}",
+                run(format!("{place}.iter_mut()"))
+            ),
+            5 => format!(
+                "let seen = |(at, x)| {{ trace_usize({call}, at); {one} }}; {}",
+                run(format!("{place}.iter_mut().enumerate()"))
+            ),
+            _ => format!(
+                "let seen = |(x, y)| {{ {two} }}; {}",
+                run(format!("{place}.iter_mut().zip({other}.{places})"))
             ),
         }
     }
