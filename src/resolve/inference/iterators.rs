@@ -41,8 +41,11 @@ pub(super) fn walked(unknowns: &Unknowns, iterator: OpenExpr, item: Slot) -> Wal
                         },
                     ..
                 },
-            ) if let Value::HashMap(key, value) = unknowns.steps(receiver.ty).value => {
-                Walked::Entries([key, value].map(Inferred::Reference), receiver)
+            ) if let Inferred::Value(Value::Tuple(parts)) =
+                unknowns.found(Inferred::Value(Value::Open(item)))
+                && let Ok(entry) = parts.types().into_iter().collect::<Vec<_>>().try_into() =>
+            {
+                Walked::Entries(entry, receiver)
             }
             (walk, items) => Walked::Listed(Order::FromStart, walk, Box::new(items)),
         },

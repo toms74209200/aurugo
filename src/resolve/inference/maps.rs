@@ -1,7 +1,8 @@
 use crate::at_least_one::AtLeastOne;
-use crate::collections::{Called, Changing, Reading, changing, reading};
+use crate::collections::{Called, Changing, Reading, changing, reading, taking};
 use crate::error::{Error, Reason};
-use crate::maps::{self, Parameter, Receiver, Returned};
+use crate::maps::{self, Held, Item, Parameter, Receiver, Returned};
+use crate::method::Method;
 use crate::program::{
     Access, Block, Change, Closure, Expr, Inserted, Kind, Lent, Place, Root, Statement, Step,
     Taking,
@@ -118,7 +119,19 @@ impl Inference<'_> {
             let change = Change::Library(self.extension_of_map((of, key), source)?);
             return Ok(Statement::Change { place, change }.into());
         }
-        let called = maps::method(&name.text, of);
+        let receiver = match (name.text.as_str(), of) {
+            ("drain", Receiver::MapTo(value)) => Expr {
+                ty: Inferred::Value(Value::HashMap(key, value)),
+                kind: Kind::Taking {
+                    place: changed(self, receiver)?,
+                    taking: Taking::Library(Method::Alone(taking::Alone::Entries)),
+                },
+            },
+            _ => receiver,
+        };
+        let is_lent_to_change = self.is_mutable(receiver.ty);
+        let (references, _) = self.unknowns.behind(receiver.ty);
+        let called = maps::method(&name.text, of).filter(|_| !is_lent_to_change);
         let called = called.and_then(|called| called.given(arguments));
         let called = called.ok_or_else(|| {
             let construct = match of {
@@ -159,22 +172,21 @@ impl Inference<'_> {
             Returned::Bool => Value::Bool,
             Returned::OptionOfValue(value) => option(self, Inferred::Value(Value::Open(value))),
             Returned::OptionOfReference(value) => option(self, Inferred::Reference(value)),
-            Returned::Members => {
-                let member = Inferred::Reference(key);
-                return Ok(self.each_of_map(line, member, kind).into());
-            }
-            Returned::Values(value) => {
-                let value = Inferred::Reference(value);
-                return Ok(self.each_of_map(line, value, kind).into());
-            }
-            Returned::Entries(value) => {
-                let origin = Origin {
-                    line,
-                    of: SlotOf::BuiltIn("(..)"),
+            Returned::Each(item, held) => {
+                let part = |slot| match (held, references) {
+                    (Held::AsReceiver, 0) => Inferred::Value(Value::Open(slot)),
+                    (Held::AsReceiver, _) | (Held::Lent, _) => Inferred::Reference(slot),
                 };
-                let entry = [key, value].map(Inferred::Reference);
-                let entry = self.unknowns.pair(origin, entry);
-                return Ok(self.each_of_map(line, entry, kind).into());
+                let item = match item {
+                    Item::Key => part(key),
+                    Item::Value(value) => part(value),
+                    Item::Entry(value) => {
+                        let of = SlotOf::BuiltIn("(..)");
+                        let entry = [key, value].map(part);
+                        self.unknowns.pair(Origin { line, of }, entry)
+                    }
+                };
+                return Ok(self.each_of_map(line, item, kind).into());
             }
         });
         Ok(Expr { ty, kind }.into())
@@ -930,6 +942,7 @@ mod tests {
         let cases = [
             ("m.extend(n);", true),
             ("m.extend(&n);", true),
+            ("m.extend(n.into_iter());", true),
             ("m.extend(p);", true),
             ("m.extend(p.iter().copied());", true),
             ("m.extend(p.iter().map(|(a, b)| (a, b)));", true),
@@ -1045,11 +1058,6 @@ mod tests {
         let cases = [
             ("s.extend(\nm);", over, "HashMap"),
             ("s.extend(\n&m);", over, "HashMap"),
-            (
-                "m.extend(\nm.clone().into_iter());",
-                "method of a HashMap",
-                "into_iter",
-            ),
             ("m.extend(\nSome((1, 2)));", over, "Option"),
             ("s.extend(\n&Some(1));", over, "Option"),
             ("s.extend(\n1..);", "range without an end before", "extend"),
@@ -1137,24 +1145,67 @@ mod tests {
     #[test]
     fn when_method_of_map_with_unsupported_method_of_a_map_then_returns_its_name_with_its_line() {
         let cases = [
-            ("into_iter", ""),
-            ("into_keys", ""),
-            ("into_values", ""),
-            ("iter_mut", ""),
-            ("values_mut", ""),
-            ("drain", ""),
-            ("keys", "1"),
+            ("m", "iter_mut", ""),
+            ("m", "values_mut", ""),
+            ("m", "keys", "1"),
+            ("m", "into_keys", "1"),
+            ("m", "drain", "1"),
+            ("r", "into_iter", ""),
         ];
-        for (method, argument) in cases {
+        for (map, method, argument) in cases {
             let source = format!(
-                "use std::collections::HashMap; fn f(mut m: HashMap<u8, u8>) {{ m\n.{method}({argument}); }}"
+                "use std::collections::HashMap; fn f(mut m: HashMap<u8, u8>, r: &mut HashMap<u8, u8>) {{ {map}\n.{method}({argument}); }}"
             );
             let construct = "method of a HashMap";
             let name = method.to_string();
             let reason = Reason::Meaning { construct, name };
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(program, expected, "{method}");
+            assert_eq!(program, expected, "{map}.{method}({argument})");
+        }
+    }
+
+    #[test]
+    fn when_method_of_map_with_owned_entries_then_returns_references_only_from_a_reference() {
+        let cases = [
+            ("let c: Vec<u8> = m.into_keys().collect();", true),
+            ("let c: Vec<char> = m.into_values().collect();", true),
+            ("let c: Vec<(u8, char)> = m.into_iter().collect();", true),
+            ("let c: Vec<(u8, char)> = m.drain().collect();", true),
+            ("let c: Vec<(u8, char)> = r.drain().collect();", true),
+            ("let c: Vec<(u8, char)> = b.into_iter().collect();", true),
+            ("let c: Vec<(&u8, &char)> = l.into_iter().collect();", true),
+            ("let c: Vec<&u8> = m.into_keys().collect();", false),
+            ("let c: Vec<&char> = m.into_values().collect();", false),
+            ("let c: Vec<(&u8, &char)> = m.into_iter().collect();", false),
+            ("let c: Vec<(&u8, &char)> = m.drain().collect();", false),
+            ("let c: Vec<(u8, char)> = l.into_iter().collect();", false),
+            (
+                "for (c, d) in m.into_iter() { let e: (u8, char) = (c, d); }",
+                true,
+            ),
+            (
+                "for (c, d) in m.drain() { let e: (u8, char) = (c, d); }",
+                true,
+            ),
+            (
+                "for (c, d) in l.into_iter() { let e: (&u8, &char) = (c, d); }",
+                true,
+            ),
+            (
+                "for (c, d) in l.into_iter() { let e: (u8, char) = (c, d); }",
+                false,
+            ),
+            ("m.into_keys().rev();", false),
+            ("m.clone().drain();", false),
+            ("l.drain();", false),
+        ];
+        for (body, is_valid) in cases {
+            let source = format!(
+                "use std::collections::HashMap; fn f(mut m: HashMap<u8, char>, r: &mut HashMap<u8, char>, b: Box<HashMap<u8, char>>, l: &HashMap<u8, char>) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program.is_ok(), is_valid, "{body}: {program:?}");
         }
     }
 

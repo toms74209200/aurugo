@@ -3446,6 +3446,17 @@ func (it *splitIter) Next() Option[string] {
 	}
 }"#,
             ),
+            HelperName::TakeEntries => (
+                "moves all entries to a new map. It leaves values empty.",
+                r#"[K comparable, V any](values map[K]V) map[K]V {
+	entries := make(map[K]V, len(values))
+	for key, value := range values {
+		entries[key] = value
+		delete(values, key)
+	}
+	return entries
+}"#,
+            ),
             HelperName::InsertValue => (
                 "sets the value of a key and returns the one it had, or None.",
                 r#"[K comparable, V any](values map[K]V, key K, value V) Option[V] {
@@ -8625,6 +8636,7 @@ func F() {
             (HelperName::RetainElements, "retainElements"),
             (HelperName::RetainEntries, "retainEntries"),
             (HelperName::RetainMembers, "retainMembers"),
+            (HelperName::TakeEntries, "takeEntries"),
             (HelperName::InsertValue, "insertValue"),
             (HelperName::RemoveKey, "removeKey"),
             (HelperName::InsertMember, "insertMember"),

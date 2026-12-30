@@ -109,6 +109,7 @@ pub(crate) mod taking {
     pub(crate) enum Alone {
         Last,
         LastChar,
+        Entries,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]

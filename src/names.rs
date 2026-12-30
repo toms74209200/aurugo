@@ -359,6 +359,7 @@ names_of_go!(
         RetainElements "retainElements",
         RetainEntries "retainEntries",
         RetainMembers "retainMembers",
+        TakeEntries "takeEntries",
         InsertValue "insertValue",
         RemoveKey "removeKey",
         InsertMember "insertMember",
@@ -661,6 +662,7 @@ impl HelperName {
             | HelperName::RetainElements
             | HelperName::RetainEntries
             | HelperName::RetainMembers
+            | HelperName::TakeEntries
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::InsertMember
@@ -1009,6 +1011,7 @@ impl HelperName {
             | HelperName::TruncateSlice
             | HelperName::MoveElements
             | HelperName::RetainElements
+            | HelperName::TakeEntries
             | HelperName::InsertValue
             | HelperName::RemoveKey
             | HelperName::InsertMember
