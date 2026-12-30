@@ -9,6 +9,7 @@ func main() {
 	sample.Fields()
 	sample.InMaps()
 	sample.Calls()
+	sample.GenericCalls()
 	sample.InClosures()
 	sample.KnownLater()
 }

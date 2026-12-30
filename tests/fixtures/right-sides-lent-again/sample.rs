@@ -235,6 +235,57 @@ pub fn calls() {
     println!("{}", listed(&(&set(vec![9]) ^ n)));
 }
 
+fn first<T>(values: &[T]) -> &T {
+    &values[0]
+}
+
+fn last<T>(values: &mut Vec<T>) -> &mut T {
+    let index = values.len() - 1;
+    &mut values[index]
+}
+
+fn longest<'a, T>(values: &'a [Vec<T>], other: &'a Vec<T>) -> &'a [T] {
+    let mut found = other;
+    for value in values {
+        if value.len() > found.len() {
+            found = value;
+        }
+    }
+    found
+}
+
+fn first_or<'a, T>(values: &'a [T], other: &'a T) -> &'a T {
+    if values.len() == 0 { other } else { first(values) }
+}
+
+fn show(text: &str, bytes: &[u8]) {
+    println!("{text} {bytes:?}");
+}
+
+fn first_text(texts: &[String]) -> &str {
+    first(texts)
+}
+
+pub fn generic_calls() {
+    let mut texts = vec!["a".to_string(), "b".to_string()];
+    let boxes = vec![Box::new("box".to_string())];
+    let mut bytes = vec![vec![1, 2], vec![3]];
+    let mut all = "s".to_string() + first(&texts);
+    all += first(&texts);
+    all += first(&boxes);
+    all = all + last(&mut texts) + first_or(&Vec::new(), &texts[1]);
+    last(&mut texts).push('!');
+    all += if all.len() > 3 { first(&texts) } else { "none" };
+    show(first(&texts), first(&bytes));
+    show(last(&mut texts), last(&mut bytes));
+    show(first(&boxes), longest(&bytes, &vec![4]));
+    let text: &str = first_or(&texts, &all);
+    println!("{all} {text} {}", first_text(&texts));
+    let sets = vec![set(vec![1, 2])];
+    let marks = &set(vec![2, 3]) | first(&sets);
+    println!("{} {}", listed(&marks), listed(&(&marks - first(&sets))));
+}
+
 fn run(mut change: impl FnMut(String) -> String) -> String {
     change("run".to_string())
 }
