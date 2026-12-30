@@ -356,10 +356,22 @@ impl Inference<'_> {
         }
         let left = self.unknowns.steps(expected).boxes();
         let inside = self.behind_boxes(left, expr);
-        match self.is_mutable(expected) {
-            true => self.borrow((line, "&mut"), inside),
-            false => Ok(self.shared(line, inside)),
+        if !self.is_mutable(expected) {
+            return Ok(self.shared(line, inside));
         }
+        if is_temporary(&inside) {
+            return self.borrow((line, "&mut"), inside);
+        }
+        let (statements, inside) = self.rooted(line, inside)?;
+        let lent = self.borrow((line, "&mut"), inside)?;
+        if statements.is_empty() {
+            return Ok(lent);
+        }
+        let ty = lent.ty;
+        let end = End::Value(lent);
+        let block = Control::Block(Evaluated { statements, end }.into());
+        let kind = Kind::Control(block);
+        Ok(Expr { ty, kind })
     }
 
     pub(super) fn behind_as_few_boxes(

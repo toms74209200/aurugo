@@ -472,7 +472,10 @@ impl<'a> Inference<'a> {
         };
         let pattern = self.alternative(&source.pattern, Matched::new(ty), outside)?;
         let statement = match pattern.whole() {
-            Whole::Named(local) => Statement::Let(Let { local, init: None }),
+            Whole::Named(local) => {
+                self.replaced_behind.insert(local);
+                Statement::Let(Let { local, init: None })
+            }
             Whole::Unnamed | Whole::TakenApart => {
                 let construct = "pattern without a value after";
                 let name = "let".to_string();

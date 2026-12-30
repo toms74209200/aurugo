@@ -137,9 +137,13 @@ impl Inference<'_> {
             Postponed::Key(sought) => is_open(sought.expected),
             Postponed::Comparison(Comparison {
                 by, left, right, ..
-            }) => match (by, [*left, *right].map(|ty| self.unknowns.behind(ty).1)) {
-                (_, [Value::Open(_), Value::Open(_)]) => true,
-                (Compared::Equality, [Value::Open(_), known] | [known, Value::Open(_)]) => {
+            }) => match (by, [*left, *right].map(|ty| self.unknowns.behind(ty))) {
+                (_, [(_, Value::Open(_)), (_, Value::Open(_)) | (1.., _)])
+                | (Compared::Equality, [(1.., _), (0, Value::Open(_))]) => true,
+                (
+                    Compared::Equality,
+                    [(_, Value::Open(_)), (_, known)] | [(_, known), (_, Value::Open(_))],
+                ) => {
                     matches!(
                         known,
                         Value::Str | Value::String | Value::Vec(_) | Value::Slice(_)
@@ -311,6 +315,10 @@ impl Inference<'_> {
             left,
             right,
         } = comparison;
+        if let Inferred::Value(Value::Open(_)) = self.unknowns.found(right) {
+            self.same(line_of_right, right, left)?;
+        }
+        let [left, right] = [left, right].map(|ty| self.unknowns.read(ty));
         match (by, [left, right].map(|ty| self.unknowns.behind(ty))) {
             (
                 Compared::Equality,
