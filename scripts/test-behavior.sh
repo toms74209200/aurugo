@@ -14,6 +14,8 @@ trap 'exit 2' INT TERM
 take target/debug/aurugo
 scripts/go-cache.sh "$work/go-build" || exit 2
 export GOCACHE="$work/go-build"
+# not in a Go module: rustc removes directories next to its output, and go vet fails when one vanishes
+mkdir "$work/rust" || exit 2
 result=0
 panicked=101
 declare -A vetting
@@ -23,7 +25,7 @@ for fixture in tests/fixtures/*/; do
 	mkdir -p "$dir/sample" || exit 2
 	cp "$fixture/main.go" "$dir/" || exit 2
 	printf 'module fixture\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
-	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$dir/expected" "$fixture/main.rs" &
+	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$work/rust/expected" "$fixture/main.rs" &
 	compiling=$!
 	roots=("$fixture/sample.rs")
 	[ -e "$fixture/sample.rs" ] || roots=("$fixture"/part_*.rs)
@@ -48,7 +50,7 @@ for fixture in tests/fixtures/*/; do
 	go vet -C "$dir" ./... >"$dir/vet.txt" 2>&1 &
 	vetting[$name]=$!
 	wait "$compiling" || exit 2
-	if ! limited "$dir/expected" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"; then
+	if ! limited "$work/rust/expected" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"; then
 		cat "$dir/expected_errors.txt" >&2
 		exit 2
 	fi
@@ -73,7 +75,7 @@ for program in tests/programs/*/; do
 	dir="$work/program-$name"
 	mkdir "$dir" || exit 2
 	printf 'module program\n\ngo 1.27\n' >"$dir/go.mod" || exit 2
-	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$dir/expected" "$program/main.rs" &
+	rustc --edition 2024 -A warnings -C overflow-checks=on -o "$work/rust/expected" "$program/main.rs" &
 	compiling=$!
 	limited "$work/aurugo" "$program/main.rs" "$dir/My-Program"
 	status=$?
@@ -101,7 +103,7 @@ for program in tests/programs/*/; do
 		runs=$((runs + 1))
 		run="$name ${arguments[*]}"
 		arguments=("${arguments[@]@E}")
-		limited "$dir/expected" "${arguments[@]}" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"
+		limited "$work/rust/expected" "${arguments[@]}" >"$dir/expected.txt" 2>"$dir/expected_errors.txt"
 		expected=$?
 		[ "$expected" -ne 124 ] || { cat "$dir/expected_errors.txt" >&2; exit 2; }
 		limited "$dir/actual" "${arguments[@]}" >"$dir/actual.txt" 2>"$dir/actual_errors.txt"
