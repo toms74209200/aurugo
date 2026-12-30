@@ -4697,6 +4697,70 @@ impl Generator {
         ])
     }
 
+    fn closure_over_shown_places(&mut self, element: Element, pattern: &str) -> String {
+        if self.below(2) == 0 {
+            return String::new();
+        }
+        let value = self.element_of_vector(element);
+        let read = match element {
+            Element::Byte => self.one_of(&[
+                "**x % 2 == 0",
+                "*x > &mut { VALUE }",
+                "match x { 0 => true, n => **n > 4 }",
+            ]),
+            Element::Float => self.one_of(&["**x > 1.0", "x.abs() < 2.0", "*x <= &mut { VALUE }"]),
+            Element::Text => self.one_of(&["x.len() > 1", "**x < VALUE"]),
+            Element::String => self.one_of(&["x.len() > 1", "*x == &VALUE", "x.is_empty()"]),
+            Element::Bytes => {
+                self.one_of(&["x.len() > 1", "*x != &VALUE", "x.iter().any(|n| *n > 3)"])
+            }
+            Element::Struct => self.one_of(&[
+                "x.value > 3 || x.items.len() > 1",
+                "{ let Held { value, items } = x; *value > 2 && !items.is_empty() }",
+            ]),
+            Element::Enum => self.one_of(&[
+                "matches!(x, Way::V0)",
+                "match x { Way::V0 => true, Way::V1(all) => all.len() > 1, \
+                 Way::V2 { value, .. } => *value > 2 }",
+            ]),
+            Element::Tuple => {
+                self.one_of(&["x.0 > 2", "{ let (n, text) = x; *n > 2 || text.len() > 1 }"])
+            }
+            Element::Option => self.one_of(&[
+                "x.is_some()",
+                "if let Some(all) = x { all.len() > 1 } else { true }",
+            ]),
+            Element::Watched => self.one_of(&["x.value > 3", "*x == &VALUE"]),
+        };
+        let read = self.one_of(&[read, "**x != VALUE", "{ let known = VALUE; known == **x }"]);
+        let read = read.replace("VALUE", &value);
+        let pattern = match pattern {
+            "(at, x)" => self.one_of(&["(at, x)", "&(at, ref x)"]),
+            "(x, y)" => self.one_of(&["(x, y)", "&(ref x, ref y)"]),
+            other => other,
+        };
+        let read = match pattern.contains('y') {
+            true => self
+                .one_of(&["x == y", &format!("x != y && {read}")])
+                .to_string(),
+            false => read,
+        };
+        let shown = match pattern {
+            "x" => "{x:?}",
+            "(at, x)" | "&(at, ref x)" => "{at} {x:?}",
+            "(x, y)" | "&(ref x, ref y)" => "{x:?} {y:?}",
+            _ => "{at} {x:?} {y:?}",
+        };
+        self.calls += 1;
+        let trace = format!("trace_owned({}, format!(\"{shown}\"));", self.calls);
+        match self.below(4) {
+            0 => format!(".inspect(|{pattern}| {{ {trace} }})"),
+            1 => format!(".skip_while(|{pattern}| {{ {trace} {read} }})"),
+            2 => format!(".take_while(|{pattern}| {{ {trace} {read} }})"),
+            _ => format!(".filter(|{pattern}| {{ {trace} {read} }})"),
+        }
+    }
+
     fn change_of_place(&mut self, element: Element) -> String {
         let [value, second] = [(); 2].map(|()| self.element_of_vector(element));
         self.calls += 1;
@@ -4798,8 +4862,9 @@ impl Generator {
             );
         }
         let (adapters, pattern) = self.places_given_in_turn();
-        let source = match adapters {
-            "" => self.one_of(&[
+        let shown = self.closure_over_shown_places(element, pattern);
+        let source = match (adapters, shown.as_str()) {
+            ("", "") => self.one_of(&[
                 "r",
                 "&mut *r",
                 "r.iter_mut()",
@@ -4839,7 +4904,7 @@ impl Generator {
         };
         format!(
             "let mut r = &mut {place}; let other = &mut {other}; {before} \
-             for {pattern} in {source}{adapters} {{ {body} {leaving} }} {after}"
+             for {pattern} in {source}{adapters}{shown} {{ {body} {leaving} }} {after}"
         )
     }
 
@@ -4848,6 +4913,7 @@ impl Generator {
         let places = self.shuffled(&["first", "second", row.as_str()]);
         let [place, other] = [places[0], places[1]];
         let (adapters, pattern) = self.places_given_in_turn();
+        let shown = self.closure_over_shown_places(element, pattern);
         let body = self.body_over_places(element, pattern);
         let limit = self.below(4);
         self.calls += 1;
@@ -4875,7 +4941,7 @@ impl Generator {
             "all_of(&mut PLACE).iter_mut()",
         ]);
         let source = source.replace("PLACE", place);
-        let chain = chain.replace("SOURCE", &format!("{source}{adapters}"));
+        let chain = chain.replace("SOURCE", &format!("{source}{adapters}{shown}"));
         let chain = chain.replace("&mut *other", &format!("&mut {other}"));
         let chain = chain.replace("other.", &format!("{other}."));
         match self.below(4) {
