@@ -1993,6 +1993,18 @@ mod tests {
                 p.X = add(p.X, 1)
                 }",
             ),
+            (
+                "struct P { x: i32 }",
+                "v: &mut Vec<P>",
+                "for (_, p) in v.iter_mut().enumerate().filter(|(_, P { x })| Some(x) == Some(&1)) { p.x += 1; }",
+                "for value := range valuesOf(filterIter(enumerateIter(iterPointers(*v)), func(value Tuple2[uint, *P]) bool {
+                var x int32 = value.Field1.X
+                return Some(x) == Some(int32(1))
+                })) {
+                var p *P = value.Field1
+                p.X = add(p.X, 1)
+                }",
+            ),
         ];
         for (items, parameters, body, expected) in cases {
             let source = format!("fn f({parameters}) {{ {body} }} {items}");
