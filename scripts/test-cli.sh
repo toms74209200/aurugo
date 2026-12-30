@@ -399,7 +399,9 @@ limited_ends "closed standard input" 0 "" "" "$limit" sh -c '[ ! -e /proc/$$/fd/
 limited_ends "closed standard error" 7 "" "" sh -c '"$1" sh -c "exit 7" 2>&-' sh "$limit"
 limited_ends "own files" 0 "" "" "$limit" sh -c '[ ! -e /proc/$$/fd/3 ] && [ ! -e /proc/$$/fd/4 ]' 3>&- 4>&-
 limited_ends "limits" 0 $'0\n2097152\n16384' "" "$limit" bash -c 'ulimit -c; ulimit -d; ulimit -f'
+started=$SECONDS
 limited_ends "time" 124 out "limit.sh: sh -c echo out; exec sleep 60 reached the limit of 1 seconds" ./one-second.sh sh -c 'echo out; exec sleep 60'
+[ $((SECONDS - started)) -lt 30 ] || fail "limit.sh, time: the program is not killed"
 limited_ends "child that holds the output" 5 "" "" "$limit" sh -c 'sleep 0.2 & exit 5'
 limited_ends "child that outlives the program" 5 "" "" "$limit" sh -c 'sleep 60 5>&- & echo $! >child.txt; exit 5'
 kill "$(<child.txt)" || fail "limit.sh, child that outlives the program: limit.sh waits for it"
