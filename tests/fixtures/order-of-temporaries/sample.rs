@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 struct Page {
     title: String,
@@ -44,6 +44,21 @@ fn index(of: usize) -> usize {
 fn list(name: &str) -> Vec<i32> {
     println!("list {name}");
     vec![4, 5, 6]
+}
+
+fn set(members: Vec<i32>) -> HashSet<i32> {
+    println!("set {members:?}");
+    members.into_iter().collect()
+}
+
+fn listed(set: &HashSet<i32>) -> String {
+    let mut text = String::new();
+    for member in 0..10 {
+        if set.contains(&member) {
+            text += &member.to_string();
+        }
+    }
+    text
 }
 
 fn holds(answer: bool) -> bool {
@@ -129,6 +144,14 @@ pub fn operands() {
     println!("{}", made("a") == *&mut made("b"));
     println!("{}", number(1) < *&mut number(2));
     println!("{}", (number(1), 2) < (*&mut number(1), 3));
+    let mut members = &set(vec![1, 2]) | &mut set(vec![2, 3]);
+    println!("{}", listed(&members));
+    members = &set(vec![1, 2]) & &mut set(vec![2, 3]);
+    println!("{}", listed(&members));
+    members = &set(vec![1, 2]) - &mut set(vec![2, 3]);
+    println!("{}", listed(&members));
+    members = &set(vec![1, 2]) ^ &mut set(vec![2, 3]);
+    println!("{}", listed(&members));
 }
 
 pub fn conditions() {
