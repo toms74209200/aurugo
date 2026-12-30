@@ -889,11 +889,26 @@ mod tests {
                 }",
             ),
             (
-                "m.iter_mut().for_each(|(k, v)| *v += k);",
+                "m.iter_mut().for_each(|(k, v)| *v += k); n = 1;",
                 "for _, k := range keysOf(m) {
                 var v uint8 = m[k]
                 v = add(v, k)
                 m[k] = v
+                }
+                n = 1",
+            ),
+            (
+                "w.values_mut().for_each(|h| h.values_mut().for_each(|v| { if *v > 1 { return; } *v = 1; }));",
+                "for _, key := range keysOf(w) {
+                var h map[uint8]uint8 = w[key]
+                for _, key2 := range keysOf(h) {
+                var v uint8 = h[key2]
+                if v > 1 {
+                continue
+                }
+                v = 1
+                h[key2] = v
+                }
                 }",
             ),
             (

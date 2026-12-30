@@ -338,11 +338,20 @@ mod tests {
             ("z[own()] += &u(t(own));", None),
             ("let a = 1;\nz[t(own)] += &u(own());", Some("own")),
             ("w[t(own)] = own();", None),
+            ("h.values_mut().for_each(|_| {\nt(own); });", Some("own")),
+            (
+                "t(own); h.values_mut().for_each(|a| *a = 1);\nown();",
+                Some("own"),
+            ),
+            (
+                "h.values_mut().for_each(|_| {\nif c { t(own); return; } own(); });",
+                Some("own"),
+            ),
         ];
         for (body, refused) in cases {
             let source = format!(
                 "fn t(mut a: impl FnMut() -> usize) -> usize {{ a() }} fn r(a: impl FnMut() -> usize) -> Option<u8> {{ None }} fn u(a: usize) -> String {{ a.to_string() }}
-                fn f(c: bool, mut n: usize, o: Option<u8>, v: Vec<u8>, mut w: Vec<usize>, mut s: Vec<u8>, mut z: Vec<String>) {{ let mut own = move || {{ n += 1; n }}; {body} }}"
+                fn f(c: bool, mut n: usize, o: Option<u8>, v: Vec<u8>, mut w: Vec<usize>, mut s: Vec<u8>, mut z: Vec<String>, mut h: std::collections::HashMap<u8, u8>) {{ let mut own = move || {{ n += 1; n }}; {body} }}"
             );
             let line = 2 + body.lines().count() - 1;
             let expected = refused.map(|name: &str| Error {
