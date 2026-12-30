@@ -136,14 +136,23 @@ pub(super) enum End<V> {
     Never(Left),
 }
 
+enum Repeated {
+    Endless {
+        label: Option<String>,
+        expected: Option<Inferred>,
+        broken: Option<End<Inferred>>,
+    },
+    UntilDone {
+        label: Option<String>,
+    },
+    Called,
+}
+
 pub(super) struct Enclosing {
-    label: Option<String>,
-    expected: Option<Inferred>,
-    end: Option<End<Inferred>>,
+    repeated: Repeated,
     pub(super) again: Point,
     pub(super) after: Point,
     pub(super) used_before: usize,
-    is_called: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -606,23 +615,24 @@ impl<'a> Inference<'a> {
             ..
         } = around;
         let used_before = self.uses.len();
-        let enclosing = |end| Enclosing {
-            label: label.clone(),
-            expected,
-            end,
+        let enclosing = |repeated| Enclosing {
+            repeated,
             again,
             after,
             used_before,
-            is_called: false,
         };
         let turns = match form {
             syntax::LoopForm::Endless => {
-                self.loops.push(enclosing(None));
+                self.loops.push(enclosing(Repeated::Endless {
+                    label,
+                    expected,
+                    broken: None,
+                }));
                 self.flow.goes_to(again);
                 Turns::of(LoopForm::Endless, Vec::new())
             }
             syntax::LoopForm::While(conditions) => {
-                self.loops.push(enclosing(Some(End::Unit)));
+                self.loops.push(enclosing(Repeated::UntilDone { label }));
                 self.flow.goes_to(again);
                 let Tested { conditions, bound } = self.conditions(conditions, after)?;
                 let form = match conditions {
@@ -639,7 +649,7 @@ impl<'a> Inference<'a> {
                     end,
                 } = counted;
                 let (_, [first, last]) = self.counted((start, limit, end))?;
-                self.loops.push(enclosing(Some(End::Unit)));
+                self.loops.push(enclosing(Repeated::UntilDone { label }));
                 self.flow.goes_to(again);
                 self.flow.may_go_to(after);
                 let pattern = self.pattern(pattern, Matched::new(first.ty), outside)?;
@@ -655,7 +665,7 @@ impl<'a> Inference<'a> {
             }
             syntax::LoopForm::For { pattern, over } => {
                 let items = self.in_turn(over)?;
-                self.loops.push(enclosing(Some(End::Unit)));
+                self.loops.push(enclosing(Repeated::UntilDone { label }));
                 self.flow.goes_to(again);
                 self.flow.may_go_to(after);
                 match items {
@@ -691,13 +701,10 @@ impl<'a> Inference<'a> {
         let around = self.around();
         let Around { again, after, .. } = around;
         self.loops.push(Enclosing {
-            label: None,
-            expected: None,
-            end: Some(End::Unit),
+            repeated: Repeated::Called,
             again,
             after,
             used_before: self.uses.len(),
-            is_called: true,
         });
         self.flow.goes_to(again);
         self.flow.may_go_to(after);
@@ -731,8 +738,13 @@ impl<'a> Inference<'a> {
             self.uses.push(iterator.ty);
         }
         self.visible.truncate(outside);
-        let label = self.loops[depth].label.clone();
-        let end = self.loops[depth].end.unwrap_or(End::Never(left));
+        let (label, end) = match &self.loops[depth].repeated {
+            Repeated::Endless { label, broken, .. } => {
+                (label.clone(), broken.unwrap_or(End::Never(left)))
+            }
+            Repeated::UntilDone { label } => (label.clone(), End::Unit),
+            Repeated::Called => (None, End::Unit),
+        };
         self.loops.truncate(depth);
         let body = body.without_value().statements;
         let body = taken_apart.into_iter().chain(body).collect();
@@ -948,15 +960,20 @@ impl<'a> Inference<'a> {
         line: usize,
         keyword: &str,
         label: Option<&syntax::Name>,
-    ) -> Result<LoopId, Error> {
+    ) -> Result<(LoopId, Option<Inferred>), Error> {
+        let loops = self.loops.iter().enumerate().rev();
+        let mut written = loops.map_while(|(id, enclosing)| match &enclosing.repeated {
+            Repeated::Endless {
+                label, expected, ..
+            } => Some((label, (LoopId(id), *expected))),
+            Repeated::UntilDone { label } => Some((label, (LoopId(id), None))),
+            Repeated::Called => None,
+        });
         let target = match label {
-            None => self.loops.len().checked_sub(1),
-            Some(label) => {
-                let mut loops = self.loops.iter();
-                loops.rposition(|enclosing| enclosing.label.as_ref() == Some(&label.text))
-            }
+            None => written.next(),
+            Some(label) => written.find(|(of, _)| of.as_ref() == Some(&label.text)),
         };
-        target.map(LoopId).ok_or_else(|| {
+        target.map(|(_, target)| target).ok_or_else(|| {
             let (construct, name) = match label {
                 None => ("place of", keyword.to_string()),
                 Some(label) => ("label", format!("'{}", label.text)),
@@ -1350,16 +1367,18 @@ impl<'a> Inference<'a> {
                 };
                 let returned = self.returned(line, returned)?;
                 let mut turns = self.loops.iter();
-                Ok(match turns.rposition(|enclosing| enclosing.is_called) {
-                    Some(turn) => {
-                        let left = self.flow.leaves_to(self.loops[turn].again);
-                        returned.leaving(|_| Statement::Continue(LoopId(turn)), left)
-                    }
-                    None => {
-                        let left = self.flow.returns();
-                        returned.leaving(Statement::Return, left)
-                    }
-                })
+                Ok(
+                    match turns.rposition(|turn| matches!(turn.repeated, Repeated::Called)) {
+                        Some(turn) => {
+                            let left = self.flow.leaves_to(self.loops[turn].again);
+                            returned.leaving(|_| Statement::Continue(LoopId(turn)), left)
+                        }
+                        None => {
+                            let left = self.flow.returns();
+                            returned.leaving(Statement::Return, left)
+                        }
+                    },
+                )
             }
             syntax::Kind::Assign { place, value } if let syntax::Kind::Tuple(_) = place.kind => {
                 let ((target, _), value) = self.evaluated_before(
@@ -1453,20 +1472,27 @@ impl<'a> Inference<'a> {
                 self.looping(line, label.as_ref(), form, body, expected)
             }
             syntax::Kind::Break { label, value } => {
-                let target = self.target(line, "break", label.as_ref())?;
+                let (target, expected) = self.target(line, "break", label.as_ref())?;
                 let broken = match value {
-                    Some(value) => self.evaluated(value, self.loops[target.0].expected)?,
+                    Some(value) => self.evaluated(value, expected)?,
                     None => Evaluated::default(),
                 };
                 let line = value.as_ref().map_or(line, |value| value.line);
                 if let End::Value(value) = &broken.end {
                     self.leaving(line, value)?;
                 }
-                let end = match self.loops[target.0].end {
-                    Some(end) => self.joined(line, end, broken.ty())?,
-                    None => broken.ty(),
+                let end = match self.loops[target.0].repeated {
+                    Repeated::Endless { broken: None, .. } => broken.ty(),
+                    Repeated::Endless {
+                        broken: Some(end), ..
+                    } => self.joined(line, end, broken.ty())?,
+                    Repeated::UntilDone { .. } | Repeated::Called => {
+                        self.joined(line, End::Unit, broken.ty())?
+                    }
                 };
-                self.loops[target.0].end = Some(end);
+                if let Repeated::Endless { broken, .. } = &mut self.loops[target.0].repeated {
+                    *broken = Some(end);
+                }
                 let left = self.flow.leaves_to(self.loops[target.0].after);
                 Ok(broken.leaving(|value| Statement::Break { target, value }, left))
             }
@@ -1493,7 +1519,7 @@ impl<'a> Inference<'a> {
                 })
             }
             syntax::Kind::Continue { label } => {
-                let target = self.target(line, "continue", label.as_ref())?;
+                let (target, _) = self.target(line, "continue", label.as_ref())?;
                 let left = self.flow.leaves_to(self.loops[target.0].again);
                 Ok(Evaluated {
                     statements: vec![Statement::Continue(target)],

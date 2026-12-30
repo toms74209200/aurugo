@@ -400,6 +400,16 @@ mod tests {
             ("r.values_mut().for_each(|c| {\nb = c; });", leaves, "&mut"),
             ("r.values_mut()\n.for_each(g);", argument, "for_each"),
             (
+                "loop { r.values_mut().for_each(|c| {\nbreak; }); }",
+                "place of",
+                "break",
+            ),
+            (
+                "'b: loop { r.values_mut().for_each(|c| {\ncontinue 'b; }); }",
+                "label",
+                "'b",
+            ),
+            (
                 "r.values_mut()\n.for_each(move |c| *c = 1);",
                 argument,
                 "for_each",
