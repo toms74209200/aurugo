@@ -3,9 +3,7 @@ use crate::collections::{Reading, reading};
 use crate::error::{Error, Reason};
 use crate::program::{
     Access, Expr, Kind, Lent, Let, Listed, LocalId, LoopForm, Parts, Place, Root, Statement, Step,
-    Storage,
 };
-use crate::resolve::inference::maps::Entry;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::{OpenPlace, out_of_map};
 use crate::resolve::inference::statements::{Evaluated, OpenStatement};
@@ -42,10 +40,7 @@ impl<'s> Lending<'s> {
             ("values_mut", []) => Item::Value,
             _ => return None,
         };
-        let is_plain = arguments.is_empty()
-            && !matches!(of.kind, syntax::Kind::Range(_))
-            && Entry::new(of, Some(method)).is_none();
-        is_plain.then_some(Lending { of, method, item })
+        arguments.is_empty().then_some(Lending { of, method, item })
     }
 }
 
@@ -175,13 +170,13 @@ impl Inference<'_> {
         let root = self.behind(Unsettled::local(local, self.locals[local.0].1));
         let mut steps = place.steps.iter();
         steps.try_fold(root, |receiver, step| match step {
-            Step::Field(field, ty) if field.storage == Storage::Direct => {
+            Step::Field(field, ty) => {
                 let receiver = Box::new(receiver);
                 let field = field.clone();
                 let kind = Kind::Field { receiver, field };
                 Some(Expr { ty: *ty, kind })
             }
-            _ => None,
+            Step::Element(_) | Step::Part(_) | Step::Unboxed(_) | Step::Value { .. } => None,
         })
     }
 
@@ -217,7 +212,6 @@ impl Inference<'_> {
         Changing { map, entry, item }: Changing,
         pattern: AtLeastOne<&syntax::Pattern>,
     ) -> Result<Turns, Error> {
-        self.staying(line, &map)?;
         let outside = self.visible.len();
         let AtLeastOne { first, more } = &pattern;
         let [key_pattern, value_pattern] = match (item, &first.form) {
@@ -294,7 +288,6 @@ impl Inference<'_> {
         let Expr { ty, kind } = map;
         let (before, local) = match kind {
             Kind::MutableBorrow(Lent::Place(place)) if let Some(map) = self.path(&place) => {
-                self.reads.push(place.root.local());
                 return (None, place, map);
             }
             kind => {
@@ -308,7 +301,6 @@ impl Inference<'_> {
             root: Root::Behind(local),
             steps: Vec::new(),
         };
-        self.changing(&place);
         (
             Some(before),
             place,
@@ -345,10 +337,12 @@ mod tests {
             "for c in Box::new(m).values_mut() { *c = 1; }",
             "for c in m.clone().values_mut() { *c = 1; }",
             "for c in s.get_mut(&1).unwrap().h.values_mut() { *c = 1; }",
+            "for c in (match s.get_mut(&1) { Some(d) => &mut d.h, None => return 1 }).values_mut() { *c = 1; }",
             "for c in v.iter_mut() { *c += 1; }",
             "for c in v.into_iter() { let d: u8 = c; }",
             "for c in (0..3).into_iter() { let d: u8 = c; }",
             "for c in t.values_mut() { let d: u8 = c; }",
+            "for c in s.entry(1).or_insert(S { n: 1, h: m }).h.values_mut() { *c = 1; }",
             "m.values_mut().for_each(|c| *c += 1);",
             "r.iter_mut().for_each(|(b, c)| *c += *b);",
             "r.into_iter().for_each(|(b, c)| { if *b > 1 { return; } *c += *b });",
@@ -359,7 +353,7 @@ mod tests {
             let source = format!(
                 "use std::collections::HashMap; struct S {{ n: u8, h: HashMap<u8, u8> }} fn k(m: &mut HashMap<u8, u8>) -> &mut HashMap<u8, u8> {{ m }}
                 struct T; impl T {{ fn values_mut(&self) -> std::ops::Range<u8> {{ 0..3 }} }}
-                fn f<'a>(mut m: HashMap<u8, u8>, mut r: &'a mut HashMap<u8, u8>, o: &'a mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut w: Vec<HashMap<u8, u8>>, mut v: Vec<u8>, t: T) {{ {body} }}"
+                fn f<'a>(mut m: HashMap<u8, u8>, mut r: &'a mut HashMap<u8, u8>, o: &'a mut HashMap<u8, u8>, mut s: HashMap<u8, S>, mut w: Vec<HashMap<u8, u8>>, mut v: Vec<u8>, t: T) -> u8 {{ {body} 0 }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{body}: {program:?}");

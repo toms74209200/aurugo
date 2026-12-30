@@ -17,6 +17,8 @@ func main() {
 	sample.KeyThatIsReplaced()
 	sample.NewTarget()
 	sample.ForEach()
+	sample.FoundFirst(1)
+	sample.FoundFirst(3)
 	attempt("overflow", func() { sample.Overflow(2) })
 	attempt("overflow", func() { sample.Overflow(math.MaxInt32) })
 }

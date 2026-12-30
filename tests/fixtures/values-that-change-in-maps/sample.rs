@@ -423,3 +423,22 @@ pub fn for_each() {
     });
     println!("{} {}", told(&nested[&1]), told(&nested[&2]));
 }
+
+pub fn found_first(key: i32) {
+    let mut nested = HashMap::new();
+    nested.insert(1, numbers());
+    nested.insert(2, numbers());
+    for (inner, value) in match nested.get_mut(&key) {
+        Some(inside) => inside,
+        None => return,
+    } {
+        *value += *inner;
+    }
+    (match nested.get_mut(&key) {
+        Some(inside) => inside,
+        None => return,
+    })
+    .values_mut()
+    .for_each(|value| *value += 1);
+    println!("{} {}", told(&nested[&1]), told(&nested[&2]));
+}

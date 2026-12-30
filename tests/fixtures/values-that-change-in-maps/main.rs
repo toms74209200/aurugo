@@ -21,6 +21,8 @@ fn main() {
     sample::key_that_is_replaced();
     sample::new_target();
     sample::for_each();
+    sample::found_first(1);
+    sample::found_first(3);
     attempt("overflow", || sample::overflow(2));
     attempt("overflow", || sample::overflow(i32::MAX));
 }
