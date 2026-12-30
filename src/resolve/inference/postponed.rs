@@ -494,7 +494,7 @@ mod tests {
             ("let c: &HashSet<u8> = r - r;", false),
             ("let c: HashSet<u8> = &a | &t;", false),
             ("&a | a;", false),
-            ("&a | m;", false),
+            ("&a | m;", true),
             ("a | &a;", false),
             ("m | &a;", false),
             ("a |= &a;", false),
