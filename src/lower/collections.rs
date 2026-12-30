@@ -680,41 +680,65 @@ mod tests {
     #[test]
     fn when_change_with_dedup_in_each_place_then_returns_the_vector_stored_there() {
         let cases = [
-            ("v.dedup();", "v = slices.Compact(v)"),
-            ("r.dedup();", "*r = slices.Compact(*r)"),
-            ("b.dedup();", "*b = slices.Compact(*b)"),
-            ("w[0].dedup();", "w[0] = slices.Compact(w[0])"),
             (
-                "w[g(0)].dedup();",
-                "var index uint = G(0)
-                w[index] = slices.Compact(w[index])",
+                "fn f(mut v: Vec<u8>) { v.dedup(); }",
+                "v = slices.Compact(v)",
             ),
             (
-                "m.get_mut(&g(1)).unwrap().dedup();",
-                "var key uint = G(1)
-                m[key] = slices.Compact(unwrapOption(getValue(m, key)))",
+                "fn f(v: &mut Vec<u8>) { v.dedup(); }",
+                "*v = slices.Compact(*v)",
             ),
             (
-                "if let Some(a) = &mut o { a.dedup(); }",
+                "fn f(mut v: Box<Vec<u8>>) { v.dedup(); }",
+                "*v = slices.Compact(*v)",
+            ),
+            (
+                "struct S { v: Vec<u8> } fn f(s: &mut S) { s.v.dedup(); }",
+                "s.V = slices.Compact(s.V)",
+            ),
+            (
+                "fn f(mut v: Vec<Vec<u8>>) { v[0].dedup(); }",
+                "v[0] = slices.Compact(v[0])",
+            ),
+            (
+                "fn g() -> usize { 0 } fn f(mut v: Vec<Vec<u8>>) { v[g()].dedup(); }",
+                "var index uint = G()
+                v[index] = slices.Compact(v[index])",
+            ),
+            (
+                "use std::collections::HashMap; fn g() -> u8 { 0 } fn f(m: &mut HashMap<u8, Vec<u8>>) { m.get_mut(&g()).unwrap().dedup(); }",
+                "var key uint8 = G()
+                (*m)[key] = slices.Compact(unwrapOption(getValue(*m, key)))",
+            ),
+            (
+                "fn f(mut o: Option<Vec<u8>>) { if let Some(v) = &mut o { v.dedup(); } }",
                 "if o.some {
-                var a *[]uint8 = &o.value
-                *a = slices.Compact(*a)
+                var v *[]uint8 = &o.value
+                *v = slices.Compact(*v)
                 }",
             ),
             (
-                "for a in &mut w { a.dedup(); }",
-                "for index := range w {
-                var a *[]uint8 = &w[index]
-                *a = slices.Compact(*a)
+                "enum E { A(Vec<u8>), B } fn f(e: &mut E) { match e { E::A(v) => v.dedup(), E::B => {} } }",
+                "switch variant := (*e).(type) {
+                case EA:
+                var v *[]uint8 = &variant.Field0
+                *v = slices.Compact(*v)
+                *e = variant
+                case EB:
+                default:
+                panic(\"unreachable\")
+                }",
+            ),
+            (
+                "fn f(mut v: Vec<Vec<u8>>) { for w in &mut v { w.dedup(); } }",
+                "for index := range v {
+                var w *[]uint8 = &v[index]
+                *w = slices.Compact(*w)
                 }",
             ),
         ];
-        for (body, expected) in cases {
-            let source = format!(
-                "use std::collections::HashMap; fn g(a: usize) -> usize {{ a }}
-                fn f(mut v: Vec<u8>, r: &mut Vec<u8>, mut b: Box<Vec<u8>>, mut w: Vec<Vec<u8>>, mut m: HashMap<usize, Vec<u8>>, mut o: Option<Vec<u8>>) {{ {body} }}"
-            );
-            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+        for (source, expected) in cases {
+            let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
@@ -722,37 +746,50 @@ mod tests {
             let lines = lines.skip(1).take_while(|line| *line != "}");
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
-            assert_eq!(found, expected, "{body}");
+            assert_eq!(found, expected, "{source}");
         }
     }
 
     #[test]
     fn when_deduplicated_with_each_element_then_returns_a_helper_for_an_equality_of_its_own() {
+        let by_hand = "struct H { n: u8 } impl PartialEq for H { fn eq(&self, other: &H) -> bool { self.n / 2 == other.n / 2 } }";
         let cases = [
-            ("f32", "slices.Compact(v)"),
-            ("()", "slices.Compact(v)"),
-            ("&(u8, char)", "slices.Compact(v)"),
-            ("Vec<u8>", "dedupElements(v, slices.Equal[[]uint8])"),
-            ("H", "dedupElements(v, H.Eq)"),
-            ("&H", "dedupElements(v, H.Eq)"),
-            ("Option<H>", "dedupElements(v, equalOptions(H.Eq))"),
-            ("Box<u8>", "dedupElements(v, equalBoxes(same[uint8]))"),
-            ("T", "dedupElements(v, equalT)"),
+            ("", "f(v: &mut Vec<f32>)", "slices.Compact(*v)"),
+            ("", "f(v: &mut Vec<()>)", "slices.Compact(*v)"),
+            ("", "f(v: &mut Vec<&(u8, char)>)", "slices.Compact(*v)"),
+            (
+                "",
+                "f(v: &mut Vec<Vec<u8>>)",
+                "dedupElements(*v, slices.Equal[[]uint8])",
+            ),
+            (
+                "",
+                "f(v: &mut Vec<Box<u8>>)",
+                "dedupElements(*v, equalBoxes(same[uint8]))",
+            ),
+            (
+                "",
+                "f<T: PartialEq>(v: &mut Vec<T>)",
+                "dedupElements(*v, equalT)",
+            ),
+            (by_hand, "f(v: &mut Vec<H>)", "dedupElements(*v, H.Eq)"),
+            (by_hand, "f(v: &mut Vec<&H>)", "dedupElements(*v, H.Eq)"),
+            (
+                by_hand,
+                "f(v: &mut Vec<Option<H>>)",
+                "dedupElements(*v, equalOptions(H.Eq))",
+            ),
         ];
-        for (element, expected) in cases {
-            let source = format!(
-                "struct H {{ n: u8 }} impl PartialEq for H {{ fn eq(&self, other: &H) -> bool {{ self.n / 2 == other.n / 2 }} }}
-                fn f<'a, T: PartialEq>(mut v: Vec<{element}>) -> Vec<{element}> {{ v.dedup(); v }}"
-            )
-            .replace("<&", "<&'a ");
+        for (declared, header, expected) in cases {
+            let source = format!("{declared} fn {header} {{ v.dedup(); }}");
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
             let package = format!("p{}", RandomState::new().hash_one("package"));
             let package = PackageName::Library(package.parse().unwrap());
             let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
-            let expected = format!("\tv = {expected}");
+            let expected = format!("\t*v = {expected}");
             assert!(
                 file.lines().any(|line| line == expected),
-                "{element}: {file}"
+                "{header}: {file}"
             );
         }
     }
