@@ -642,20 +642,21 @@ impl<'a> Unknowns<'a> {
     }
 
     pub(crate) fn slot(&mut self, origin: Origin<'a>, ty: Option<Inferred>) -> Slot {
-        if ty.is_some() || !origin.of.keeps(Kept::Lent) {
-            return self.added_slot(Argument { origin, ty });
+        let is_left_out = ty.is_none() && origin.of.keeps(Kept::Lent);
+        let ty = match is_left_out {
+            true => {
+                let foreseen = self.foreseen_lending.get(self.without_type.len());
+                let foreseen = foreseen.cloned().flatten();
+                foreseen.map(|lending| self.lending(origin, lending))
+            }
+            false => ty,
+        };
+        self.slots.push(Argument { origin, ty });
+        let slot = Slot(self.slots.len() - 1);
+        if is_left_out {
+            self.without_type.push(slot);
         }
-        let foreseen = self.foreseen_lending.get(self.without_type.len());
-        let foreseen = foreseen.cloned().flatten();
-        let ty = foreseen.map(|lending| self.lending(origin, lending));
-        let slot = self.added_slot(Argument { origin, ty });
-        self.without_type.push(slot);
         slot
-    }
-
-    fn added_slot(&mut self, argument: Argument<'a>) -> Slot {
-        self.slots.push(argument);
-        Slot(self.slots.len() - 1)
     }
 
     fn lending(&mut self, origin: Origin<'a>, lending: Lending) -> Inferred {
@@ -822,10 +823,13 @@ impl<'a> Unknowns<'a> {
     }
 
     fn parts(&mut self, origin: Origin<'a>, parts: AtLeastOne<Option<Inferred>>) -> TupleSlots {
-        let AtLeastOne { first, more } = parts.map(|ty| Argument { origin, ty });
+        let Slots { first, count } = self.added(parts.map(|ty| Argument { origin, ty }));
         TupleSlots {
-            first: self.added_slot(first),
-            more: self.added(more),
+            first: Slot(first),
+            more: Slots {
+                first: first + 1,
+                count: count - 1,
+            },
         }
     }
 
