@@ -2328,4 +2328,33 @@ mod tests {
         let set = Inferred::Value(Value::HashSet(member));
         assert_eq!(unknowns.hash_set(line, Some(set)), member);
     }
+
+    #[test]
+    fn when_lending_known_later_with_tuple_then_returns_it_only_if_it_lends() {
+        let cases = [
+            ([false, false], None),
+            (
+                [false, true],
+                Some(Lending::Parts(Box::new(AtLeastOne {
+                    first: None,
+                    more: vec![Some(Lending::Itself)],
+                }))),
+            ),
+        ];
+        for (lends, expected) in cases {
+            let mut unknowns = Unknowns::default();
+            let open = unknowns.open(1);
+            let [first, second] = lends.map(|lends| match lends {
+                true => Inferred::MutableReference(unknowns.mutable_reference(1, Inferred::UNIT)),
+                false => Inferred::UNIT,
+            });
+            let more = vec![Some(second)];
+            let first = Some(first);
+            let parts = unknowns.tuple(1, AtLeastOne { first, more });
+            let tuple = Inferred::Value(Value::Tuple(parts));
+            assert!(unknowns.unify(open, tuple).is_ok());
+            let expected = expected.map(|lending| vec![Some(lending)]);
+            assert_eq!(unknowns.lending_known_later(), expected);
+        }
+    }
 }
