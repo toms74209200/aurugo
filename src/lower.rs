@@ -1586,6 +1586,11 @@ impl Lowering<'_, '_> {
                     false => self.value_of_map(place),
                 }
             }
+            Kind::Dereference(operand)
+                if let Kind::MutableBorrow(Lent::Value(value)) = &operand.kind =>
+            {
+                self.value(value)
+            }
             Kind::Dereference(operand) => {
                 let (value, _) = self.with_after(|lowering| lowering.pointee(operand));
                 value

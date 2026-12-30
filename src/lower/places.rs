@@ -2159,6 +2159,54 @@ mod tests {
     }
 
     #[test]
+    fn when_value_with_a_new_reference_read_at_once_then_returns_the_value() {
+        let cases = [
+            (
+                "",
+                "let a = t(g(1), &mut k(2));",
+                "var a uint = T(G(1), K(2))
+                _ = a",
+            ),
+            (
+                "",
+                "let a = k(1) == *&mut k(2);",
+                "var a bool = K(1) == K(2)
+                _ = a",
+            ),
+            (
+                "",
+                "let a = g(1) < *&mut 2;",
+                "var a bool = G(1) < 2
+                _ = a",
+            ),
+            (
+                "a: bool",
+                "let b = a && *&mut g(1) == 2;",
+                "var b bool = a && G(1) == 2
+                _ = b",
+            ),
+        ];
+        for (parameters, body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ v: Vec<u8> }}
+                fn g(a: u8) -> usize {{ a as usize }} fn k(a: u8) -> String {{ a.to_string() }}
+                fn t(a: usize, b: &str) -> usize {{ a + b.len() }} fn r(a: usize, b: u8) -> usize {{ a + b as usize }}
+                fn u(a: usize, b: &mut u8) {{ *b = a as u8; }} fn w(a: usize, b: &mut [u8]) {{ b[a] = 1; }}
+                fn f({parameters}) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_lent_with_boxed_field_then_returns_the_new_box_after_the_call() {
         let source = "struct M { l: Option<&'static L>, m: u8 } struct L { n: M }
             fn u(a: &mut u8) {} fn f(a: &mut L) {}";
