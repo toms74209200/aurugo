@@ -1445,13 +1445,39 @@ impl<'a> Unknowns<'a> {
         parameters: &[Inferred],
         result: Inferred,
         expected: Inferred,
-    ) -> Vec<(Inferred, Inferred)> {
-        let parameters = parameters.iter();
-        let unknown: Vec<Slot> = parameters.flat_map(|ty| self.unknown_in(*ty)).collect();
+    ) -> Result<Vec<(Inferred, Inferred)>, Mismatch> {
+        let unknown = parameters.iter().flat_map(|ty| self.unknown_in(*ty));
+        let unknown: Vec<Slot> = unknown.collect();
         let given = self.expected_inside(result, expected).into_iter().flatten();
         let given = given.filter(|(slot, _)| unknown.contains(slot));
-        let given = given.map(|(slot, ty)| (Inferred::Value(Value::Open(slot)), ty));
+        let given = given.filter_map(|(slot, ty)| match ty {
+            Inferred::Value(Value::Str | Value::Slice(_)) => {
+                let holders = parameters.iter().flat_map(|ty| self.holders(*ty, slot));
+                let holders: Vec<Inferred> = holders.collect();
+                let is_only_lent = !holders.is_empty()
+                    && holders.into_iter().all(|holder| {
+                        matches!(
+                            holder,
+                            Inferred::Reference(_)
+                                | Inferred::MutableReference(_)
+                                | Inferred::Value(Value::Box(_))
+                        )
+                    });
+                is_only_lent.then_some(Err(Mismatch))
+            }
+            ty => Some(Ok((Inferred::Value(Value::Open(slot)), ty))),
+        });
         given.collect()
+    }
+
+    fn holders(&self, ty: Inferred, slot: Slot) -> Vec<Inferred> {
+        let ty = self.found(ty);
+        let inside = self.inside(ty).into_iter().map(|ty| self.found(ty));
+        let holders = inside.flat_map(|inside| match inside {
+            Inferred::Value(Value::Open(found)) if found == slot => vec![ty],
+            inside => self.holders(inside, slot),
+        });
+        holders.collect()
     }
 
     fn unknown_in(&self, ty: Inferred) -> Vec<Slot> {

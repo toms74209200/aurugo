@@ -1226,7 +1226,11 @@ impl<'a> Inference<'a> {
         if let (Some(result), Some(expected)) = (&signature.result, expected) {
             let result = self.unknowns.declared(line, result, within);
             let given = self.unknowns.given_by(&types, result, expected);
-            let mut given = given.into_iter();
+            let given = given.map_err(|Mismatch| Error {
+                line,
+                reason: Reason::Types,
+            });
+            let mut given = given?.into_iter();
             given.try_for_each(|(unknown, ty)| self.same(line, unknown, ty))?;
         }
         let arguments = arguments.iter().zip(types);
@@ -3223,6 +3227,55 @@ mod tests {
             );
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert!(program.is_ok(), "{right}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_called_with_a_result_lent_again_then_returns_the_type_of_its_arguments() {
+        let cases = [
+            ("show(first(&v));", "show(first::<String>(&v));"),
+            ("bytes(first(&w));", "bytes(first::<Vec<u8>>(&w));"),
+            ("show(part(&mut v));", "show(part::<String>(&mut v));"),
+            ("show(value(&h));", "show(value::<String>(&h));"),
+            ("show(or(&v, &s));", "show(or::<String>(&v, &s));"),
+            (
+                "show(made(s, |_| &v[0]));",
+                "show(made::<String>(s, |_| &v[0]));",
+            ),
+            ("show(changed(&mut s));", "show(changed::<String>(&mut s));"),
+            ("fill(part(&mut w));", "fill(part::<Vec<u8>>(&mut w));"),
+            ("s + first(&v);", "s + first::<String>(&v);"),
+            ("s += first(&v);", "s += first::<String>(&v);"),
+            ("r | first(&a);", "r | first::<HashSet<u8>>(&a);"),
+        ];
+        for (inferred, written) in cases {
+            let [found, expected] = [inferred, written].map(|body| {
+                let source = format!(
+                    "use std::collections::HashSet; struct Held<T> {{ inner: T }} fn first<T>(v: &[T]) -> &T {{ &v[0] }} fn changed<T>(t: &mut T) -> &mut T {{ t }} fn part<T>(v: &mut Vec<T>) -> &mut T {{ &mut v[0] }} fn value<T>(h: &Held<T>) -> &T {{ &h.inner }} fn or<'a, T>(v: &'a [T], other: &'a T) -> &'a T {{ if v.len() == 0 {{ other }} else {{ &v[0] }} }} fn made<'a, T>(from: T, make: impl Fn(T) -> &'a T) -> &'a T {{ make(from) }} fn show(s: &str) {{}} fn bytes(b: &[u8]) {{}} fn fill(b: &mut [u8]) {{}} fn f(mut s: String, mut v: Vec<String>, mut w: Vec<Vec<u8>>, h: Held<String>, r: &HashSet<u8>, a: Vec<HashSet<u8>>) {{ {body} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found, expected, "{inferred}");
+        }
+    }
+
+    #[test]
+    fn when_called_with_a_result_that_makes_its_type_unsized_then_returns_its_line() {
+        for call in [
+            "show(\nsame(&s));",
+            "show(\nread(&mut s));",
+            "show(\ninside(&b));",
+            "show(\nor(&s, &b));",
+            "bytes(\nsame(&v));",
+            "s +\nsame(&b);",
+        ] {
+            let source = format!(
+                "fn same<T>(t: &T) -> &T {{ t }} fn read<T>(t: &mut T) -> &T {{ t }} fn inside<T>(b: &Box<T>) -> &T {{ b }} fn or<'a, T>(t: &'a T, b: &'a Box<T>) -> &'a T {{ if true {{ t }} else {{ b }} }} fn show(s: &str) {{}} fn bytes(b: &[u8]) {{}} fn f(mut s: String, b: Box<String>, v: Vec<u8>) {{ {call} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{call}");
         }
     }
 
