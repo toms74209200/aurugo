@@ -23,19 +23,28 @@ pub(super) enum Holding {
 
 impl Holding {
     pub(super) fn in_place(self, line: usize) -> Result<(), Error> {
-        let construct = match self {
-            Holding::InPlace => return Ok(()),
-            Holding::InMap => {
-                "reference to a value of a HashMap that is returned, stored or the value of a branch"
-            }
-            Holding::ByCopy | Holding::Apart => {
-                "reference that stays longer than the enum it changes is open"
-            }
-        };
-        let name = "&mut".to_string();
-        let reason = Reason::Meaning { construct, name };
-        Err(Error { line, reason })
+        match self {
+            Holding::InPlace => Ok(()),
+            Holding::InMap => Err(out_of_map(line)),
+            Holding::ByCopy | Holding::Apart => Err(staying_too_long(
+                line,
+                "reference that stays longer than the enum it changes is open",
+            )),
+        }
     }
+}
+
+pub(super) fn out_of_map(line: usize) -> Error {
+    staying_too_long(
+        line,
+        "reference to a value of a HashMap that is returned, stored or the value of a branch",
+    )
+}
+
+fn staying_too_long(line: usize, construct: &'static str) -> Error {
+    let name = "&mut".to_string();
+    let reason = Reason::Meaning { construct, name };
+    Error { line, reason }
 }
 
 #[derive(Clone, Copy)]
@@ -861,16 +870,10 @@ mod tests {
                 "a: &mut Box<L>",
                 "let b =\n&mut a.n.m;",
             ),
-            (
-                "loop over",
-                "&mut HashMap",
-                "a: &mut HashMap<u8, u8>",
-                "for b in\na {}",
-            ),
         ];
         for (construct, name, parameters, body) in cases {
             let source = format!(
-                "use std::collections::HashMap; struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
+                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
                 struct S {{ n: u8 }} fn t(a: &mut u8) -> &mut u8 {{ a }} fn k(s: &mut S) -> &mut S {{ s }}
                 fn f({parameters}) {{ {body} }}"
             );

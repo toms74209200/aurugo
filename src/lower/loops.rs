@@ -813,6 +813,110 @@ mod tests {
     }
 
     #[test]
+    fn when_looping_with_values_of_a_map_that_change_then_returns_them_stored_after_each_change() {
+        let cases = [
+            (
+                "for (k, v) in &mut m { if *v > *k { *v = 1; break; } *v += k; }",
+                "for _, k := range keysOf(m) {
+                var v uint8 = m[k]
+                if v > k {
+                v = 1
+                m[k] = v
+                break
+                }
+                v = add(v, k)
+                m[k] = v
+                }",
+            ),
+            (
+                "for v in t.items.values_mut() { v.n += 1; }",
+                "for _, key := range keysOf(t.Items) {
+                var v S = t.Items[key]
+                v.N = add(v.N, 1)
+                t.Items[key] = v
+                }",
+            ),
+            (
+                "for (&k, (a, b)) in &mut p { *a = k; b.push(1); }",
+                "for _, k := range keysOf(p) {
+                var value Tuple2[uint8, []uint8] = p[k]
+                var a *uint8 = &value.Field0
+                var b *[]uint8 = &value.Field1
+                *a = k
+                p[k] = value
+                *b = append(*b, 1)
+                p[k] = value
+                }",
+            ),
+            (
+                "for (mut k, v) in &mut m { k = &1; *v = *k; }",
+                "for _, key := range keysOf(m) {
+                var k uint8 = key
+                var v uint8 = m[key]
+                k = 1
+                v = k
+                m[key] = v
+                }",
+            ),
+            (
+                "for h in w.values_mut() { for v in h.values_mut() { *v = 1; } }",
+                "for _, key := range keysOf(w) {
+                var h map[uint8]uint8 = w[key]
+                for _, key2 := range keysOf(h) {
+                var v uint8 = h[key2]
+                v = 1
+                h[key2] = v
+                }
+                }",
+            ),
+            (
+                "for (k, _) in &mut m { n = *k; }",
+                "for _, k := range keysOf(m) {
+                n = k
+                }",
+            ),
+            (
+                "for _ in &mut m { n = 1; }",
+                "for range keysOf(m) {
+                n = 1
+                }",
+            ),
+            (
+                "for v in m.values_mut() { n = *v; }",
+                "for _, key := range keysOf(m) {
+                var v uint8 = m[key]
+                n = v
+                }",
+            ),
+            (
+                "for v in l[n as usize].values_mut() { n = 1; *v = 1; }",
+                "var value *map[uint8]uint8 = &l[uint(n)]
+                for _, key := range keysOf(*value) {
+                var v uint8 = (*value)[key]
+                n = 1
+                v = 1
+                (*value)[key] = v
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "use std::collections::HashMap; struct S {{ n: u8 }} struct T {{ items: HashMap<u8, S> }}
+                fn f(mut m: HashMap<u8, u8>, t: &mut T, mut p: HashMap<u8, (u8, Vec<u8>)>, mut w: HashMap<u8, HashMap<u8, u8>>, l: &mut [HashMap<u8, u8>], mut n: u8) {{ {body} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_looping_with_elements_of_what_the_body_replaces_then_returns_them_stored_before() {
         let cases = [
             (

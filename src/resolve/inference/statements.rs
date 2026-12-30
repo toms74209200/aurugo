@@ -20,6 +20,7 @@ use crate::resolve::flow::{Left, Point};
 use crate::resolve::from_end::{FromEnd, Order};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
+use crate::resolve::inference::entries::{InTurn, Turns};
 use crate::resolve::inference::iterators::{Walked, walked};
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::{OpenPlace, dereference};
@@ -600,11 +601,15 @@ impl<'a> Inference<'a> {
             after,
             used_before,
         };
-        let (form, taken_apart) = match form {
+        let Turns {
+            before,
+            form,
+            taken_apart,
+        } = match form {
             syntax::LoopForm::Endless => {
                 self.loops.push(enclosing(None));
                 self.flow.goes_to(again);
-                (LoopForm::Endless, Vec::new())
+                Turns::of(LoopForm::Endless, Vec::new())
             }
             syntax::LoopForm::While(conditions) => {
                 self.loops.push(enclosing(Some(End::Unit)));
@@ -614,7 +619,7 @@ impl<'a> Inference<'a> {
                     Some(conditions) => LoopForm::While(Box::new(conditions)),
                     None => LoopForm::Endless,
                 };
-                (form, bound)
+                Turns::of(form, bound)
             }
             syntax::LoopForm::For { pattern, over } if let Some(counted) = counted_range(over) => {
                 let CountedRange {
@@ -636,14 +641,20 @@ impl<'a> Inference<'a> {
                     limit,
                     end: Box::new(last),
                 };
-                (form, taken_apart.into_iter().collect())
+                Turns::of(form, taken_apart.into_iter().collect())
             }
             syntax::LoopForm::For { pattern, over } => {
-                let items = self.source(over)?;
+                let items = self.in_turn(over)?;
                 self.loops.push(enclosing(Some(End::Unit)));
                 self.flow.goes_to(again);
                 self.flow.may_go_to(after);
-                self.over(over.line, items, pattern)?
+                match items {
+                    InTurn::Changing(map) => self.turns(over.line, map, pattern)?,
+                    InTurn::Items(items) => {
+                        let (form, taken_apart) = self.over(over.line, items, pattern)?;
+                        Turns::of(form, taken_apart)
+                    }
+                }
             }
         };
         let line = body.value.as_ref().map_or(line, |value| value.line);
@@ -659,7 +670,11 @@ impl<'a> Inference<'a> {
         self.loops.truncate(depth);
         let body = body.without_value().statements;
         let body = taken_apart.into_iter().chain(body).collect();
-        Ok(Evaluated::of(Control::Loop { label, form, body }, end))
+        let turned = Evaluated::of(Control::Loop { label, form, body }, end);
+        Ok(Evaluated {
+            statements: before.into_iter().chain(turned.statements).collect(),
+            end: turned.end,
+        })
     }
 
     fn over(

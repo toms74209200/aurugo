@@ -735,7 +735,7 @@ fn makes_entry(place: &Place<Type>) -> bool {
     match place.steps.last() {
         Some(Step::Value { access, .. }) => match access {
             Access::Entry { .. } => true,
-            Access::Unwrapped(_) | Access::IfAny => false,
+            Access::Unwrapped(_) | Access::IfAny | Access::Present => false,
         },
         _ => false,
     }

@@ -129,6 +129,7 @@ enum Origin {
     Made(go::Expr),
     Unwrapped(Option<go::Expr>),
     IfAny,
+    Present,
 }
 
 impl Origin {
@@ -148,6 +149,7 @@ impl Origin {
             }
             Access::Unwrapped(None) => (unmodified, Vec::new(), Origin::Unwrapped(None)),
             Access::IfAny => (unmodified, Vec::new(), Origin::IfAny),
+            Access::Present => (unmodified, Vec::new(), Origin::Present),
         }
     }
 
@@ -999,6 +1001,12 @@ impl Lowering<'_, '_> {
             Origin::Ready(value) => (HelperName::OrInsert, self.generic(ty, value)),
             Origin::Made(function) => (HelperName::OrInsertWith, function),
             Origin::IfAny => return self.helped(HelperName::GetValue, None, vec![map, key]),
+            Origin::Present => {
+                return go::Expr::Index {
+                    receiver: Box::new(map),
+                    index: Box::new(key),
+                };
+            }
             Origin::Unwrapped(message) => {
                 let option = self.helped(HelperName::GetValue, None, vec![map, key]);
                 let helper = match message {

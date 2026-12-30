@@ -3,6 +3,7 @@ mod chars;
 mod closures;
 mod conditions;
 mod defaults;
+mod entries;
 mod fitting;
 mod floats;
 mod integers;

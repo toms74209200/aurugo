@@ -174,16 +174,16 @@ impl Inference<'_> {
         (item, asking): (Inferred, Asking),
         kind: OpenKind,
     ) -> OpenExpr {
-        let element = self.unknowns.slot(
-            Origin {
-                line,
-                of: SlotOf::BuiltIn("Vec"),
-            },
-            Some(item),
-        );
-        let ty = Inferred::Value(Value::Vec(element));
-        let kind = Kind::Iterated(Walk::Elements(Given::ByValue), Box::new(Expr { ty, kind }));
+        let parts = Box::new(self.listed(line, item, kind));
+        let kind = Kind::Iterated(Walk::Elements(Given::ByValue), parts);
         let ty = self.unknowns.iterator(line, item, &[], asking);
+        Expr { ty, kind }
+    }
+
+    pub(super) fn listed(&mut self, line: usize, item: Inferred, kind: OpenKind) -> OpenExpr {
+        let of = SlotOf::BuiltIn("Vec");
+        let element = self.unknowns.slot(Origin { line, of }, Some(item));
+        let ty = Inferred::Value(Value::Vec(element));
         Expr { ty, kind }
     }
 
