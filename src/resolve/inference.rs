@@ -56,9 +56,7 @@ use crate::resolve::inference::parsed::parse_into;
 use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::ranges::{end_of_range, without_numbers};
-use crate::resolve::inference::references::{
-    Bound, Provenance, dereference, is_temporary, unboxed,
-};
+use crate::resolve::inference::references::{Bound, Provenance, dereference, unboxed};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated, First};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{
@@ -1295,23 +1293,6 @@ impl<'a> Inference<'a> {
                 .unknowns
                 .reference(source.line, Inferred::Value(borrowed));
             let right = self.passed(source, expected)?;
-            let mut in_blocks = std::iter::successors(Some(source), |source| {
-                let syntax::Kind::Block(block) = &source.kind else {
-                    return None;
-                };
-                block.value.as_deref()
-            });
-            let lent =
-                in_blocks.find(|source| matches!(source.kind, syntax::Kind::MutableBorrow(_)));
-            if let (Some(lent), Kind::Borrow(read)) = (lent, &right.kind)
-                && is_temporary(read)
-            {
-                let construct = "mutable reference to a temporary value on the right of";
-                let name = written.to_string();
-                let reason = Reason::Meaning { construct, name };
-                let line = lent.line;
-                return Err(Error { line, reason });
-            }
             return Ok((Inferred::Value(left_side), right));
         }
         let right = self.expr(source, None)?;
@@ -3196,32 +3177,17 @@ mod tests {
     }
 
     #[test]
-    fn when_calculated_with_a_mutable_reference_to_a_call_then_returns_its_line() {
-        let cases = [
-            ("t +\n&mut text();", "+"),
-            ("t +=\n&mut text();", "+="),
-            ("t +\n&mut *boxed();", "+"),
-            ("t +\n&mut boxed();", "+"),
-            ("t + {\n&mut text() };", "+"),
-            ("r ^\n&mut set();", "^"),
-        ];
-        for (body, operator) in cases {
-            let source = format!(
-                "use std::collections::HashSet; fn text() -> String {{ String::new() }} fn boxed() -> Box<String> {{ Box::new(text()) }} fn set() -> HashSet<u8> {{ HashSet::new() }} fn f(mut t: String, r: &HashSet<u8>) {{ {body} }}"
-            );
-            let reason = Reason::Meaning {
-                construct: "mutable reference to a temporary value on the right of",
-                name: operator.to_string(),
-            };
-            let expected = Err(Error { line: 2, reason });
-            let program = resolve(&parse(0, &source).unwrap().items.into());
-            assert_eq!(program, expected, "{body}");
-        }
-    }
-
-    #[test]
     fn when_calculated_with_a_reference_that_is_read_at_once_then_returns_program() {
-        for right in ["&text()", "&*&mut text()", "&mut u", "&boxed()"] {
+        for right in [
+            "&text()",
+            "&*&mut text()",
+            "&mut u",
+            "&boxed()",
+            "&mut text()",
+            "&mut boxed()",
+            "&mut *boxed()",
+            "{ &mut text() }",
+        ] {
             let source = format!(
                 "fn text() -> String {{ String::new() }} fn boxed() -> Box<String> {{ Box::new(text()) }} fn f(t: String, mut u: String) -> String {{ t + {right} }}"
             );

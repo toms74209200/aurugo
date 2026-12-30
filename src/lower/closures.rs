@@ -1291,8 +1291,7 @@ mod tests {
                 }
                 c(value)
                 c(d)
-                var value2 **uint8 = new(new(b))
-                c(new(**value2))",
+                c(new(*new(b)))",
             ),
             (
                 "let c = |x: &_| &a == x && x.is_ascii(); let e = c(&b);",
