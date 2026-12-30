@@ -2175,6 +2175,12 @@ mod tests {
             ),
             (
                 "",
+                "let a = k(1) + &mut k(2) + { &mut k(3) };",
+                "var a string = K(1) + K(2) + K(3)
+                _ = a",
+            ),
+            (
+                "",
                 "let a = g(1) < *&mut 2;",
                 "var a bool = G(1) < 2
                 _ = a",
