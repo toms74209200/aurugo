@@ -2238,6 +2238,14 @@ mod tests {
                 "U(G(1), &v[G(2)][i])",
             ),
             (
+                "mut v: Vec<Vec<u8>>",
+                "u(g(1), &mut v[g(2)][g(3)]);",
+                "var value uint = G(1)
+                var index uint = G(2)
+                _ = v[index]
+                U(value, &v[index][G(3)])",
+            ),
+            (
                 "mut v: Vec<u8>, i: usize",
                 "w(g(1), &mut v[i..g(2)]);",
                 "W(G(1), sliceOf(v, i, G(2)))",
