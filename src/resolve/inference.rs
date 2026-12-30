@@ -1252,34 +1252,39 @@ impl<'a> Inference<'a> {
         source: &syntax::Expr,
     ) -> Result<(Inferred, OpenExpr), Error> {
         let left_side = self.left_side(line, (operator, left))?;
-        let borrowed = match left_side {
-            Value::String => Some(Value::Str),
-            Value::HashSet(_) => Some(left_side),
-            Value::Bool
-            | Value::Integer(_)
-            | Value::OpenInteger(_)
-            | Value::Float(_)
-            | Value::OpenFloat(_)
-            | Value::Char
-            | Value::ExitCode
-            | Value::ParseError(_)
-            | Value::IntErrorKind
-            | Value::Str
-            | Value::Defined(..)
-            | Value::Object(_)
-            | Value::Parameter(_)
-            | Value::Box(_)
-            | Value::Option(_)
-            | Value::Result(..)
-            | Value::Vec(_)
-            | Value::Slice(_)
-            | Value::HashMap(..)
-            | Value::Unit
-            | Value::Tuple(_)
-            | Value::Function(..)
-            | Value::Iterator(..)
-            | Value::Range(..)
-            | Value::Open(_) => None,
+        let borrowed = match self.unknowns.behind(left) {
+            (0, Value::String) => Some(Value::Str),
+            (1, set @ Value::HashSet(_)) => Some(set),
+            (
+                _,
+                Value::Bool
+                | Value::Integer(_)
+                | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
+                | Value::Char
+                | Value::ExitCode
+                | Value::ParseError(_)
+                | Value::IntErrorKind
+                | Value::Str
+                | Value::String
+                | Value::Defined(..)
+                | Value::Object(_)
+                | Value::Parameter(_)
+                | Value::Box(_)
+                | Value::Option(_)
+                | Value::Result(..)
+                | Value::Vec(_)
+                | Value::Slice(_)
+                | Value::HashMap(..)
+                | Value::HashSet(_)
+                | Value::Unit
+                | Value::Tuple(_)
+                | Value::Function(..)
+                | Value::Iterator(..)
+                | Value::Range(..)
+                | Value::Open(_),
+            ) => None,
         };
         if let Some(borrowed) = borrowed {
             let expected = self
@@ -3170,6 +3175,19 @@ mod tests {
                 resolve(&parse(0, &source).unwrap().items.into()).unwrap()
             });
             assert_eq!(found, expected, "{lent_again}");
+        }
+    }
+
+    #[test]
+    fn when_calculated_with_a_left_side_behind_a_reference_too_many_then_returns_its_line() {
+        for statement in ["r +\nb;", "m +\nb;", "for s in &v { s |\nd; }"] {
+            let source = format!(
+                "use std::collections::HashSet; fn f(r: &String, m: &mut String, b: &Box<String>, v: Vec<&HashSet<u8>>, d: &Box<HashSet<u8>>) {{ {statement} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{statement}");
         }
     }
 
