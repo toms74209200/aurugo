@@ -1639,6 +1639,305 @@ mod tests {
     }
 
     #[test]
+    fn when_lower_with_closures_over_elements_that_change_then_returns_reads_through_the_pointer() {
+        let cases = [
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "v.iter_mut().filter(|x| **x > 1).for_each(|x| *x += 1);",
+                "forEachIter(filterIter(iterPointers(*v), func(x *int32) bool { return *x > 1 }), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                r#"v.iter_mut().inspect(|x| println!("{x}")).for_each(|x| *x += 1);"#,
+                "forEachIter(inspectIter(iterPointers(*v), func(x *int32) {
+                fmt.Println(*x)
+                }), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "v.iter_mut().skip_while(|x| *x == &1).for_each(|x| *x += 1);",
+                "forEachIter(skipWhileIter(iterPointers(*v), func(x *int32) bool { return *x == 1 }), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "v.iter_mut().take_while(|x| *x < &mut 3).for_each(|x| *x += 1);",
+                "forEachIter(takeWhileIter(iterPointers(*v), func(x *int32) bool { return *x < 3 }), func(x *int32) {
+                *x = add(*x, 1)
+                })",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for (i, x) in v.iter_mut().enumerate().filter(|(i, x)| *i > 0 && **x > 1) { *x += i as i32; }",
+                "for value := range valuesOf(filterIter(enumerateIter(iterPointers(*v)), func(value Tuple2[uint, *int32]) bool {
+                var i uint = value.Field0
+                var x *int32 = value.Field1
+                return i > 0 && *x > 1
+                })) {
+                var i uint = value.Field0
+                var x *int32 = value.Field1
+                *x = add(*x, int32(i))
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for (_, x) in v.iter_mut().enumerate().filter(|&(i, ref x)| i > 0 && **x > 1) { *x = 0; }",
+                "for value := range valuesOf(filterIter(enumerateIter(iterPointers(*v)), func(value Tuple2[uint, *int32]) bool {
+                var i uint = value.Field0
+                var x *int32 = value.Field1
+                return i > 0 && *x > 1
+                })) {
+                var x *int32 = value.Field1
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>, w: &mut Vec<i32>",
+                "for (x, y) in v.iter_mut().zip(w.iter_mut()).filter(|(x, y)| x < y) { *x += *y; }",
+                "for value := range valuesOf(filterIter(zipIndexed(iterPointers(*v), iterPointers(*w)), func(value Tuple2[*int32, *int32]) bool {
+                var x *int32 = value.Field0
+                var y *int32 = value.Field1
+                return *x < *y
+                })) {
+                var x *int32 = value.Field0
+                var y *int32 = value.Field1
+                *x = add(*x, *y)
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>, w: &mut Vec<i32>",
+                "for (_, p) in v.iter_mut().zip(w.iter_mut()).enumerate().filter(|(i, p)| *i > 0 && p.0 == p.1) { *p.0 = 0; }",
+                "for value := range valuesOf(filterIter(enumerateIter(zipIndexed(iterPointers(*v), iterPointers(*w))), func(value Tuple2[uint, Tuple2[*int32, *int32]]) bool {
+                var i uint = value.Field0
+                var p Tuple2[*int32, *int32] = value.Field1
+                return i > 0 && *p.Field0 == *p.Field1
+                })) {
+                var p Tuple2[*int32, *int32] = value.Field1
+                {
+                var value2 int32 = 0
+                var value3 *int32 = p.Field0
+                *value3 = value2
+                }
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|&&mut n| n > 1) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(value *int32) bool {
+                var n int32 = *value
+                return n > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|ref x| ***x > 1) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool { return *x > 1 })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| matches!(x, 1 | 2)) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool { return *x == 1 || *x == 2 })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let y = x; let z: &i32 = x; **y > *z }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y *int32 = x
+                var z int32 = *x
+                return *y > z
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let y = x.clone(); y == x }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y *int32 = x
+                return *y == *x
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let y = (**x).clone(); y > 1 }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y int32 = *x
+                return y > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let same = |a, b| a == b; same(x, x) }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var same_ func(*int32, *int32) bool = func(a *int32, b *int32) bool { return *a == *b }
+                return same_(x, x)
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let y = if **x > 1 { x } else { &5 }; *y > 1 }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y int32
+                if *x > 1 {
+                y = *x
+                } else {
+                y = 5
+                }
+                return y > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let y = match x { 1 => &5, _ => x }; *y > 1 }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y int32
+                switch *x {
+                case 1:
+                y = 5
+                default:
+                y = *x
+                }
+                return y > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "fn g(x: &i32) -> bool { *x > 1 }",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| g(x) || g(*x)) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool { return G(*x) || G(*x) })) {
+                *x = 0
+                }",
+            ),
+            (
+                "fn g(x: &str) -> bool { x.is_empty() }",
+                "v: &mut Vec<String>",
+                "for x in v.iter_mut().filter(|x| g(x) || x.len() > 1) { x.push('a'); }",
+                r#"for x := range valuesOf(filterIter(iterPointers(*v), func(x *string) bool { return G(*x) || uint(len(*x)) > 1 })) {
+                *x += "a"
+                }"#,
+            ),
+            (
+                "struct P { x: i32 } impl P { fn g(&self) -> bool { self.x > 1 } }",
+                "v: &mut Vec<P>",
+                "for p in v.iter_mut().filter(|p| p.x > 0 && p.g()) { p.x += 1; }",
+                "for p := range valuesOf(filterIter(iterPointers(*v), func(p *P) bool { return p.X > 0 && p.G() })) {
+                p.X = add(p.X, 1)
+                }",
+            ),
+            (
+                "struct P { x: i32 }",
+                "v: &mut Vec<P>",
+                "for p in v.iter_mut().filter(|P { x }| *x > 0) { p.x += 1; }",
+                "for p := range valuesOf(filterIter(iterPointers(*v), func(value *P) bool {
+                var value2 P = *value
+                var x int32 = value2.X
+                return x > 0
+                })) {
+                p.X = add(p.X, 1)
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<Option<i32>>",
+                "for x in v.iter_mut().filter(|x| if let Some(n) = x { *n > 1 } else { false }) { *x = None; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *Option[int32]) bool {
+                if x.some {
+                var n int32 = x.value
+                return n > 1
+                } else {
+                return false
+                }
+                })) {
+                *x = None[int32]()
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<Box<i32>>",
+                "for x in v.iter_mut().filter(|x| { let y: &i32 = x; ***x > *y }) { **x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x **int32) bool {
+                var y int32 = **x
+                return **x > y
+                })) {
+                **x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|ref x| { let y = x.clone(); **y > 1 }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y *int32 = x
+                return *y > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| match *x { ref y => **y > 1 }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y *int32 = x
+                return *y > 1
+                })) {
+                *x = 0
+                }",
+            ),
+        ];
+        for (items, parameters, body, expected) in cases {
+            let source = format!("fn f({parameters}) {{ {body} }} {items}");
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let lines = file.lines().skip_while(|line| !line.starts_with("func F("));
+            let lines = lines.skip(1).take_while(|line| *line != "}");
+            let found: Vec<&str> = lines.map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn when_lower_with_flatten_then_returns_what_makes_an_iterator_of_each_value() {
         let cases = [
             (

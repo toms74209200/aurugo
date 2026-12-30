@@ -41,6 +41,14 @@ pub(super) fn out_of_map(line: usize) -> Error {
     )
 }
 
+fn is_named(lent: &OpenKind) -> bool {
+    match lent {
+        Kind::Local(_) | Kind::MutableBorrow(Lent::Place(_)) => true,
+        Kind::Dereference(shown) => is_named(&shown.kind),
+        _ => false,
+    }
+}
+
 fn staying_too_long(line: usize, construct: &'static str) -> Error {
     let name = "&mut".to_string();
     let reason = Reason::Meaning { construct, name };
@@ -324,8 +332,12 @@ impl Inference<'_> {
     }
 
     pub(super) fn behind(&self, unsettled: Unsettled) -> OpenExpr {
-        match self.unknowns.found(unsettled.expr().ty) {
+        let ty = unsettled.expr().ty;
+        match self.unknowns.found(ty) {
             Inferred::MutableReference(to) => dereference(to, unsettled.itself()),
+            Inferred::Reference(to) if self.unknowns.is_lent(ty) => {
+                self.behind(dereference(to, unsettled.itself()).into())
+            }
             Inferred::Reference(_) | Inferred::Value(_) => unsettled.itself(),
         }
     }
@@ -354,14 +366,28 @@ impl Inference<'_> {
             && self.unknowns.steps(found).boxes() > steps.boxes()
     }
 
-    pub(super) fn behind_fewer_boxes(
+    pub(super) fn is_shown_beside_shared(&self, found: Inferred, expected: Inferred) -> bool {
+        let (Inferred::Reference(_), Inferred::Reference(to)) =
+            (self.unknowns.found(found), self.unknowns.found(expected))
+        else {
+            return false;
+        };
+        let to = self.unknowns.found(Inferred::Value(Value::Open(to)));
+        self.unknowns.is_lent(found)
+            && matches!(to, Inferred::Value(value) if !matches!(value, Value::Open(_)))
+    }
+
+    pub(super) fn behind_fewer_layers(
         &mut self,
         line: usize,
         expr: OpenExpr,
         expected: Inferred,
     ) -> Result<OpenExpr, Error> {
         if !self.is_behind_more_boxes(expr.ty, expected) {
-            return Ok(expr);
+            return Ok(match self.is_shown_beside_shared(expr.ty, expected) {
+                true => self.as_shared(line, expr.into()),
+                false => expr,
+            });
         }
         let left = self.unknowns.steps(expected).boxes();
         let inside = self.behind_boxes(left, expr);
@@ -383,7 +409,7 @@ impl Inference<'_> {
         Ok(Expr { ty, kind })
     }
 
-    pub(super) fn behind_as_few_boxes(
+    pub(super) fn behind_as_few_layers(
         &mut self,
         line: usize,
         branches: &[End<Inferred>],
@@ -393,10 +419,11 @@ impl Inference<'_> {
             End::Value(ty) => Some(*ty),
             End::Unit | End::Never(_) => None,
         });
-        let fewest = types.min_by_key(|ty| self.unknowns.steps(*ty).boxes());
+        let fewest =
+            types.min_by_key(|ty| (self.unknowns.steps(*ty).boxes(), self.unknowns.is_lent(*ty)));
         Ok(match (end, fewest) {
             (End::Value(value), Some(fewest)) => {
-                End::Value(self.behind_fewer_boxes(line, value, fewest)?)
+                End::Value(self.behind_fewer_layers(line, value, fewest)?)
             }
             (end, _) => end,
         })
@@ -409,11 +436,7 @@ impl Inference<'_> {
     ) -> Result<(Vec<OpenStatement>, OpenExpr), Error> {
         let (before, kind) = match kind {
             Kind::Dereference(operand)
-                if self.is_mutable(operand.ty)
-                    && !matches!(
-                        operand.kind,
-                        Kind::Local(_) | Kind::MutableBorrow(Lent::Place(_))
-                    ) =>
+                if self.is_mutable(operand.ty) && !is_named(&operand.kind) =>
             {
                 self.staying(line, &operand)?;
                 let ty = operand.ty;
@@ -494,7 +517,7 @@ impl Inference<'_> {
     }
 
     pub(super) fn as_shared(&mut self, line: usize, unsettled: Unsettled) -> OpenExpr {
-        match self.is_mutable(unsettled.expr().ty) {
+        match self.unknowns.is_lent(unsettled.expr().ty) {
             true => {
                 let behind = self.behind(unsettled);
                 self.shared(line, behind)
@@ -1165,8 +1188,8 @@ mod tests {
     }
 
     #[test]
-    fn when_behind_fewer_boxes_with_each_reference_then_returns_program_only_for_the_type_expected()
-    {
+    fn when_behind_fewer_layers_with_each_reference_then_returns_program_only_for_the_type_expected()
+     {
         let cases = [
             ("let c: &u8 = &a;", true),
             ("let c: &u8 = &b.a;", true),

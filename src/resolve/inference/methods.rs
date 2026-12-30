@@ -21,7 +21,7 @@ use crate::resolve::inference::maps::Entry;
 use crate::resolve::inference::parts::Searched;
 use crate::resolve::inference::postponed::Postponed;
 use crate::resolve::inference::ranges::MethodOfRange;
-use crate::resolve::inference::references::OpenKind;
+use crate::resolve::inference::references::{OpenKind, dereference};
 use crate::resolve::inference::statements::{End, Evaluated};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, MethodOf, Obligation, OpenExpr, field_of_library};
@@ -262,6 +262,17 @@ impl<'a> Inference<'a> {
             let name = name.to_string();
             let reason = Reason::Meaning { construct, name };
             return Err(Error { line, reason });
+        }
+        if let (None, "clone" | "to_owned", []) = (&written, name, arguments)
+            && let Inferred::Reference(to) = self.unknowns.found(receiver.expr().ty)
+            && self.unknowns.is_lent(receiver.expr().ty)
+        {
+            let shown = receiver.itself();
+            return Ok(match self.is_mutable(Inferred::Value(Value::Open(to))) {
+                true => shown,
+                false => dereference(to, shown),
+            }
+            .into());
         }
         let receiver = match (&written, name, arguments) {
             (None, "clone" | "to_owned" | "into", []) => self.behind(receiver),

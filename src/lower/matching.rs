@@ -371,6 +371,13 @@ pub(super) enum Introduction {
     Declared,
 }
 
+fn shows_pointer(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(to) => pointee(to).is_some() || shows_pointer(to),
+        _ => false,
+    }
+}
+
 impl Lowering<'_, '_> {
     pub(super) fn matching(
         &mut self,
@@ -577,6 +584,9 @@ impl Lowering<'_, '_> {
         place: go::Expr,
         closing: impl FnOnce() -> Closing,
     ) -> go::Expr {
+        if shows_pointer(&self.locals[local.0].ty) {
+            return place.address();
+        }
         if !self.is_pointer(local) {
             return place;
         }

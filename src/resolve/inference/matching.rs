@@ -67,7 +67,10 @@ impl Matched {
             }
             Inferred::MutableReference(to) => {
                 let ty = Inferred::Value(Value::Open(to));
-                let mode = Mode::Changing;
+                let mode = match self.mode {
+                    Mode::Owned | Mode::Changing => Mode::Changing,
+                    Mode::Borrowed => Mode::Borrowed,
+                };
                 Matched { ty, mode, ..self }.behind_references(unknowns)
             }
             Inferred::Value(_) => self,
@@ -565,7 +568,7 @@ impl Inference<'_> {
         let ends = [&first].into_iter().chain(&more);
         let ends: Vec<End<Inferred>> = ends.map(|arm| arm.body.ty()).collect();
         let mut alike = |arm: WrittenArm| {
-            let end = self.behind_as_few_boxes(arm.line, &ends, arm.body.end)?;
+            let end = self.behind_as_few_layers(arm.line, &ends, arm.body.end)?;
             let body = Evaluated { end, ..arm.body };
             Ok(WrittenArm { body, ..arm })
         };
@@ -1110,7 +1113,10 @@ impl Inference<'_> {
                 matched.ty
             }
             (syntax::Capture::Itself, Mode::Borrowed) | (syntax::Capture::Reference, _) => {
-                let ty = self.unknowns.reference(line, matched.ty);
+                let ty = match matched.ty {
+                    Inferred::Value(Value::Open(slot)) => Inferred::Reference(slot),
+                    ty => self.unknowns.reference(line, ty),
+                };
                 return self.introduce(line, name, ty, outside);
             }
             (syntax::Capture::Itself, Mode::Owned) | (syntax::Capture::Value, _) => {

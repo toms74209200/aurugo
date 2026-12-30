@@ -84,7 +84,7 @@ impl Inference<'_> {
         let read_otherwise = std::mem::replace(&mut self.reads, reads);
         let ends = [then.ty(), otherwise.ty()];
         let mut alike = |branch: Evaluated| {
-            let end = self.behind_as_few_boxes(line, &ends, branch.end)?;
+            let end = self.behind_as_few_layers(line, &ends, branch.end)?;
             Ok(Evaluated { end, ..branch })
         };
         let [then, otherwise] = [alike(then)?, alike(otherwise)?];
