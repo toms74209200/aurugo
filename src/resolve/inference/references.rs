@@ -120,12 +120,11 @@ impl Provenance {
     }
 
     fn in_box(self) -> Self {
-        let source = match self.source {
-            Source::Behind(local) | Source::InBoxBehind(local) => Source::InBoxBehind(local),
-            source @ (Source::BehindPart(_) | Source::Own(_)) => source,
-        };
-        let holding = Holding::InPlace;
-        Provenance { source, holding }
+        let source = self.source.reference();
+        Provenance {
+            source: source.map_or(Source::Own(None), Source::InBoxBehind),
+            holding: Holding::InPlace,
+        }
     }
 }
 
@@ -575,10 +574,13 @@ impl Inference<'_> {
         value: OpenExpr,
         bound: &[LocalId],
     ) -> Result<OpenExpr, Error> {
-        let mut changeable = self.bound.iter().filter(|binding| {
-            let source = binding.provenance.source;
-            !matches!(source, Source::BehindPart(_))
-        });
+        let is_behind_part =
+            |provenance: Provenance| matches!(provenance.source, Source::BehindPart(_));
+        let is_itself_behind_part = is_behind_part(self.provenance(&value));
+        let mut changeable = self
+            .bound
+            .iter()
+            .filter(|binding| is_itself_behind_part || !is_behind_part(binding.provenance));
         if !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
         }
@@ -895,6 +897,18 @@ mod tests {
             ),
             (
                 "target of the operator",
+                "ref mut",
+                "a: &mut Vec<S>",
+                "for b in a.iter_mut().enumerate() { match\nb.1.n { ref mut c => *c = 1 } }",
+            ),
+            (
+                "target of the operator",
+                "ref mut",
+                "a: &mut Vec<Box<E>>",
+                "for b in a.iter_mut().enumerate() { match\n**b.1 { E::A(ref mut c) => *c = 1, E::B => {} } }",
+            ),
+            (
+                "target of the operator",
                 "=",
                 "a: &mut S",
                 "let mut b = 1; (\n*t(&mut a.n), b) = (1, 2);",
@@ -920,7 +934,7 @@ mod tests {
         ];
         for (construct, name, parameters, body) in cases {
             let source = format!(
-                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }}
+                "struct M {{ l: Option<&'static L>, m: u8 }} struct L {{ n: M }} enum E {{ A(u8), B }}
                 struct S {{ n: u8 }} fn t(a: &mut u8) -> &mut u8 {{ a }} fn k(s: &mut S) -> &mut S {{ s }}
                 fn f({parameters}) {{ {body} }}"
             );
