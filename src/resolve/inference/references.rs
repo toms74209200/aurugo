@@ -57,8 +57,8 @@ fn staying_too_long(line: usize, construct: &'static str) -> Error {
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
-    Own,
-    BehindPart,
+    Own(Option<LocalId>),
+    BehindPart(Option<LocalId>),
     Behind(LocalId),
     InBoxBehind(LocalId),
 }
@@ -67,14 +67,28 @@ impl Source {
     fn root(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) => Some(local),
-            Source::InBoxBehind(_) | Source::BehindPart | Source::Own => None,
+            Source::InBoxBehind(_) | Source::BehindPart(_) | Source::Own(_) => None,
         }
     }
 
     fn reference(self) -> Option<LocalId> {
         match self {
             Source::Behind(local) | Source::InBoxBehind(local) => Some(local),
-            Source::BehindPart | Source::Own => None,
+            Source::BehindPart(_) | Source::Own(_) => None,
+        }
+    }
+
+    fn local(self) -> Option<LocalId> {
+        match self {
+            Source::Own(local) | Source::BehindPart(local) => local,
+            Source::Behind(local) | Source::InBoxBehind(local) => Some(local),
+        }
+    }
+
+    fn pointer(self) -> Option<LocalId> {
+        match self {
+            Source::Own(_) => None,
+            Source::BehindPart(_) | Source::Behind(_) | Source::InBoxBehind(_) => self.local(),
         }
     }
 }
@@ -87,14 +101,16 @@ pub(super) struct Provenance {
 
 impl Provenance {
     pub(super) const OWN: Self = Provenance {
-        source: Source::Own,
+        source: Source::Own(None),
         holding: Holding::InPlace,
     };
 
-    pub(super) const BEHIND_PART: Self = Provenance {
-        source: Source::BehindPart,
-        holding: Holding::InPlace,
-    };
+    pub(super) fn behind_part(self) -> Self {
+        Provenance {
+            source: Source::BehindPart(self.source.local()),
+            holding: Holding::InPlace,
+        }
+    }
 
     pub(super) fn held(self, holding: Holding) -> Self {
         Provenance {
@@ -104,11 +120,12 @@ impl Provenance {
     }
 
     fn in_box(self) -> Self {
-        let source = self.source.reference();
-        Provenance {
-            source: source.map_or(Source::Own, Source::InBoxBehind),
-            holding: Holding::InPlace,
-        }
+        let source = match self.source {
+            Source::Behind(local) | Source::InBoxBehind(local) => Source::InBoxBehind(local),
+            source @ (Source::BehindPart(_) | Source::Own(_)) => source,
+        };
+        let holding = Holding::InPlace;
+        Provenance { source, holding }
     }
 }
 
@@ -200,7 +217,14 @@ impl Inference<'_> {
             Kind::MutableBorrow(Lent::Place(place)) => self.provenance_of_place(place),
             Kind::Dereference(operand) => match operand.kind {
                 Kind::Local(local) => self.provenance_of_local(local),
+                Kind::Field { .. } if self.is_mutable(operand.ty) => {
+                    self.provenance(operand).behind_part()
+                }
                 _ => self.provenance(operand),
+            },
+            Kind::Local(local) => Provenance {
+                source: Source::Own(Some(*local)),
+                holding: Holding::InPlace,
             },
             Kind::Field { receiver, .. }
             | Kind::Lookup { receiver, .. }
@@ -553,7 +577,7 @@ impl Inference<'_> {
     ) -> Result<OpenExpr, Error> {
         let mut changeable = self.bound.iter().filter(|binding| {
             let source = binding.provenance.source;
-            !matches!(source, Source::BehindPart)
+            !matches!(source, Source::BehindPart(_))
         });
         if !changeable.any(|binding| bound.contains(&binding.local)) {
             return Ok(value);
@@ -581,7 +605,7 @@ impl Inference<'_> {
     }
 
     pub(super) fn opened_behind(&self, local: LocalId) -> Option<LocalId> {
-        self.copied.get(&local)?.source.reference()
+        self.copied.get(&local)?.source.pointer()
     }
 
     pub(super) fn reassigned(

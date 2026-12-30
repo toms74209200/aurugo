@@ -1299,6 +1299,44 @@ impl Inference<'_> {
         ))
     }
 
+    fn pattern_of_part(
+        &mut self,
+        part: Matched,
+        alternatives: &AtLeastOne<syntax::Pattern>,
+        outside: usize,
+    ) -> Result<Pattern<Inferred>, Error> {
+        let is_pointer = match self.unknowns.found(part.ty) {
+            Inferred::MutableReference(to) => {
+                self.unknowns.sized(to).is_some() && part.provenance.holding != Holding::InMap
+            }
+            Inferred::Reference(_) | Inferred::Value(_) => false,
+        };
+        if !is_pointer {
+            return self.pattern(alternatives, part, outside);
+        }
+        let part = part.from(part.provenance.behind_part());
+        let pattern = self.pattern(alternatives, part, outside)?;
+        if let Whole::Named(local) = pattern.whole() {
+            self.replaced_behind.insert(local);
+        }
+        Ok(match pattern {
+            Pattern::Anything(bindings) => {
+                let bindings = bindings.into_iter().map(|Binding { path, local }| {
+                    let path = [Inward::Behind].into_iter().chain(path).collect();
+                    Binding { path, local }
+                });
+                Pattern::Anything(bindings.collect())
+            }
+            Pattern::Cases(cases) => {
+                let path = vec![Inward::Behind];
+                let cases = Box::new(cases);
+                let bindings = Vec::new();
+                let inside = AtLeastOne::only(Inside { path, cases });
+                Pattern::Cases(AtLeastOne::only(Case::Parts { bindings, inside }))
+            }
+        })
+    }
+
     fn fields_of(
         &mut self,
         written: Written<'_>,
@@ -1308,39 +1346,26 @@ impl Inference<'_> {
         let tests_before = self.float_tests.len();
         let patterns = written.into_iter().map(|(field, alternatives)| {
             let tests_before = self.float_tests.len();
-            let pointee = match self.unknowns.found(field.ty) {
-                Inferred::MutableReference(to) => self.unknowns.sized(to),
-                Inferred::Reference(_) | Inferred::Value(_) => None,
-            };
-            let part = behind.field(field);
-            let part = match pointee {
-                Some(_) => part.from(Provenance::BEHIND_PART),
-                None => part,
-            };
-            let pattern = self.pattern(alternatives, part, outside)?;
+            let pattern = self.pattern_of_part(behind.field(field), alternatives, outside)?;
             for test in &mut self.float_tests[tests_before..] {
                 test.place.push(field.stored.name.clone());
             }
-            if let (Some(_), Whole::Named(local)) = (pointee, pattern.whole()) {
-                self.replaced_behind.insert(local);
-            }
-            let field = Inward::Field(field.stored.clone());
-            let path = [field].into_iter().chain(pointee.map(|_| Inward::Behind));
-            Ok((path.collect::<Vec<_>>(), pattern))
+            Ok((Inward::Field(field.stored.clone()), pattern))
         });
         let patterns: Vec<_> = patterns.collect::<Result<_, _>>()?;
         let start = (Vec::new(), Vec::new());
         let patterns = patterns.into_iter();
         let (bindings, inside) =
-            patterns.fold(start, |(mut bindings, mut inside), (path, pattern)| {
+            patterns.fold(start, |(mut bindings, mut inside), (field, pattern)| {
                 match pattern {
                     Pattern::Anything(found) => {
                         bindings.extend(found.into_iter().map(|binding| Binding {
-                            path: path.iter().cloned().chain(binding.path).collect(),
+                            path: [field.clone()].into_iter().chain(binding.path).collect(),
                             local: binding.local,
                         }));
                     }
                     Pattern::Cases(cases) => {
+                        let path = vec![field];
                         let cases = Box::new(cases);
                         inside.push(Inside { path, cases });
                     }

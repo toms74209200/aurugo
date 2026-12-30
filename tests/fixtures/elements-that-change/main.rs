@@ -24,4 +24,5 @@ fn main() {
     sample::holders();
     sample::generics();
     sample::names();
+    sample::retargeted();
 }

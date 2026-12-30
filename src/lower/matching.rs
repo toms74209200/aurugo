@@ -533,7 +533,14 @@ impl Lowering<'_, '_> {
                 known,
                 closing,
             };
-            return (self.value(source), assertions);
+            let lifted = self.value(source);
+            if !self.is_after_a_new_target(bound) {
+                return (lifted, assertions);
+            }
+            let ty = &source.ty;
+            let (name, before) = self.stored(name_of_value(ty), ty, lifted);
+            let value = go::Expr::Local(name);
+            return (Lifted { before, value }, assertions);
         };
         let (lifted, closing) = match operand.kind {
             _ if let Some(place) = value_of_a_map(operand) => self.opening(bound, |lowering| {
@@ -3781,6 +3788,46 @@ mod tests {
             let found: Vec<&str> = lines.map(str::trim).collect();
             let expected: Vec<&str> = expected.lines().map(str::trim).collect();
             assert_eq!(found, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_matching_with_pair_that_gets_a_new_target_then_returns_a_change_of_the_old_one() {
+        let cases = [
+            (
+                "if let (_, E::A(n)) = p { p = q; *n = 1; }",
+                "var value5 Tuple2[uint, *E] = p
+                asEA, isEA := (*value5.Field1).(EA)
+                if isEA {
+                var n *int32 = &asEA.Field0
+                p = q
+                *n = 1
+                *value5.Field1 = asEA
+                }",
+            ),
+            (
+                "if let E::A(n) = p.1 { p = q; *n = 1; }",
+                "var value5 *E = p.Field1
+                asEA, isEA := (*value5).(EA)
+                if isEA {
+                var n *int32 = &asEA.Field0
+                p = q
+                *n = 1
+                *value5 = asEA
+                }",
+            ),
+        ];
+        for (body, expected) in cases {
+            let source = format!(
+                "enum E {{ A(i32), B }} fn f(v: &mut Vec<E>, w: &mut Vec<E>) {{ for mut p in v.iter_mut().enumerate() {{ for q in w.iter_mut().enumerate() {{ {body} }} *p.1 = E::B; }} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();
+            let package = format!("p{}", RandomState::new().hash_one("package"));
+            let package = PackageName::Library(package.parse().unwrap());
+            let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+            let found: Vec<&str> = file.lines().map(str::trim).collect();
+            let expected: Vec<&str> = expected.lines().map(str::trim).collect();
+            assert!(found.join("\n").contains(&expected.join("\n")), "{file}");
         }
     }
 
