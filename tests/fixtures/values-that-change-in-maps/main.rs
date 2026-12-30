@@ -20,6 +20,7 @@ fn main() {
     sample::left_early();
     sample::key_that_is_replaced();
     sample::new_target();
+    sample::for_each();
     attempt("overflow", || sample::overflow(2));
     attempt("overflow", || sample::overflow(i32::MAX));
 }

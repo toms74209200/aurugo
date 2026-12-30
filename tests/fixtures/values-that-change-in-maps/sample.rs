@@ -388,3 +388,38 @@ pub fn overflow(by: i32) {
     }
     println!("{}", map[&5]);
 }
+
+pub fn for_each() {
+    let mut map = numbers();
+    let mut turns = 0;
+    map.values_mut().for_each(|value| {
+        turns += 1;
+        *value += 1;
+    });
+    map.iter_mut().for_each(|(key, value)| *value += *key);
+    let lent = &mut map;
+    lent.values_mut().for_each(|value| add(value, 2));
+    lent.into_iter().for_each(|(key, value)| {
+        for step in 0..3 {
+            if key % 2 == step {
+                return;
+            }
+            *value -= step;
+        }
+        *value *= 10;
+    });
+    println!("{} {turns}", told(&map));
+    let mut nested = HashMap::new();
+    nested.insert(1, numbers());
+    nested.insert(2, numbers());
+    nested.iter_mut().for_each(|(outer, inside)| {
+        inside.values_mut().for_each(|value| {
+            if *value == 3 {
+                return;
+            }
+            *value *= outer;
+        });
+        inside.insert(3, 3);
+    });
+    println!("{} {}", told(&nested[&1]), told(&nested[&2]));
+}
