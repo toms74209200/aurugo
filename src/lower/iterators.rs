@@ -1922,6 +1922,77 @@ mod tests {
                 *x = 0
                 }",
             ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let id = |y| y; **id(x) > 1 }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var id func(*int32) *int32 = func(y *int32) *int32 { return y }
+                var value *int32 = id(x)
+                return *value > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>, w: &Vec<i32>",
+                "for x in v.iter_mut().filter(|x| w.iter().map(|_| x).any(|y| **y > 1)) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                return anyIter(mapIter(iterSlice(w), func(value int32) *int32 { return x }), func(y *int32) bool { return *y > 1 })
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>, w: &Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { for y in w.iter().map(|_| x) { if **y > 1 { return true; } } false }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                for y := range valuesOf(mapIter(iterSlice(w), func(value int32) *int32 { return x })) {
+                if *y > 1 {
+                return true
+                }
+                }
+                return false
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>, w: &Vec<i32>",
+                "for x in v.iter_mut().filter(|x| w.iter().filter(|y| y == x).count() > 1) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                return countIter(filterIter(iterSlice(w), func(y int32) bool { return y == *x })) > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "",
+                "v: &mut Vec<i32>",
+                "for x in v.iter_mut().filter(|x| { let y = x.to_owned(); **y > 1 }) { *x = 0; }",
+                "for x := range valuesOf(filterIter(iterPointers(*v), func(x *int32) bool {
+                var y *int32 = x
+                return *y > 1
+                })) {
+                *x = 0
+                }",
+            ),
+            (
+                "struct P { x: i32 }",
+                "v: &mut Vec<P>",
+                "for (_, p) in v.iter_mut().enumerate().filter(|(i, P { x })| *i > 0 && x > &1) { p.x += 1; }",
+                "for value := range valuesOf(filterIter(enumerateIter(iterPointers(*v)), func(value Tuple2[uint, *P]) bool {
+                var i uint = value.Field0
+                var x int32 = value.Field1.X
+                return i > 0 && x > 1
+                })) {
+                var p *P = value.Field1
+                p.X = add(p.X, 1)
+                }",
+            ),
         ];
         for (items, parameters, body, expected) in cases {
             let source = format!("fn f({parameters}) {{ {body} }} {items}");

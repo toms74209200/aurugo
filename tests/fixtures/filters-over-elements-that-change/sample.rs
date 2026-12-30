@@ -336,6 +336,16 @@ pub fn names() {
     }) {
         *x = 6;
     }
+    let turns = vec![5, 6];
+    for x in v.iter_mut().filter(|x| {
+        let mut sum = 0;
+        for y in turns.iter().map(|_| x) {
+            sum += **y;
+        }
+        sum == 12 && turns.iter().filter(|y| y == x).map(|_| x).all(|y| y == x)
+    }) {
+        *x = 8;
+    }
     println!("{v:?}");
 }
 

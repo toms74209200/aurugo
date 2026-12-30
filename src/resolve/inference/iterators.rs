@@ -2169,6 +2169,26 @@ mod tests {
                 "(..)",
             ),
             (
+                "v.iter_mut().filter(|ref x| {\nlet q = Some(x); true }).count();",
+                "mutable reference inside",
+                "Some",
+            ),
+            (
+                "v.iter_mut().filter(|x| { let a = vec![1];\na.iter().map(|_| x).enumerate().count() > 0 }).count();",
+                "mutable reference inside",
+                "enumerate",
+            ),
+            (
+                "v.iter_mut().filter(|x| { let a = vec![1];\na.iter().map(|_| x).zip(1..).count() > 0 }).count();",
+                "mutable reference inside",
+                "zip",
+            ),
+            (
+                "v.iter_mut().filter(|x| { let c = |y:\n&_| true; c(x) }).count();",
+                "mutable reference inside",
+                "&",
+            ),
+            (
                 "v.iter_mut().filter(|x| {\nlet q = &*x; true }).count();",
                 "operator on a reference",
                 "&",

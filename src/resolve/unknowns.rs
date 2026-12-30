@@ -562,10 +562,11 @@ impl<'a> SlotOf<'a> {
             }
             SlotOf::Reference => &[Kept::Closure],
             SlotOf::MutableReference | SlotOf::FlatMap => &[Kept::Iterator],
-            SlotOf::Closure => &[Kept::Iterator, Kept::Lent, Kept::Shown],
-            SlotOf::Iterator | SlotOf::Map => &[Kept::Iterator, Kept::Lent],
-            SlotOf::Call => &[Kept::Lent, Kept::Shown],
-            SlotOf::For | SlotOf::Enumerate | SlotOf::Zip => &[Kept::Lent],
+            SlotOf::Closure | SlotOf::Iterator | SlotOf::Map => {
+                &[Kept::Iterator, Kept::Lent, Kept::Shown]
+            }
+            SlotOf::Call | SlotOf::For => &[Kept::Lent, Kept::Shown],
+            SlotOf::Enumerate | SlotOf::Zip => &[Kept::Lent],
             SlotOf::BuiltIn(_) | SlotOf::Parameter(_) => &[],
         };
         all.contains(&kept)

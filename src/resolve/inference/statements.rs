@@ -941,7 +941,7 @@ impl<'a> Inference<'a> {
             Whole::Named(local)
                 if self.unknowns.is_lent(ty) == self.unknowns.is_lent(self.locals[local.0].1) =>
             {
-                if self.is_mutable(self.locals[local.0].1) {
+                if self.is_mutable(ty) {
                     self.changes.push(Root::Behind(local));
                     self.replaced_behind.insert(local);
                 }
