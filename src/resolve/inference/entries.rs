@@ -19,10 +19,17 @@ enum Item {
     Value,
 }
 
+#[derive(Clone, Copy)]
+enum LentBy {
+    IterMut,
+    IntoIter,
+    ValuesMut,
+}
+
 pub(super) struct Lending<'s> {
     of: &'s syntax::Expr,
     method: &'s syntax::Segment,
-    item: Item,
+    by: LentBy,
 }
 
 impl<'s> Lending<'s> {
@@ -35,12 +42,13 @@ impl<'s> Lending<'s> {
         else {
             return None;
         };
-        let item = match (method.name.text.as_str(), method.arguments.as_slice()) {
-            ("iter_mut" | "into_iter", []) => Item::Entry,
-            ("values_mut", []) => Item::Value,
+        let by = match (method.name.text.as_str(), method.arguments.as_slice()) {
+            ("iter_mut", []) => LentBy::IterMut,
+            ("into_iter", []) => LentBy::IntoIter,
+            ("values_mut", []) => LentBy::ValuesMut,
             _ => return None,
         };
-        arguments.is_empty().then_some(Lending { of, method, item })
+        arguments.is_empty().then_some(Lending { of, method, by })
     }
 }
 
@@ -138,15 +146,21 @@ impl Inference<'_> {
     pub(super) fn lent_in_turn(
         &mut self,
         line: usize,
-        Lending { of, method, item }: Lending<'_>,
+        Lending { of, method, by }: Lending<'_>,
     ) -> Result<Over, Error> {
         let read_before = self.reads.len();
         let of = self.receiver(of)?;
-        let entry = self.in_map(&of).filter(|_| {
-            let steps = self.unknowns.steps(of.expr().ty);
-            method.name.text != "into_iter"
-                || matches!(steps.layers.last(), Some(Inferred::MutableReference(_)))
-        });
+        let entry = self.in_map(&of);
+        let (item, entry) = match by {
+            LentBy::IterMut => (Item::Entry, entry),
+            LentBy::ValuesMut => (Item::Value, entry),
+            LentBy::IntoIter => {
+                let steps = self.unknowns.steps(of.expr().ty);
+                let innermost = steps.layers.last();
+                let is_lent = matches!(innermost, Some(Inferred::MutableReference(_)));
+                (Item::Entry, entry.filter(|_| is_lent))
+            }
+        };
         let Some(entry) = entry else {
             let called = self.method_on((of, read_before), method, &[], None)?;
             return Ok(Over::Items(self.value_of(line, called)?));
