@@ -392,7 +392,7 @@ impl<P> Type<P> {
             Type::MutableReference(_) => true,
             Type::Tuple(parts) => parts.iter().any(|part| part.lends_to_change()),
             Type::Option(inside) => inside.lends_to_change(),
-            Type::Result(value, error) => value.lends_to_change() || error.lends_to_change(),
+            Type::Result(value, _) => value.lends_to_change(),
             _ => false,
         }
     }

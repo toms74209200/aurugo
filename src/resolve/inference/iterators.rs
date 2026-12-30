@@ -2255,6 +2255,11 @@ mod tests {
                 "Vec",
             ),
             (
+                "\nvec![v.iter_mut().next().ok_or(1)];",
+                "mutable reference inside",
+                "Vec",
+            ),
+            (
                 "\n(v.iter_mut().next(), 1);",
                 "mutable reference inside",
                 "(..)",
@@ -2275,12 +2280,12 @@ mod tests {
                 "None",
             ),
             (
-                "let mut a = v.iter_mut().next(); a =\nSome(m.get_mut(&1).unwrap());",
+                "let mut a = v.iter_mut().next(); if let Some(b) = m.get_mut(&1) { a =\nSome(b); }",
                 "reference to a value of a HashMap that is returned, stored or the value of a branch",
                 "&mut",
             ),
             (
-                "let mut a = v.iter_mut().next().ok_or(1); a =\nOk(m.get_mut(&1).unwrap());",
+                "let mut a = v.iter_mut().next().ok_or(1); if let Some(b) = m.get_mut(&1) { a =\nOk(b); }",
                 "reference to a value of a HashMap that is returned, stored or the value of a branch",
                 "&mut",
             ),
