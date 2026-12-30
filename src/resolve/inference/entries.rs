@@ -1,6 +1,6 @@
 use crate::at_least_one::AtLeastOne;
 use crate::collections::{Reading, reading};
-use crate::error::Error;
+use crate::error::{Error, Reason};
 use crate::program::{
     Access, Expr, Kind, Lent, Let, Listed, LocalId, LoopForm, Parts, Place, Root, Statement, Step,
     Storage,
@@ -8,7 +8,7 @@ use crate::program::{
 use crate::resolve::inference::maps::Entry;
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::{OpenPlace, out_of_map};
-use crate::resolve::inference::statements::OpenStatement;
+use crate::resolve::inference::statements::{Evaluated, OpenStatement};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::inference::{Inference, OpenExpr};
 use crate::resolve::unknowns::{Inferred, Slot, Unknown, Value};
@@ -21,14 +21,14 @@ enum Item {
     Value,
 }
 
-struct Lending<'s> {
+pub(super) struct Lending<'s> {
     of: &'s syntax::Expr,
     method: &'s syntax::Segment,
     item: Item,
 }
 
 impl<'s> Lending<'s> {
-    fn new(source: &'s syntax::Expr) -> Option<Self> {
+    pub(super) fn new(source: &'s syntax::Expr) -> Option<Self> {
         let syntax::Kind::Method {
             receiver: of,
             method,
@@ -116,7 +116,31 @@ impl Inference<'_> {
         })
     }
 
-    fn lent_in_turn(
+    pub(super) fn each_changed(
+        &mut self,
+        method: &syntax::Segment,
+        map: Changing,
+        arguments: &[syntax::Expr],
+    ) -> Result<Evaluated, Error> {
+        let line = method.name.line;
+        if let [argument] = arguments
+            && let syntax::Kind::Closure(syntax::Closure {
+                capturing: syntax::Capturing::AsUsed,
+                parameters,
+                result: None,
+                body,
+            }) = &argument.kind
+            && let [syntax::ClosureParameter { pattern, ty: None }] = &parameters[..]
+        {
+            return self.for_each(line, map, (pattern, body));
+        }
+        let construct = "argument other than a plain closure for each value of a HashMap in";
+        let name = method.name.text.clone();
+        let reason = Reason::Meaning { construct, name };
+        Err(Error { line, reason })
+    }
+
+    pub(super) fn lent_in_turn(
         &mut self,
         line: usize,
         Lending { of, method, item }: Lending<'_>,
@@ -164,7 +188,7 @@ impl Inference<'_> {
     fn key_of_turn(
         &mut self,
         ty: Inferred,
-        pattern: Option<&AtLeastOne<syntax::Pattern>>,
+        pattern: Option<AtLeastOne<&syntax::Pattern>>,
         outside: usize,
     ) -> Result<(LocalId, Option<OpenStatement>), Error> {
         let hidden = |inference: &mut Self| {
@@ -175,9 +199,9 @@ impl Inference<'_> {
         let Some(alternatives) = pattern else {
             return Ok((hidden(self), None));
         };
-        let pattern = self.pattern(alternatives, Matched::new(ty), outside)?;
+        let pattern = self.pattern(&alternatives, Matched::new(ty), outside)?;
         Ok(match pattern.whole() {
-            Whole::Named(key) if is_fixed(&alternatives.first) => (key, None),
+            Whole::Named(key) if is_fixed(alternatives.first) => (key, None),
             Whole::Unnamed => (hidden(self), None),
             Whole::Named(_) | Whole::TakenApart => {
                 let key = hidden(self);
@@ -191,11 +215,11 @@ impl Inference<'_> {
         &mut self,
         line: usize,
         Changing { map, entry, item }: Changing,
-        pattern: &AtLeastOne<syntax::Pattern>,
+        pattern: AtLeastOne<&syntax::Pattern>,
     ) -> Result<Turns, Error> {
         self.staying(line, &map)?;
         let outside = self.visible.len();
-        let AtLeastOne { first, more } = pattern;
+        let AtLeastOne { first, more } = &pattern;
         let [key_pattern, value_pattern] = match (item, &first.form) {
             (Item::Value, _) => [None, Some(pattern)],
             (Item::Entry, syntax::PatternForm::Tuple(parts)) if more.is_empty() => {
@@ -203,7 +227,7 @@ impl Inference<'_> {
                 [0, 1].map(|position| {
                     let mut written = written.iter();
                     let part = written.find(|(declared, _)| **declared == position)?;
-                    Some(part.1)
+                    Some(part.1.borrowed())
                 })
             }
             (Item::Entry, syntax::PatternForm::Wildcard) => [None, None],
@@ -220,7 +244,7 @@ impl Inference<'_> {
                 let value = self.value_of_turn((line, place), (key, of_key), value);
                 let ty = value.ty;
                 let (value, matched) = self.subject(line, value.into(), ty)?;
-                let pattern = self.pattern(pattern, matched, outside)?;
+                let pattern = self.pattern(&pattern, matched, outside)?;
                 match pattern.whole() {
                     Whole::Unnamed => None,
                     Whole::Named(_) | Whole::TakenApart => {
@@ -325,6 +349,11 @@ mod tests {
             "for c in v.into_iter() { let d: u8 = c; }",
             "for c in (0..3).into_iter() { let d: u8 = c; }",
             "for c in t.values_mut() { let d: u8 = c; }",
+            "m.values_mut().for_each(|c| *c += 1);",
+            "r.iter_mut().for_each(|(b, c)| *c += *b);",
+            "r.into_iter().for_each(|(b, c)| { if *b > 1 { return; } *c += *b });",
+            "v.iter_mut().for_each(|c| *c += 1);",
+            "v.into_iter().for_each(|c| { let d: u8 = c; });",
         ];
         for body in cases {
             let source = format!(
@@ -343,6 +372,7 @@ mod tests {
             "reference to a value of a HashMap that is returned, stored or the value of a branch";
         let replaced = "new reference while a value of a HashMap behind the old one is in use for";
         let chain = "method of a HashMap";
+        let argument = "argument other than a plain closure for each value of a HashMap in";
         let cases = [
             ("for c in r.values_mut() {\nb = c; }", leaves, "&mut"),
             ("for (_, c) in r {\nreturn c; }", leaves, "&mut"),
@@ -359,6 +389,23 @@ mod tests {
                 "values_mut",
             ),
             ("for c in\nr.into_iter().skip(1) {}", chain, "into_iter"),
+            ("r.values_mut().for_each(|c| {\nb = c; });", leaves, "&mut"),
+            ("r.values_mut()\n.for_each(g);", argument, "for_each"),
+            (
+                "r.values_mut()\n.for_each(move |c| *c = 1);",
+                argument,
+                "for_each",
+            ),
+            (
+                "r.values_mut()\n.for_each(|c: &mut u8| *c = 1);",
+                argument,
+                "for_each",
+            ),
+            (
+                "r.values_mut()\n.for_each(|c| -> () { *c = 1; });",
+                argument,
+                "for_each",
+            ),
             (
                 "for\n(a, c, d) in r.iter_mut() {}",
                 "number of fields for",
@@ -367,7 +414,7 @@ mod tests {
         ];
         for (body, construct, name) in cases {
             let source = format!(
-                "use std::collections::HashMap;
+                "use std::collections::HashMap; fn g(c: &mut u8) {{ *c = 1; }}
                 fn f<'a>(mut r: &'a mut HashMap<u8, u8>, o: &'a mut HashMap<u8, u8>, mut b: &'a mut u8) -> &'a mut u8 {{ {body} b }}"
             );
             let name = name.to_string();

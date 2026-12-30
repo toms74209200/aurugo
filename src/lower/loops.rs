@@ -889,6 +889,31 @@ mod tests {
                 }",
             ),
             (
+                "m.iter_mut().for_each(|(k, v)| *v += k);",
+                "for _, k := range keysOf(m) {
+                var v uint8 = m[k]
+                v = add(v, k)
+                m[k] = v
+                }",
+            ),
+            (
+                "m.values_mut().for_each(|v| { for i in 0..3 { if *v > i { return; } *v = i; } return g(v); });",
+                "loop:
+                for _, key := range keysOf(m) {
+                var v uint8 = m[key]
+                for i := range uint8(3) {
+                if v > i {
+                continue loop
+                }
+                v = i
+                m[key] = v
+                }
+                G(&v)
+                m[key] = v
+                continue
+                }",
+            ),
+            (
                 "for v in l[n as usize].values_mut() { n = 1; *v = 1; }",
                 "var value *map[uint8]uint8 = &l[uint(n)]
                 for _, key := range keysOf(*value) {
@@ -901,7 +926,7 @@ mod tests {
         ];
         for (body, expected) in cases {
             let source = format!(
-                "use std::collections::HashMap; struct S {{ n: u8 }} struct T {{ items: HashMap<u8, S> }}
+                "use std::collections::HashMap; struct S {{ n: u8 }} struct T {{ items: HashMap<u8, S> }} fn g(v: &mut u8) {{ *v = 1; }}
                 fn f(mut m: HashMap<u8, u8>, t: &mut T, mut p: HashMap<u8, (u8, Vec<u8>)>, mut w: HashMap<u8, HashMap<u8, u8>>, l: &mut [HashMap<u8, u8>], mut n: u8) {{ {body} }}"
             );
             let program = resolve(&parse(0, &source).unwrap().items.into()).unwrap();

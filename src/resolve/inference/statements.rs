@@ -20,7 +20,7 @@ use crate::resolve::flow::{Left, Point};
 use crate::resolve::from_end::{FromEnd, Order};
 use crate::resolve::inference::closures::Due;
 use crate::resolve::inference::conditions::Tested;
-use crate::resolve::inference::entries::{InTurn, Turns};
+use crate::resolve::inference::entries::{Changing, InTurn, Turns};
 use crate::resolve::inference::iterators::{Walked, walked};
 use crate::resolve::inference::matching::{Matched, Whole, in_order};
 use crate::resolve::inference::references::{OpenPlace, dereference};
@@ -143,6 +143,15 @@ pub(super) struct Enclosing {
     pub(super) again: Point,
     pub(super) after: Point,
     pub(super) used_before: usize,
+    is_called: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Around {
+    outside: usize,
+    depth: usize,
+    again: Point,
+    after: Point,
 }
 
 #[derive(Default)]
@@ -589,9 +598,13 @@ impl<'a> Inference<'a> {
         expected: Option<Inferred>,
     ) -> Result<Evaluated, Error> {
         let label = label.map(|label| label.text.clone());
-        let depth = self.loops.len();
-        let outside = self.visible.len();
-        let [again, after] = [(); 2].map(|()| self.flow.point());
+        let around = self.around();
+        let Around {
+            outside,
+            again,
+            after,
+            ..
+        } = around;
         let used_before = self.uses.len();
         let enclosing = |end| Enclosing {
             label: label.clone(),
@@ -600,12 +613,9 @@ impl<'a> Inference<'a> {
             again,
             after,
             used_before,
+            is_called: false,
         };
-        let Turns {
-            before,
-            form,
-            taken_apart,
-        } = match form {
+        let turns = match form {
             syntax::LoopForm::Endless => {
                 self.loops.push(enclosing(None));
                 self.flow.goes_to(again);
@@ -649,7 +659,7 @@ impl<'a> Inference<'a> {
                 self.flow.goes_to(again);
                 self.flow.may_go_to(after);
                 match items {
-                    InTurn::Changing(map) => self.turns(over.line, map, pattern)?,
+                    InTurn::Changing(map) => self.turns(over.line, map, pattern.borrowed())?,
                     InTurn::Items(items) => {
                         let (form, taken_apart) = self.over(over.line, items, pattern)?;
                         Turns::of(form, taken_apart)
@@ -659,6 +669,61 @@ impl<'a> Inference<'a> {
         };
         let line = body.value.as_ref().map_or(line, |value| value.line);
         let body = self.block(body, None)?;
+        self.turned(line, around, turns, body)
+    }
+
+    fn around(&mut self) -> Around {
+        let [again, after] = [(); 2].map(|()| self.flow.point());
+        Around {
+            outside: self.visible.len(),
+            depth: self.loops.len(),
+            again,
+            after,
+        }
+    }
+
+    pub(super) fn for_each(
+        &mut self,
+        line: usize,
+        map: Changing,
+        (pattern, body): (&syntax::Pattern, &syntax::Expr),
+    ) -> Result<Evaluated, Error> {
+        let around = self.around();
+        let Around { again, after, .. } = around;
+        self.loops.push(Enclosing {
+            label: None,
+            expected: None,
+            end: Some(End::Unit),
+            again,
+            after,
+            used_before: self.uses.len(),
+            is_called: true,
+        });
+        self.flow.goes_to(again);
+        self.flow.may_go_to(after);
+        let turns = self.turns(line, map, AtLeastOne::only(pattern))?;
+        let due = std::mem::replace(&mut self.due, Due::Nothing);
+        let evaluated = self.evaluated(body, None)?;
+        self.due = due;
+        self.turned(body.line, around, turns, evaluated)
+    }
+
+    fn turned(
+        &mut self,
+        line: usize,
+        Around {
+            outside,
+            depth,
+            again,
+            after,
+        }: Around,
+        Turns {
+            before,
+            form,
+            taken_apart,
+        }: Turns,
+        body: Evaluated,
+    ) -> Result<Evaluated, Error> {
         let left = self.flow.leaves_to(again);
         self.flow.goes_on_at(after);
         self.joined(line, body.ty(), End::Unit)?;
@@ -666,6 +731,7 @@ impl<'a> Inference<'a> {
             self.uses.push(iterator.ty);
         }
         self.visible.truncate(outside);
+        let label = self.loops[depth].label.clone();
         let end = self.loops[depth].end.unwrap_or(End::Never(left));
         self.loops.truncate(depth);
         let body = body.without_value().statements;
@@ -1283,8 +1349,17 @@ impl<'a> Inference<'a> {
                     None => Evaluated::default(),
                 };
                 let returned = self.returned(line, returned)?;
-                let left = self.flow.returns();
-                Ok(returned.leaving(Statement::Return, left))
+                let mut turns = self.loops.iter();
+                Ok(match turns.rposition(|enclosing| enclosing.is_called) {
+                    Some(turn) => {
+                        let left = self.flow.leaves_to(self.loops[turn].again);
+                        returned.leaving(|_| Statement::Continue(LoopId(turn)), left)
+                    }
+                    None => {
+                        let left = self.flow.returns();
+                        returned.leaving(Statement::Return, left)
+                    }
+                })
             }
             syntax::Kind::Assign { place, value } if let syntax::Kind::Tuple(_) = place.kind => {
                 let ((target, _), value) = self.evaluated_before(

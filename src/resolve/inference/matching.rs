@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
@@ -775,13 +776,13 @@ impl Inference<'_> {
 
     pub(super) fn pattern(
         &mut self,
-        alternatives: &AtLeastOne<syntax::Pattern>,
+        alternatives: &AtLeastOne<impl Borrow<syntax::Pattern>>,
         matched: Matched,
         outside: usize,
     ) -> Result<Pattern<Inferred>, Error> {
         let tests_before = self.float_tests.len();
-        let first = self.alternative(&alternatives.first, matched, outside)?;
-        let mut more = alternatives.more.iter();
+        let first = self.alternative(alternatives.first.borrow(), matched, outside)?;
+        let mut more = alternatives.more.iter().map(Borrow::borrow);
         let pattern = more.try_fold(first, |found, alternative| {
             let next = self.alternative(alternative, matched, outside)?;
             if let Some(repeats) = &mut self.repeats
