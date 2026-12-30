@@ -1,5 +1,5 @@
-fn sorted(a: Vec<u8>) -> Vec<u8> {
+fn shrunk(a: Vec<u8>) -> Vec<u8> {
     let mut b = a;
-    b.sort();
+    b.shrink_to_fit();
     b
 }

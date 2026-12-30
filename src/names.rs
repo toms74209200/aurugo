@@ -340,6 +340,7 @@ names_of_go!(
         GetTextThrough "getTextThrough",
         LastElement "lastElement",
         ContainsElement "containsElement",
+        IsSorted "isSorted",
         JoinSlices "joinSlices",
         ValueAt "valueAt",
         GetValue "getValue",
@@ -644,6 +645,7 @@ impl HelperName {
             | HelperName::GetTextThrough
             | HelperName::LastElement
             | HelperName::ContainsElement
+            | HelperName::IsSorted
             | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue
@@ -995,6 +997,7 @@ impl HelperName {
             | HelperName::GetSliceOf
             | HelperName::LastElement
             | HelperName::ContainsElement
+            | HelperName::IsSorted
             | HelperName::JoinSlices
             | HelperName::ValueAt
             | HelperName::GetValue

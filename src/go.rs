@@ -590,8 +590,10 @@ pub(crate) enum Callee {
     CopyEntries,
     Repeat,
     Reverse,
+    Sort,
     Backward,
     Contains,
+    IsSorted,
     ConcatSlices,
     ConcatChars,
     Strings(StringsFunction),
@@ -1887,6 +1889,7 @@ impl Callee {
             | Callee::CopyEntries
             | Callee::Repeat
             | Callee::Reverse
+            | Callee::Sort
             | Callee::Strings(
                 StringsFunction::Repeat
                 | StringsFunction::ContainsFunc
@@ -1900,6 +1903,7 @@ impl Callee {
             Callee::LenOfMap
             | Callee::Backward
             | Callee::Contains
+            | Callee::IsSorted
             | Callee::ConcatSlices
             | Callee::ConcatChars
             | Callee::Strings(StringsFunction::Join) => Reading::BehindPointer,
@@ -1976,8 +1980,10 @@ impl Callee {
             Callee::CopyEntries => write!(f, "{}.Copy", Package::Maps),
             Callee::Repeat => write!(f, "{}.Repeat", Package::Slices),
             Callee::Reverse => write!(f, "{}.Reverse", Package::Slices),
+            Callee::Sort => write!(f, "{}.Sort", Package::Slices),
             Callee::Backward => write!(f, "{}.Backward", Package::Slices),
             Callee::Contains => write!(f, "{}.Contains", Package::Slices),
+            Callee::IsSorted => write!(f, "{}.IsSorted", Package::Slices),
             Callee::ConcatSlices => write!(f, "{}.Concat", Package::Slices),
             Callee::ConcatChars => write!(f, "{}", Type::String),
             Callee::Strings(function) => {
@@ -2102,7 +2108,8 @@ impl HelperName {
             HelperName::MinIter
             | HelperName::MaxIter
             | HelperName::MinByKeyIter
-            | HelperName::MaxByKeyIter => "\nimport \"cmp\"\n",
+            | HelperName::MaxByKeyIter
+            | HelperName::IsSorted => "\nimport \"cmp\"\n",
             HelperName::IsInRanges
             | HelperName::RetainElements
             | HelperName::IntersectionOf
@@ -3257,6 +3264,17 @@ func (it *splitIter) Next() Option[string] {
 		}
 	}
 	return false
+}"#,
+            ),
+            HelperName::IsSorted => (
+                "returns whether each element is at most the next one, which no NaN is.",
+                r#"[T cmp.Ordered](values []T) bool {
+	for index := 1; index < len(values); index++ {
+		if !(values[index-1] <= values[index]) {
+			return false
+		}
+	}
+	return true
 }"#,
             ),
             HelperName::JoinSlices => (
@@ -8627,6 +8645,7 @@ func F() {
             (HelperName::GetTextThrough, "getTextThrough"),
             (HelperName::LastElement, "lastElement"),
             (HelperName::ContainsElement, "containsElement"),
+            (HelperName::IsSorted, "isSorted"),
             (HelperName::JoinSlices, "joinSlices"),
             (HelperName::ValueAt, "valueAt"),
             (HelperName::GetValue, "getValue"),
@@ -9578,6 +9597,7 @@ func F() {
             (call(Callee::LenOfMap), true),
             (call(Callee::Backward), true),
             (call(Callee::Contains), true),
+            (call(Callee::IsSorted), true),
             (call(Callee::ConcatSlices), true),
             (call(Callee::ConcatChars), true),
             (call(Callee::Strings(StringsFunction::Join)), true),

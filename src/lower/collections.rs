@@ -24,7 +24,7 @@ pub(super) fn used_by<A>(method: &Changing<A>) -> Used<'static> {
             changing::With::Push | changing::With::Extend | changing::With::ExtendCloned,
             _,
         ) => Used::Calculated,
-        Changing::Alone(changing::Alone::Reverse)
+        Changing::Alone(changing::Alone::Reverse | changing::Alone::Sort)
         | Changing::With(
             changing::With::AddMember
             | changing::With::DeleteKey
@@ -66,6 +66,11 @@ fn extended(place: go::Target, read: go::Expr, values: go::Expr) -> go::Statemen
         arguments: vec![read, values],
     };
     go::Statement::Assign { place, value }
+}
+
+fn may_hold_nan(ty: &Type) -> bool {
+    let mut inside = ty.inside_of().into_iter();
+    matches!(ty, Type::Float(_) | Type::Parameter(_)) || inside.any(may_hold_nan)
 }
 
 impl Lowering<'_, '_> {
@@ -165,6 +170,16 @@ impl Lowering<'_, '_> {
             reading::Alone::First => self.helped(HelperName::GetElement, None, vec![value, zero]),
             reading::Alone::Last => self.helped(HelperName::LastElement, None, vec![value]),
             reading::Alone::ToVec => self.support.cloned(result, value),
+            reading::Alone::IsSorted if may_hold_nan(of) => {
+                self.helped(HelperName::IsSorted, None, vec![value])
+            }
+            reading::Alone::IsSorted => {
+                self.support.packages.insert(Package::Slices);
+                go::Expr::Call {
+                    callee: go::Callee::IsSorted,
+                    arguments: vec![value],
+                }
+            }
             reading::Alone::ConcatTexts => {
                 let joined = vec![value, go::Expr::Text(String::new())];
                 self.of_strings(go::StringsFunction::Join, joined)
@@ -254,6 +269,13 @@ impl Lowering<'_, '_> {
                 self.support.packages.insert(Package::Slices);
                 go::Statement::Call {
                     callee: go::Callee::Reverse,
+                    arguments: vec![read],
+                }
+            }
+            Changing::Alone(changing::Alone::Sort) => {
+                self.support.packages.insert(Package::Slices);
+                go::Statement::Call {
+                    callee: go::Callee::Sort,
                     arguments: vec![read],
                 }
             }
@@ -403,6 +425,12 @@ mod tests {
                 "s.contains(&S::A)",
                 "containsElement(s, S(SA{}), S.equal)",
             ),
+            ("bool", "v.is_sorted()", "slices.IsSorted(v)"),
+            ("bool", "o.is_sorted()", "slices.IsSorted(o)"),
+            ("bool", "m[1..].is_sorted()", "slices.IsSorted((*m)[1:])"),
+            ("bool", "t.is_sorted()", "slices.IsSorted(t)"),
+            ("bool", "vec![0.5].is_sorted()", "isSorted([]float64{0.5})"),
+            ("bool", "vec![&0.5].is_sorted()", "isSorted([]float64{0.5})"),
             ("Vec<u8>", "v.to_vec()", "slices.Clone(v)"),
             ("Vec<S>", "s.to_vec()", "cloneSlices(S.clone)(s)"),
             ("String", "t.join(\", \")", "strings.Join(t, \", \")"),
@@ -449,6 +477,17 @@ mod tests {
             let expected = format!("\treturn {expected}");
             assert!(file.lines().any(|line| line == expected), "{value}: {file}");
         }
+    }
+
+    #[test]
+    fn when_read_by_with_order_of_a_parameter_then_returns_a_helper_as_it_may_be_a_float() {
+        let source = "fn f<T: PartialOrd>(v: &[T]) -> bool { v.is_sorted() }";
+        let program = resolve(&parse(0, source).unwrap().items.into()).unwrap();
+        let package = format!("p{}", RandomState::new().hash_one("package"));
+        let package = PackageName::Library(package.parse().unwrap());
+        let file = lower(&package, &program).files[&ModuleId::ROOT].to_string();
+        let mut lines = file.lines();
+        assert!(lines.any(|line| line == "\treturn isSorted(v)"), "{file}");
     }
 
     #[test]
@@ -519,6 +558,27 @@ mod tests {
             ("v.reverse();", "slices.Reverse(v)"),
             ("m.reverse();", "slices.Reverse(*m)"),
             ("w[g(i)].reverse();", "slices.Reverse(w[G(i)])"),
+            ("v.sort();", "slices.Sort(v)"),
+            ("v.sort_unstable();", "slices.Sort(v)"),
+            ("m.sort();", "slices.Sort(*m)"),
+            ("m[1..].sort();", "slices.Sort((*m)[1:])"),
+            ("w[g(i)].sort();", "slices.Sort(w[G(i)])"),
+            (
+                "for r in &mut w { r.sort(); }",
+                "for index := range w {
+                var r *[]uint8 = &w[index]
+                slices.Sort(*r)
+                }",
+            ),
+            (
+                "if let E::V(a, _) = e { a.sort(); }",
+                "asEV, isEV := (*e).(EV)
+                if isEV {
+                var a *[]uint8 = &asEV.Field0
+                slices.Sort(*a)
+                *e = asEV
+                }",
+            ),
             ("v.extend(o);", "v = append(v, o...)"),
             ("m.extend(&o);", "*m = append(*m, o...)"),
             (

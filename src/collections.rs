@@ -41,6 +41,7 @@ pub(crate) mod reading {
         Members,
         Values,
         Entries,
+        IsSorted,
         OfText(texts::Alone),
     }
 
@@ -75,6 +76,7 @@ pub(crate) mod changing {
         ToAscii(Case),
         TextToAscii(Case),
         Reverse,
+        Sort,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]

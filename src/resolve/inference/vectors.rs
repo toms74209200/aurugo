@@ -1,13 +1,15 @@
-use crate::collections::{Called, Reading, reading};
+use std::collections::BTreeSet;
+
+use crate::collections::{Called, Changing, Reading, changing, reading};
 use crate::error::{Error, Reason};
 use crate::method::Method;
-use crate::primitive::Derived;
-use crate::program::{Change, ConsumerAlone, Expr, Kind, Statement, Taking};
+use crate::primitive::{Ability, Derived};
+use crate::program::{Change, Constraint, ConsumerAlone, Expr, Kind, Statement, Taking};
 use crate::resolve::at_end::Asks;
 use crate::resolve::inference::postponed::{Extended, Postponed};
 use crate::resolve::inference::statements::Evaluated;
 use crate::resolve::inference::{Inference, Obligation, OpenExpr};
-use crate::resolve::unknowns::{Inferred, Origin, Slot, SlotOf, Value};
+use crate::resolve::unknowns::{Demand, Inferred, Origin, Slot, SlotOf, Value};
 use crate::syntax;
 use crate::vectors::{self, Parameter, Receiver, Returned};
 
@@ -39,6 +41,18 @@ impl Inference<'_> {
                 Receiver::Slice => "method of a slice",
             })
         })?;
+        if let Called::Reading(Reading::Alone(reading::Alone::IsSorted), _)
+        | Called::Changing(Changing::Alone(changing::Alone::Sort)) = called
+        {
+            self.unknowns.demands.push(Demand {
+                line,
+                ty: Inferred::Value(Value::Open(element)),
+                constraint: Constraint {
+                    ability: Ability::Ordered,
+                    traits: BTreeSet::new(),
+                },
+            });
+        }
         let changed = |inference: &mut Self, receiver| {
             let place = inference.changed_inside(receiver);
             place.ok_or_else(|| unsupported("target of the method"))
@@ -253,6 +267,12 @@ mod tests {
             ("v.truncate(1)", "()"),
             ("v.swap(0, 1)", "()"),
             ("v.reverse()", "()"),
+            ("v.sort()", "()"),
+            ("m.sort_unstable()", "()"),
+            ("t.sort()", "()"),
+            ("w[0][1..].sort()", "()"),
+            ("s.is_sorted()", "bool"),
+            ("q[0].is_sorted()", "bool"),
             ("v.extend(m.clone())", "()"),
             ("v.extend(m.iter().cloned())", "()"),
             ("w[0].extend(&o)", "()"),
@@ -355,6 +375,9 @@ mod tests {
             ("v.clone()\n.insert(0, 1);", target, "insert"),
             ("v.clone()\n.truncate(0);", target, "truncate"),
             ("v.clone()\n.reverse();", target, "reverse"),
+            ("v.clone()\n.sort();", target, "sort"),
+            ("v\n.sort_by(|a, b| b.cmp(a));", of_vec, "sort_by"),
+            ("s\n.is_sorted_by(|a, b| a < b);", of_slice, "is_sorted_by"),
             ("v.clone()\n.swap(0, 1);", target, "swap"),
             ("v.clone()\n.remove(0);", target, "remove"),
             ("v.clone()\n.swap_remove(0);", target, "swap_remove"),
@@ -413,6 +436,50 @@ mod tests {
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_method_of_vector_with_elements_without_order_then_returns_them_with_its_line() {
+        let cases = [
+            ("fn f(v: &mut [bool]) { v\n.sort(); }", "bool"),
+            ("fn f(v: &mut [bool]) { v\n.sort_unstable(); }", "bool"),
+            ("fn f(v: &[bool]) -> bool { v\n.is_sorted() }", "bool"),
+            ("fn f(v: &mut [(u8, u8)]) { v\n.sort(); }", "(_, _)"),
+            ("fn f(v: &mut [()]) { v\n.sort(); }", "()"),
+            ("fn f(v: &mut [Option<u8>]) { v\n.sort(); }", "Option"),
+            ("fn f(v: &mut [Vec<u8>]) { v\n.sort(); }", "Vec"),
+            ("fn f(v: &mut [&[u8]]) { v\n.sort(); }", "[_]"),
+            ("fn f(v: &mut [Box<u8>]) { v\n.sort(); }", "Box"),
+            (
+                "#[derive(PartialEq, Eq, PartialOrd, Ord)] struct S; fn f(v: &mut [&S]) { v\n.sort(); }",
+                "S",
+            ),
+            (
+                "fn f() { let mut v = Vec::new(); v\n.sort(); v.push(true); }",
+                "bool",
+            ),
+        ];
+        for (source, name) in cases {
+            let construct = "ordering of";
+            let name = name.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, source).unwrap().items.into());
+            assert_eq!(program, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn when_method_of_vector_with_order_of_a_type_known_later_then_returns_program() {
+        let cases = [
+            "fn f() { let mut v = Vec::new(); v.sort(); v.push(1u8); }",
+            "fn f() -> bool { let mut v = Vec::new(); v.push(1); v.is_sorted() }",
+            "fn f<T: Ord>(a: T) { let mut v = Vec::new(); v.sort(); v.push(a); }",
+        ];
+        for source in cases {
+            let program = resolve(&parse(0, source).unwrap().items.into());
+            assert!(program.is_ok(), "{source}: {program:?}");
         }
     }
 
