@@ -1,8 +1,7 @@
 use crate::at_least_one::AtLeastOne;
-use crate::collections::{Called, Changing, Reading, changing, reading, taking};
+use crate::collections::{Called, Changing, Reading, changing, reading};
 use crate::error::{Error, Reason};
 use crate::maps::{self, Held, Item, Parameter, Receiver, Returned};
-use crate::method::Method;
 use crate::program::{
     Access, Block, Change, Closure, Expr, Inserted, Kind, Lent, Place, Root, Statement, Step,
     Taking,
@@ -119,16 +118,6 @@ impl Inference<'_> {
             let change = Change::Library(self.extension_of_map((of, key), source)?);
             return Ok(Statement::Change { place, change }.into());
         }
-        let receiver = match (name.text.as_str(), of) {
-            ("drain", Receiver::MapTo(value)) => Expr {
-                ty: Inferred::Value(Value::HashMap(key, value)),
-                kind: Kind::Taking {
-                    place: changed(self, receiver)?,
-                    taking: Taking::Library(Method::Alone(taking::Alone::Entries)),
-                },
-            },
-            _ => receiver,
-        };
         let is_lent_to_change = self.is_mutable(receiver.ty);
         let (references, _) = self.unknowns.behind(receiver.ty);
         let called = maps::method(&name.text, of).filter(|_| !is_lent_to_change);
@@ -167,6 +156,10 @@ impl Inference<'_> {
             };
             Value::Option(inference.unknowns.slot(origin, Some(inside)))
         };
+        let entry = |inference: &mut Self, parts| {
+            let of = SlotOf::BuiltIn("(..)");
+            inference.unknowns.pair(Origin { line, of }, parts)
+        };
         let ty = Inferred::Value(match returned {
             Returned::Usize => Value::USIZE,
             Returned::Bool => Value::Bool,
@@ -180,12 +173,17 @@ impl Inference<'_> {
                 let item = match item {
                     Item::Key => part(key),
                     Item::Value(value) => part(value),
-                    Item::Entry(value) => {
-                        let of = SlotOf::BuiltIn("(..)");
-                        let entry = [key, value].map(part);
-                        self.unknowns.pair(Origin { line, of }, entry)
-                    }
+                    Item::Entry(value) => entry(self, [key, value].map(part)),
                 };
+                return Ok(self.each_of_map(line, item, kind).into());
+            }
+            Returned::MapInTurn(value) => {
+                let ty = Inferred::Value(Value::HashMap(key, value));
+                let receiver = Box::new(Expr { ty, kind });
+                let method = Reading::Alone(reading::Alone::Entries);
+                let parts = [key, value].map(|slot| Inferred::Value(Value::Open(slot)));
+                let item = entry(self, parts);
+                let kind = Kind::Read { receiver, method };
                 return Ok(self.each_of_map(line, item, kind).into());
             }
         });

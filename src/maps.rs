@@ -23,6 +23,7 @@ pub(crate) enum Returned<V> {
     OptionOfValue(V),
     OptionOfReference(V),
     Each(Item<V>, Held),
+    MapInTurn(V),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,7 +99,11 @@ pub(crate) fn method<V: Copy>(
         ("iter", Receiver::MapTo(value)) => entries(value, Held::Lent),
         ("into_keys", Receiver::MapTo(_)) => keys(Held::AsReceiver),
         ("into_values", Receiver::MapTo(value)) => values(value, Held::AsReceiver),
-        ("into_iter" | "drain", Receiver::MapTo(value)) => entries(value, Held::AsReceiver),
+        ("into_iter", Receiver::MapTo(value)) => entries(value, Held::AsReceiver),
+        ("drain", Receiver::MapTo(value)) => {
+            let method = Taking::Alone(taking::Alone::Entries);
+            Called::Taking(method, Returned::MapInTurn(value))
+        }
         ("contains_key", Receiver::MapTo(_)) | ("contains", Receiver::Set) => {
             sought(reading::With::HasKey, Returned::Bool)
         }
