@@ -56,7 +56,9 @@ use crate::resolve::inference::parsed::parse_into;
 use crate::resolve::inference::parts::after;
 use crate::resolve::inference::postponed::{Assumed, Calculation, Compared, Comparison, Postponed};
 use crate::resolve::inference::ranges::{end_of_range, without_numbers};
-use crate::resolve::inference::references::{Bound, Provenance, dereference, unboxed};
+use crate::resolve::inference::references::{
+    Bound, Provenance, dereference, is_temporary, unboxed,
+};
 use crate::resolve::inference::statements::{Enclosing, End, Evaluated, First};
 use crate::resolve::inference::unsettled::Unsettled;
 use crate::resolve::names::{
@@ -1224,7 +1226,11 @@ impl<'a> Inference<'a> {
         if let (Some(result), Some(expected)) = (&signature.result, expected) {
             let result = self.unknowns.declared(line, result, within);
             let given = self.unknowns.given_by(&types, result, expected);
-            let mut given = given.into_iter();
+            let given = given.map_err(|Mismatch| Error {
+                line,
+                reason: Reason::Types,
+            });
+            let mut given = given?.into_iter();
             given.try_for_each(|(unknown, ty)| self.same(line, unknown, ty))?;
         }
         let arguments = arguments.iter().zip(types);
@@ -1250,6 +1256,64 @@ impl<'a> Inference<'a> {
         source: &syntax::Expr,
     ) -> Result<(Inferred, OpenExpr), Error> {
         let left_side = self.left_side(line, (operator, left))?;
+        let borrowed = match self.unknowns.behind(left) {
+            (0, Value::String) => Some(Value::Str),
+            (1, set @ Value::HashSet(_)) => Some(set),
+            (
+                _,
+                Value::Bool
+                | Value::Integer(_)
+                | Value::OpenInteger(_)
+                | Value::Float(_)
+                | Value::OpenFloat(_)
+                | Value::Char
+                | Value::ExitCode
+                | Value::ParseError(_)
+                | Value::IntErrorKind
+                | Value::Str
+                | Value::String
+                | Value::Defined(..)
+                | Value::Object(_)
+                | Value::Parameter(_)
+                | Value::Box(_)
+                | Value::Option(_)
+                | Value::Result(..)
+                | Value::Vec(_)
+                | Value::Slice(_)
+                | Value::HashMap(..)
+                | Value::HashSet(_)
+                | Value::Unit
+                | Value::Tuple(_)
+                | Value::Function(..)
+                | Value::Iterator(..)
+                | Value::Range(..)
+                | Value::Open(_),
+            ) => None,
+        };
+        if let Some(borrowed) = borrowed {
+            let expected = self
+                .unknowns
+                .reference(source.line, Inferred::Value(borrowed));
+            let right = self.passed(source, expected)?;
+            let mut in_blocks = std::iter::successors(Some(source), |source| {
+                let syntax::Kind::Block(block) = &source.kind else {
+                    return None;
+                };
+                block.value.as_deref()
+            });
+            let lent =
+                in_blocks.find(|source| matches!(source.kind, syntax::Kind::MutableBorrow(_)));
+            if let (Some(lent), Kind::Borrow(read)) = (lent, &right.kind)
+                && is_temporary(read)
+            {
+                let construct = "mutable reference to a temporary value on the right of";
+                let name = written.to_string();
+                let reason = Reason::Meaning { construct, name };
+                let line = lent.line;
+                return Err(Error { line, reason });
+            }
+            return Ok((Inferred::Value(left_side), right));
+        }
         let right = self.expr(source, None)?;
         let (_, operand) = self.unknowns.behind(right.ty);
         let ty = match (operator, left_side, operand) {
@@ -3089,6 +3153,129 @@ mod tests {
                 expected,
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn when_calculated_with_a_right_side_lent_again_then_returns_what_it_leads_to() {
+        let cases = [
+            ("t + m;", "t + &*m;"),
+            ("t += m;", "t += &*m;"),
+            ("t + b;", "t + &**b;"),
+            ("t + if c { m } else { s };", "t + if c { &*m } else { s };"),
+            ("t + { m };", "t + { &*m };"),
+            ("r | h;", "r | &*h;"),
+            ("r - d;", "r - &**d;"),
+            (
+                "r & if c { h } else { d };",
+                "r & if c { &*h } else { &**d };",
+            ),
+        ];
+        for (lent_again, written) in cases {
+            let [found, expected] = [lent_again, written].map(|body| {
+                let source = format!(
+                    "use std::collections::HashSet; fn f(c: bool, mut t: String, s: &str, m: &mut String, b: &Box<String>, r: &HashSet<u8>, h: &mut HashSet<u8>, d: &Box<HashSet<u8>>) {{ {body} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found, expected, "{lent_again}");
+        }
+    }
+
+    #[test]
+    fn when_calculated_with_a_left_side_behind_a_reference_too_many_then_returns_its_line() {
+        for statement in ["r +\nb;", "m +\nb;", "for s in &v { s |\nd; }"] {
+            let source = format!(
+                "use std::collections::HashSet; fn f(r: &String, m: &mut String, b: &Box<String>, v: Vec<&HashSet<u8>>, d: &Box<HashSet<u8>>) {{ {statement} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{statement}");
+        }
+    }
+
+    #[test]
+    fn when_calculated_with_a_mutable_reference_to_a_call_then_returns_its_line() {
+        let cases = [
+            ("t +\n&mut text();", "+"),
+            ("t +=\n&mut text();", "+="),
+            ("t +\n&mut *boxed();", "+"),
+            ("t +\n&mut boxed();", "+"),
+            ("t + {\n&mut text() };", "+"),
+            ("r ^\n&mut set();", "^"),
+        ];
+        for (body, operator) in cases {
+            let source = format!(
+                "use std::collections::HashSet; fn text() -> String {{ String::new() }} fn boxed() -> Box<String> {{ Box::new(text()) }} fn set() -> HashSet<u8> {{ HashSet::new() }} fn f(mut t: String, r: &HashSet<u8>) {{ {body} }}"
+            );
+            let reason = Reason::Meaning {
+                construct: "mutable reference to a temporary value on the right of",
+                name: operator.to_string(),
+            };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn when_calculated_with_a_reference_that_is_read_at_once_then_returns_program() {
+        for right in ["&text()", "&*&mut text()", "&mut u", "&boxed()"] {
+            let source = format!(
+                "fn text() -> String {{ String::new() }} fn boxed() -> Box<String> {{ Box::new(text()) }} fn f(t: String, mut u: String) -> String {{ t + {right} }}"
+            );
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert!(program.is_ok(), "{right}: {program:?}");
+        }
+    }
+
+    #[test]
+    fn when_called_with_a_result_lent_again_then_returns_the_type_of_its_arguments() {
+        let cases = [
+            ("show(first(&v));", "show(first::<String>(&v));"),
+            ("bytes(first(&w));", "bytes(first::<Vec<u8>>(&w));"),
+            ("show(part(&mut v));", "show(part::<String>(&mut v));"),
+            ("show(value(&h));", "show(value::<String>(&h));"),
+            ("show(or(&v, &s));", "show(or::<String>(&v, &s));"),
+            (
+                "show(made(s, |_| &v[0]));",
+                "show(made::<String>(s, |_| &v[0]));",
+            ),
+            ("show(changed(&mut s));", "show(changed::<String>(&mut s));"),
+            ("fill(part(&mut w));", "fill(part::<Vec<u8>>(&mut w));"),
+            ("s + first(&v);", "s + first::<String>(&v);"),
+            ("s += first(&v);", "s += first::<String>(&v);"),
+            ("r | first(&a);", "r | first::<HashSet<u8>>(&a);"),
+        ];
+        for (inferred, written) in cases {
+            let [found, expected] = [inferred, written].map(|body| {
+                let source = format!(
+                    "use std::collections::HashSet; struct Held<T> {{ inner: T }} fn first<T>(v: &[T]) -> &T {{ &v[0] }} fn changed<T>(t: &mut T) -> &mut T {{ t }} fn part<T>(v: &mut Vec<T>) -> &mut T {{ &mut v[0] }} fn value<T>(h: &Held<T>) -> &T {{ &h.inner }} fn or<'a, T>(v: &'a [T], other: &'a T) -> &'a T {{ if v.len() == 0 {{ other }} else {{ &v[0] }} }} fn made<'a, T>(from: T, make: impl Fn(T) -> &'a T) -> &'a T {{ make(from) }} fn show(s: &str) {{}} fn bytes(b: &[u8]) {{}} fn fill(b: &mut [u8]) {{}} fn f(mut s: String, mut v: Vec<String>, mut w: Vec<Vec<u8>>, h: Held<String>, r: &HashSet<u8>, a: Vec<HashSet<u8>>) {{ {body} }}"
+                );
+                resolve(&parse(0, &source).unwrap().items.into()).unwrap()
+            });
+            assert_eq!(found, expected, "{inferred}");
+        }
+    }
+
+    #[test]
+    fn when_called_with_a_result_that_makes_its_type_unsized_then_returns_its_line() {
+        for call in [
+            "show(\nsame(&s));",
+            "show(\nread(&mut s));",
+            "show(\ninside(&b));",
+            "show(\nor(&s, &b));",
+            "bytes(\nsame(&v));",
+            "s +\nsame(&b);",
+        ] {
+            let source = format!(
+                "fn same<T>(t: &T) -> &T {{ t }} fn read<T>(t: &mut T) -> &T {{ t }} fn inside<T>(b: &Box<T>) -> &T {{ b }} fn or<'a, T>(t: &'a T, b: &'a Box<T>) -> &'a T {{ if true {{ t }} else {{ b }} }} fn show(s: &str) {{}} fn bytes(b: &[u8]) {{}} fn f(mut s: String, b: Box<String>, v: Vec<u8>) {{ {call} }}"
+            );
+            let reason = Reason::Types;
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{call}");
         }
     }
 

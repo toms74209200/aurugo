@@ -272,12 +272,19 @@ impl Inference<'_> {
         let Calculation {
             line,
             line_of_right,
+            written,
             operator,
             left,
             right,
             ty,
-            ..
         } = calculation;
+        if self.is_mutable(right) {
+            let construct = "mutable reference on the right of";
+            let name = written.to_string();
+            let reason = Reason::Meaning { construct, name };
+            let line = line_of_right;
+            return Err(Error { line, reason });
+        }
         let sides = [left, right].map(|ty| self.unknowns.behind(ty).1);
         if let [Value::Open(_), set @ Value::HashSet(_)] = sides {
             let set = self.unknowns.reference(line, Inferred::Value(set));
@@ -494,7 +501,7 @@ mod tests {
             ("let c: &HashSet<u8> = r - r;", false),
             ("let c: HashSet<u8> = &a | &t;", false),
             ("&a | a;", false),
-            ("&a | m;", false),
+            ("&a | m;", true),
             ("a | &a;", false),
             ("m | &a;", false),
             ("a |= &a;", false),
@@ -535,6 +542,35 @@ mod tests {
             let expected = Err(Error { line: 2, reason });
             let program = resolve(&parse(0, &source).unwrap().items.into());
             assert_eq!(program, expected, "{statement}");
+        }
+    }
+
+    #[test]
+    fn when_calculation_with_a_mutable_reference_on_the_right_then_returns_its_line() {
+        let cases = [
+            ("1 +\nn;", "+"),
+            ("1.5 -\nx;", "-"),
+            ("true |\nc;", "|"),
+            ("1 <<\nn;", "<<"),
+            ("let mut a = 1; a %=\nn;", "%="),
+            ("p *\nq;", "*"),
+            ("let f = |a, b| a +\nb; f(t, m);", "+"),
+            (
+                "let f = |a, b| { let c: HashSet<u8> = a &\nb; c }; f(r, h);",
+                "&",
+            ),
+        ];
+        for (body, operator) in cases {
+            let source = format!(
+                "use std::collections::HashSet; use std::ops::Mul; fn f<T: Mul<Output = T>>(p: T, q: &mut T, n: &mut i32, x: &mut f64, c: &mut bool, t: String, m: &mut String, r: &HashSet<u8>, h: &mut HashSet<u8>) {{ {body} }}"
+            );
+            let reason = Reason::Meaning {
+                construct: "mutable reference on the right of",
+                name: operator.to_string(),
+            };
+            let expected = Err(Error { line: 2, reason });
+            let program = resolve(&parse(0, &source).unwrap().items.into());
+            assert_eq!(program, expected, "{body}");
         }
     }
 
