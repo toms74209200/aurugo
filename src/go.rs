@@ -3448,7 +3448,6 @@ func (it *splitIter) Next() Option[string] {
 			kept = append(kept, value)
 		}
 	}
-	clear(values[len(kept):])
 	return kept
 }"#,
             ),
