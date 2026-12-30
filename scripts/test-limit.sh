@@ -89,7 +89,10 @@ done
 
 "$limit" sh -c 'echo $$ >program.txt; exec sleep 60' &
 running=$!
-until [ -s program.txt ]; do sleep 0.01; done
+until [ -s program.txt ]; do
+	kill -0 "$running" || { fail "killed: the program does not start"; exit "$result"; }
+	sleep 0.01
+done
 kill -KILL "$running"
 wait "$running" 2>/dev/null
 for ((turn = 0; turn < 500; turn++)); do
