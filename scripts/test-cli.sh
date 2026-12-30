@@ -4,7 +4,7 @@ set -u
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 source scripts/programs.sh || exit 2
-for tool in cargo python3; do
+for tool in cargo rustc python3; do
 	command -v "$tool" >/dev/null || { echo "test-cli: $tool not found" >&2; exit 2; }
 done
 cargo build --quiet || exit 2
@@ -372,5 +372,83 @@ sys.exit(ended.returncode)
 	[ -n "$peak" ] || { cat stderr.txt >&2; exit 2; }
 	[ "$peak" -le "$quarter_of_stack" ] || fail "$source: needs $peak KiB of memory, at most $quarter_of_stack expected"
 done
+
+limited_ends() {
+	local name=$1 status=$2 stdout=$3 stderr=$4 actual
+	shift 4
+	"$@" >stdout.txt 2>stderr.txt
+	actual=$?
+	[ "$actual" -eq "$status" ] || fail "limit.sh, $name: exit status $actual, expected $status"
+	[ "$(<stdout.txt)" = "$stdout" ] || fail "limit.sh, $name: standard output is \"$(<stdout.txt)\", expected \"$stdout\""
+	[ "$(<stderr.txt)" = "$stderr" ] || fail "limit.sh, $name: standard error is \"$(<stderr.txt)\", expected \"$stderr\""
+}
+
+limit="$root/scripts/limit.sh"
+sed 's/^seconds=120$/seconds=1/' "$limit" >one-second.sh || exit 2
+chmod +x one-second.sh || exit 2
+mkdir temporary || exit 2
+export TMPDIR="$work/temporary"
+for status in 0 1 124 125 255; do
+	limited_ends "exit $status" "$status" out err "$limit" sh -c "echo out; echo err >&2; exit $status"
+done
+for signal in 6 9 11 15; do
+	limited_ends "signal $signal" $((128 + signal)) out err "$limit" sh -c "echo out; echo err >&2; kill -$signal \$\$"
+done
+limited_ends "standard input" 0 $'a\nb' "" "$limit" cat <<<$'a\nb'
+limited_ends "closed standard input" 0 "" "" "$limit" sh -c '[ ! -e /proc/$$/fd/0 ]' <&-
+limited_ends "closed standard error" 7 "" "" sh -c '"$1" sh -c "exit 7" 2>&-' sh "$limit"
+limited_ends "own files" 0 "" "" "$limit" sh -c '[ ! -e /proc/$$/fd/3 ] && [ ! -e /proc/$$/fd/4 ]' 3>&- 4>&-
+limited_ends "limits" 0 $'0\n2097152\n16384' "" "$limit" bash -c 'ulimit -c; ulimit -d; ulimit -f'
+limited_ends "time" 124 out "limit.sh: sh -c echo out; exec sleep 60 reached the limit of 1 seconds" ./one-second.sh sh -c 'echo out; exec sleep 60'
+limited_ends "child that holds the output" 5 "" "" "$limit" sh -c 'sleep 0.2 & exit 5'
+limited_ends "child that outlives the program" 5 "" "" "$limit" sh -c 'sleep 60 5>&- & echo $! >child.txt; exit 5'
+kill "$(<child.txt)" || fail "limit.sh, child that outlives the program: limit.sh waits for it"
+echo unknown >unfinished.txt || exit 2
+LIMIT_UNFINISHED=unfinished.txt limited_ends "missing program" 125 "" "limit.sh: prlimit: failed to execute ./missing: No such file or directory" "$limit" ./missing
+[ "$(<unfinished.txt)" = "prlimit: failed to execute ./missing: No such file or directory" ] || fail "limit.sh, missing program: the reason is \"$(<unfinished.txt)\""
+LIMIT_UNFINISHED=unfinished.txt limited_ends "program that ran" 255 "" "" "$limit" sh -c 'exit 255'
+[ ! -e unfinished.txt ] || fail "limit.sh, program that ran: the file for a reason stays"
+
+# bash gets a signal when a child ends, so each place where it blocks or allows signals is held up
+# once, long enough for the program to end there
+cat >delay.rs <<'EOF' || exit 2
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::{env, process, sync::OnceLock, thread, time::Duration};
+
+static SHELL: OnceLock<(u32, Option<u32>)> = OnceLock::new();
+static CALLS: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" {
+    fn pthread_sigmask(how: i32, set: *const u8, old: *mut u8) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigprocmask(how: i32, set: *const u8, old: *mut u8) -> i32 {
+    let delayed = || env::var("DELAYED").ok()?.parse().ok();
+    let (shell, delayed) = SHELL.get_or_init(|| (process::id(), delayed()));
+    let status = unsafe { pthread_sigmask(how, set, old) };
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    if process::id() == *shell && Some(call) == *delayed {
+        thread::sleep(Duration::from_millis(30));
+    }
+    status
+}
+EOF
+rustc --edition 2024 --crate-type cdylib -o delay.so delay.rs || exit 2
+for delayed in {0..149}; do
+	DELAYED=$delayed LD_PRELOAD="$work/delay.so" limited_ends "delay at $delayed" 7 "" "" "$limit" sh -c 'exit 7'
+done
+[ -z "$(ls -A temporary)" ] || fail "limit.sh: temporary files stay: $(ls -A temporary)"
+
+"$limit" sh -c 'echo $$ >program.txt; exec sleep 60' &
+running=$!
+until [ -s program.txt ]; do sleep 0.01; done
+kill -KILL "$running"
+wait "$running" 2>/dev/null
+for ((turn = 0; turn < 500; turn++)); do
+	kill -0 "$(<program.txt)" 2>/dev/null || break
+	sleep 0.01
+done
+[ "$turn" -lt 500 ] || fail "limit.sh, killed: the program goes on"
 
 exit $result
